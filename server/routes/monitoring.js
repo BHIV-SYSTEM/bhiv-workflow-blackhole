@@ -1178,18 +1178,20 @@ router.get('/work-session/:employeeId', async (req, res) => {
 
     let session = await WorkSession.findOne({
       employee: employeeId,
-      date: {
-        $gte: today,
-        $lt: tomorrow
-      }
+      $or: [
+        { date: { $gte: today, $lt: tomorrow } },
+        { startTime: { $gte: today, $lt: tomorrow } }
+      ]
     }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
 
     // Guard against split-brain when Attendance was restarted/started directly without touching WorkSession
     const openAttendance = await Attendance.findOne({
       user: employeeId,
-      date: { $gte: today, $lt: tomorrow },
       startDayTime: { $exists: true, $ne: null },
-      $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }]
+      $and: [
+        { $or: [{ date: { $gte: today, $lt: tomorrow } }, { startDayTime: { $gte: today, $lt: tomorrow } }] },
+        { $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }] }
+      ]
     }).sort({ startDayTime: -1 });
 
     if (openAttendance) {
@@ -1235,19 +1237,19 @@ router.get('/work-session/:employeeId', async (req, res) => {
 router.post('/work-session/start', async (req, res) => {
   try {
     const { employeeId, startTime, targetHours = 8 } = req.body;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { start: today, end: endOfToday } = getIstDayBounds(new Date());
+    const tomorrow = new Date(endOfToday.getTime() + 1);
     const resolvedStart = startTime ? new Date(startTime) : new Date();
 
     const WorkSession = require('../models/WorkSession');
 
-    // Check if session already exists for today
+    // Check if session already exists for today (IST bounds)
     let session = await WorkSession.findOne({
       employee: employeeId,
-      date: {
-        $gte: today,
-        $lt: new Date(today.getTime() + 24 * 60 * 60 * 1000)
-      }
+      $or: [
+        { date: { $gte: today, $lt: tomorrow } },
+        { startTime: { $gte: today, $lt: tomorrow } }
+      ]
     });
 
     if (session) {
@@ -1289,26 +1291,27 @@ router.post('/work-session/start', async (req, res) => {
 router.post('/work-session/pause', async (req, res) => {
   try {
     const { employeeId } = req.body;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
+    const { start: today, end: endOfToday } = getIstDayBounds(new Date());
+    const tomorrow = new Date(endOfToday.getTime() + 1);
 
     const WorkSession = require('../models/WorkSession');
     let session = await WorkSession.findOne({
       employee: employeeId,
-      date: {
-        $gte: today,
-        $lt: tomorrow
-      }
+      $or: [
+        { date: { $gte: today, $lt: tomorrow } },
+        { startTime: { $gte: today, $lt: tomorrow } }
+      ]
     });
 
     if (!session) {
       const Attendance = require('../models/Attendance');
       const openAttendance = await Attendance.findOne({
         user: employeeId,
-        date: { $gte: today, $lt: tomorrow },
         startDayTime: { $exists: true, $ne: null },
-        $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }]
+        $and: [
+          { $or: [{ date: { $gte: today, $lt: tomorrow } }, { startDayTime: { $gte: today, $lt: tomorrow } }] },
+          { $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }] }
+        ]
       }).sort({ startDayTime: -1 });
 
       if (openAttendance) {
@@ -1344,17 +1347,16 @@ router.post('/work-session/pause', async (req, res) => {
 router.post('/work-session/resume', async (req, res) => {
   try {
     const { employeeId } = req.body;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
+    const { start: today, end: endOfToday } = getIstDayBounds(new Date());
+    const tomorrow = new Date(endOfToday.getTime() + 1);
 
     const WorkSession = require('../models/WorkSession');
     const session = await WorkSession.findOne({
       employee: employeeId,
-      date: {
-        $gte: today,
-        $lt: tomorrow
-      }
+      $or: [
+        { date: { $gte: today, $lt: tomorrow } },
+        { startTime: { $gte: today, $lt: tomorrow } }
+      ]
     });
 
     if (session) {

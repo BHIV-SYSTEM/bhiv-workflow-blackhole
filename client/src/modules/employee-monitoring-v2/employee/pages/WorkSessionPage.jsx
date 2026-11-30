@@ -95,6 +95,7 @@ export const WorkSessionPage = () => {
   const [summaryError, setSummaryError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [lastRefresh, setLastRefresh] = useState(new Date().toLocaleTimeString());
+  const [nowMs, setNowMs] = useState(Date.now());
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -131,17 +132,30 @@ export const WorkSessionPage = () => {
   useEffect(() => {
     fetchData();
     const intervalId = setInterval(fetchData, 30000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') fetchData();
+    const tickId = setInterval(() => setNowMs(Date.now()), 1000);
+    const onWake = () => {
+      if (document.visibilityState === 'hidden') return;
+      setNowMs(Date.now());
+      fetchData();
     };
-    document.addEventListener('visibilitychange', onVisible);
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    window.addEventListener('niyantran:workday-changed', onWake);
     return () => {
       clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', onVisible);
+      clearInterval(tickId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
+      window.removeEventListener('niyantran:workday-changed', onWake);
     };
   }, [fetchData]);
 
   const isWorkdayActive = workday.dayStarted && !workday.dayEndedToday;
+  const liveElapsedSeconds = isWorkdayActive && workday.startTime
+    ? Math.max(0, Math.floor((nowMs - new Date(workday.startTime).getTime()) / 1000))
+    : 0;
   const workdayLabel = isWorkdayActive
     ? 'Active'
     : workday.dayEndedToday
@@ -265,6 +279,11 @@ export const WorkSessionPage = () => {
                 <p className="text-sm font-semibold truncate tabular-nums">
                   {workday.startTime ? new Date(workday.startTime).toLocaleString() : 'Not started today'}
                 </p>
+                {isWorkdayActive && workday.startTime && (
+                  <p className="text-xs font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    Elapsed: {fmtDuration(liveElapsedSeconds)}
+                  </p>
+                )}
               </div>
               <Timer className="h-4 w-4 text-muted-foreground shrink-0" />
             </div>

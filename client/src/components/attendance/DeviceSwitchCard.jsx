@@ -67,6 +67,9 @@ export default function DeviceSwitchCard({ userId: userIdProp, className = '' })
         deviceId: null
       })
       setState(res || null)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('niyantran:workday-changed', { detail: { targetDeviceType } }))
+      }
       toast({
         title: 'Device switched',
         description:
