@@ -102,9 +102,12 @@ export function useAgentConnection() {
     const remoteOnline = Boolean(remote && remote.online);
     const connected = localConnected || remoteOnline;
     const installed = Boolean((remote && remote.installed) || local);
-    // Prefer the locally running binary's own version: a stale server heartbeat
-    // from an earlier session must not mask an older agent on this machine.
-    const version = (local && local.version) || (remote && remote.version) || null;
+    // A locally running agent is the source of truth for this machine. If its
+    // version endpoint is unavailable, leave the version unknown instead of
+    // falling back to a stale heartbeat from an earlier install.
+    const version = local
+      ? (local.version || null)
+      : ((remote && remote.version) || null);
     // Only advertise an update when the artifact is actually available to serve.
     const latestVersion = installerInfo?.available === true
       ? (installerInfo.version || null)
@@ -118,10 +121,11 @@ export function useAgentConnection() {
       online: connected,
       version,
       latestVersion,
-      // An unknown installed version cannot be proven current. If an artifact
-      // is available, offer the update instead of falsely saying "Up to date".
+      // Show Update only when both versions are known and the installed agent
+      // is genuinely older. Unknown version hides both Update and "Up to date"
+      // rather than nagging after an update or falsely claiming current.
       updateAvailable: Boolean(
-        installed && latestVersion && (!version || compareVersions(latestVersion, version) > 0)
+        installed && version && latestVersion && compareVersions(latestVersion, version) > 0
       ),
       lastSeen: (remote && remote.lastSeen) || null,
       lastChecked: new Date(),
