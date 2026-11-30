@@ -28,6 +28,7 @@ import {
   Keyboard
 } from 'lucide-react';
 import { formatDate } from '@/lib/dateFormat';
+import { dayScore, dayZone, dayZoneStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
 
 /**
  * Generates an executive A4 printable HTML document.
@@ -42,9 +43,15 @@ function generatePrintableReportHtml(data) {
   const nowStr = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 
   const activeHours = metrics.activeHoursFormatted || "0h 0m";
-  const productivity = metrics.productivityScore ?? 0;
-  const efficiency = metrics.efficiencyScore ?? 0;
-  const efficiencyLabel = metrics.efficiencyLabel || (efficiency >= 70 ? 'High' : efficiency >= 45 ? 'Moderate' : 'Low');
+  const serverZone = metrics.dayProductivity?.zone || metrics.zone || (dayScore(metrics) === 0 ? 'none' : null);
+  const productivity = dayScore(metrics);
+  const productivityZone = dayZone(productivity, serverZone);
+  const hasActivity = metrics.hasActivity ?? (productivity > 0);
+  const efficiency = productivity;
+  const efficiencyLabel = hasActivity && serverZone !== 'none' ? dayEfficiencyLabel(productivity, serverZone) : 'No Activity';
+  const pillClass = !hasActivity
+    ? ''
+    : (productivityZone === 'green' ? 'pill-green' : (productivityZone === 'yellow' ? 'pill-yellow' : 'pill-red'));
   const keystrokes = (metrics.keystrokes || 0).toLocaleString();
   const mouseEvents = (metrics.mouseEvents || 0).toLocaleString();
   const mouseScore = metrics.mouseScore ?? 0;
@@ -213,6 +220,8 @@ function generatePrintableReportHtml(data) {
       color: #334155;
     }
     .pill-green { background: #dcfce7; color: #166534; }
+    .pill-yellow { background: #fef3c7; color: #92400e; }
+    .pill-red { background: #ffe4e6; color: #9f1239; }
     .pill-blue { background: #dbeafe; color: #1e40af; }
     .aim-box {
       border: 1px solid #cbd5e1;
@@ -352,14 +361,14 @@ function generatePrintableReportHtml(data) {
         <div class="metric-val">${productivity}%</div>
         <div class="metric-sub">
           <span>Productivity Score</span>
-          <span class="pill">${productivity >= 60 ? 'Optimal' : 'Standard'}</span>
+          <span class="pill ${pillClass}">${dayZoneStyle(productivity, serverZone).label}</span>
         </div>
       </div>
       <div class="metric-card">
         <div class="metric-val">${efficiency}%</div>
         <div class="metric-sub">
           <span>Efficiency</span>
-          <span class="pill pill-green">${efficiencyLabel}</span>
+          <span class="pill ${pillClass}">${efficiencyLabel}</span>
         </div>
       </div>
       <div class="metric-card">
@@ -479,6 +488,11 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
   const workSummary = reportData?.workSummary || {};
   const metrics = reportData?.metrics || {};
   const taskCounts = reportData?.taskCounts || {};
+  const serverZone = metrics.dayProductivity?.zone || metrics.zone || (dayScore(metrics) === 0 ? 'none' : null);
+  const productivity = dayScore(metrics);
+  const hasActivity = metrics.hasActivity ?? (productivity > 0);
+  const efficiency = productivity;
+  const efficiencyLabel = hasActivity && serverZone !== 'none' ? dayEfficiencyLabel(productivity, serverZone) : 'No Activity';
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -596,21 +610,22 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
 
                 {/* 2. Productivity Score */}
                 <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-center">
-                  <div className="text-2xl font-black text-purple-600 dark:text-purple-400">
-                    {metrics.productivityScore ?? 0}%
+                  <div className={`text-2xl font-black flex items-center justify-center gap-1.5 ${dayZoneStyle(productivity, serverZone).text}`}>
+                    {productivity}%
+                    <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(productivity, serverZone).dot}`} />
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-1 flex items-center justify-center gap-1 font-medium">
-                    <Activity className="h-3.5 w-3.5 text-purple-500" /> Productivity Score
+                    <Activity className="h-3.5 w-3.5 text-purple-500" /> Productivity · {dayZoneStyle(productivity, serverZone).label}
                   </div>
                 </div>
 
                 {/* 3. Efficiency Score */}
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
-                  <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-                    {metrics.efficiencyScore ?? 0}%
+                <div className={`p-3.5 rounded-xl ${dayZoneStyle(productivity, serverZone).badge} text-center`}>
+                  <div className={`text-2xl font-black ${dayZoneStyle(productivity, serverZone).text}`}>
+                    {efficiency}%
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-1 flex items-center justify-center gap-1 font-medium">
-                    <Zap className="h-3.5 w-3.5 text-emerald-500" /> Efficiency ({metrics.efficiencyLabel || 'Good'})
+                    <Zap className={`h-3.5 w-3.5 ${dayZoneStyle(productivity, serverZone).text}`} /> {efficiencyLabel}
                   </div>
                 </div>
 

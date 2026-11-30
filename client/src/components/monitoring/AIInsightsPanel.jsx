@@ -31,7 +31,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { PieChart as RechartsPieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee }) {
   const [activeEmployee, setActiveEmployee] = useState(employee);
@@ -68,7 +68,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
     if (!empToFetch?._id) return;
     setUserSummaryLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/chatbot/user-summary/${empToFetch._id}`, {
         headers: { 
           'x-auth-token': token,
@@ -95,7 +95,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
 
     setMitraLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.post(`${API_URL}/chatbot/chat`, {
         message: promptToSend,
         targetUserId: empToAsk?._id
@@ -147,7 +147,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
           startDate.setDate(startDate.getDate() - 7);
       }
 
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/monitoring/intelligent/stats`, {
         params: {
           employeeId: empToAnalyze._id,
@@ -173,7 +173,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
     setIsTesting(true);
     const startTime = performance.now();
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/monitoring/ai/test`, {
         headers: { 
           'x-auth-token': token,
@@ -203,12 +203,6 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
     } finally {
       setIsTesting(false);
     }
-  };
-
-  const getTaskRelevanceColor = (score) => {
-    if (score >= 70) return 'text-green-500';
-    if (score >= 40) return 'text-yellow-500';
-    return 'text-red-500';
   };
 
   const getRiskColor = (level) => {
@@ -512,15 +506,12 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
 
                 <div className="p-4 rounded-xl bg-card/80 border border-amber-500/20 shadow-sm flex flex-col justify-between hover:border-amber-500/40 transition-colors">
                   <span className="text-xs text-muted-foreground font-semibold flex items-center gap-1.5 uppercase tracking-wider">
-                    <Award className="h-4 w-4 text-amber-400" /> Niyantran AI Score
+                    <Award className="h-4 w-4 text-amber-400" /> Trinetra score
                   </span>
                   <div className="mt-3 flex items-baseline justify-between">
                     <span className="text-2xl font-extrabold text-foreground">
-                      {userSummary.performance.avgScore || 85} <span className="text-xs font-medium text-muted-foreground">/ 100</span>
+                      {userSummary.performance.avgScore ?? 0} <span className="text-xs font-medium text-muted-foreground">/ 100</span>
                     </span>
-                    <Badge variant="outline" className="text-xs font-semibold bg-amber-500/10 text-amber-400 border-amber-500/30 px-2 py-0.5">
-                      {userSummary.performance.avgScore >= 80 ? 'Optimal' : 'Standard'}
-                    </Badge>
                   </div>
                 </div>
 
@@ -690,7 +681,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
             <Card className="neo-card border-green-500/20">
               <CardContent className="p-4 text-center">
                 <Target className="h-6 w-6 text-green-500 mx-auto mb-2" />
-                <p className={`text-2xl font-bold ${getTaskRelevanceColor(aiStats.avgTaskRelevance || 0)}`}>
+                <p className="text-2xl font-bold text-foreground">
                   {aiStats.avgTaskRelevance || 0}%
                 </p>
                 <p className="text-xs text-muted-foreground">Avg Task Relevance</p>
@@ -807,7 +798,7 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium text-foreground">Average Task Relevance</span>
-                    <span className={`text-lg font-bold ${getTaskRelevanceColor(aiStats.avgTaskRelevance)}`}>
+                    <span className="text-lg font-bold text-foreground">
                       {aiStats.avgTaskRelevance}%
                     </span>
                   </div>
@@ -816,21 +807,6 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
                     value={aiStats.avgTaskRelevance} 
                     className="h-3"
                   />
-                  
-                  <div className="grid grid-cols-3 gap-4 text-center text-sm">
-                    <div>
-                      <p className="text-green-500 font-semibold">70-100%</p>
-                      <p className="text-muted-foreground">Highly Relevant</p>
-                    </div>
-                    <div>
-                      <p className="text-yellow-500 font-semibold">40-69%</p>
-                      <p className="text-muted-foreground">Moderately Relevant</p>
-                    </div>
-                    <div>
-                      <p className="text-red-500 font-semibold">0-39%</p>
-                      <p className="text-muted-foreground">Not Relevant</p>
-                    </div>
-                  </div>
                 </div>
               </CardContent>
             </Card>

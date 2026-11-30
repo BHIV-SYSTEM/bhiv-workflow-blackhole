@@ -100,7 +100,8 @@ const AttendanceDashboard = () => {
             earliestStart: data.summary.earliestStart,
             latestStart: data.summary.latestStart,
             byDepartment: data.byDepartment,
-            byHour: data.byHour
+            byHour: data.byHour,
+            dayProductivity: data.dayProductivity || { score: 0, zone: 'none' }
           });
           setLiveAttendance(data.tableData.map(item => ({
             _id: item.employeeId,
@@ -153,7 +154,8 @@ const AttendanceDashboard = () => {
             totalHoursToday: data.stats.totalHours,
             earliestStart: data.stats.earliestStart,
             latestStart: data.stats.latestStart,
-            departmentStats: data.departmentStats
+            departmentStats: data.departmentStats,
+            dayProductivity: data.dayProductivity || { score: 0, zone: 'none' }
           });
         } else {
           setLiveAttendance([]);
@@ -165,7 +167,8 @@ const AttendanceDashboard = () => {
             absentPercentage: 0,
             avgHoursToday: 0,
             totalHoursToday: 0,
-            withAims: 0
+            withAims: 0,
+            dayProductivity: { score: 0, zone: 'none' }
           });
         }
       } else {
@@ -179,7 +182,8 @@ const AttendanceDashboard = () => {
           absentPercentage: 0,
           avgHoursToday: 0,
           totalHoursToday: 0,
-          withAims: 0
+          withAims: 0,
+          dayProductivity: { score: 0, zone: 'none' }
         });
       }
     } catch (err) {
@@ -193,7 +197,8 @@ const AttendanceDashboard = () => {
         presentPercentage: 0,
         absentPercentage: 0,
         avgHoursToday: 0,
-        totalHoursToday: 0
+        totalHoursToday: 0,
+        dayProductivity: { score: 0, zone: 'none' }
       });
     } finally {
       setLoading(false);

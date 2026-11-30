@@ -23,7 +23,7 @@ import {
   Calendar
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
 export function AlertsPanel({ employee }) {
@@ -60,7 +60,7 @@ export function AlertsPanel({ employee }) {
       }
 
       const response = await axios.get(url, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       setAlerts(response.data.alerts || []);
@@ -78,7 +78,7 @@ export function AlertsPanel({ employee }) {
       await axios.put(`${API_URL}/monitoring/alerts/${alertId}/acknowledge`, {
         notes: resolutionNotes
       }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       toast({
@@ -107,7 +107,7 @@ export function AlertsPanel({ employee }) {
       await axios.put(`${API_URL}/monitoring/alerts/${alertId}/resolve`, {
         notes: resolutionNotes
       }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       toast({
@@ -331,21 +331,10 @@ export function AlertsPanel({ employee }) {
                             {alert.description}
                           </p>
                           
-                          {/* Show website URL for unauthorized_website alerts */}
-                          {alert.alert_type === 'unauthorized_website' && alert.data?.website_url && (
-                            <div className="flex items-center gap-2 mb-2 p-2 bg-red-500/10 rounded-md border border-red-500/30">
-                              <Globe className="h-4 w-4 text-red-500 flex-shrink-0" />
-                              <span className="text-sm font-mono text-red-600 dark:text-red-400 truncate">
-                                {alert.data.website_url}
-                              </span>
-                            </div>
-                          )}
-                          
-                          {/* Show application name if available */}
-                          {alert.alert_type === 'unauthorized_website' && alert.data?.application_name && (
+                          {/* Safe application label only — no URLs or page titles */}
+                          {alert.alert_type === 'unauthorized_website' && (
                             <div className="text-xs text-muted-foreground mb-2">
-                              <span className="font-medium">App:</span> {alert.data.application_name}
-                              {alert.data.website_title && ` - ${alert.data.website_title}`}
+                              <span className="font-medium">App:</span> {alert.data?.application_name || 'Browser'}
                             </div>
                           )}
                           
@@ -403,28 +392,18 @@ export function AlertsPanel({ employee }) {
                 <h3 className="font-semibold text-foreground mb-2">{selectedAlert.title}</h3>
                 <p className="text-muted-foreground">{selectedAlert.description}</p>
                 
-                {/* Show website details prominently for unauthorized_website */}
-                {selectedAlert.alert_type === 'unauthorized_website' && selectedAlert.data?.website_url && (
+                {/* Safe application label only — no URLs or page titles */}
+                {selectedAlert.alert_type === 'unauthorized_website' && (
                   <div className="mt-4 p-4 bg-red-500/10 rounded-lg border border-red-500/30">
                     <p className="text-sm font-medium text-red-600 dark:text-red-400 mb-2">
                       Disallowed Website Accessed:
                     </p>
                     <div className="flex items-center gap-2 mb-2">
                       <Globe className="h-5 w-5 text-red-500" />
-                      <span className="font-mono text-red-700 dark:text-red-300 break-all">
-                        {selectedAlert.data.website_url}
+                      <span className="text-sm text-foreground">
+                        {selectedAlert.data?.application_name || 'Browser'}
                       </span>
                     </div>
-                    {selectedAlert.data.website_title && (
-                      <p className="text-sm text-muted-foreground">
-                        <span className="font-medium">Page Title:</span> {selectedAlert.data.website_title}
-                      </p>
-                    )}
-                    {selectedAlert.data.application_name && (
-                      <p className="text-sm text-muted-foreground">
-                        <span className="font-medium">Browser/Application:</span> {selectedAlert.data.application_name}
-                      </p>
-                    )}
                   </div>
                 )}
               </div>

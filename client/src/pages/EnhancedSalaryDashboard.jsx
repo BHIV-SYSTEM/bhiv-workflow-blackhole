@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getAuthToken } from '@/lib/api';
 import { 
   DollarSign, 
   Users, 
@@ -46,7 +47,7 @@ const EnhancedSalaryDashboard = () => {
     setError(null);
     
     try {
-      const token = localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/api/enhanced-salary/dashboard/${selectedYear}/${selectedMonth}`,
         {
@@ -78,7 +79,7 @@ const EnhancedSalaryDashboard = () => {
     setUploadProgress(0);
 
     try {
-      const token = localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.post(
         `${API_URL}/api/enhanced-salary/upload-biometric`,
         formData,

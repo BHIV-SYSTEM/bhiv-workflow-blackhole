@@ -11,28 +11,80 @@ const WorkSession = require('../models/WorkSession');
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Format any Date / ISO value as YYYY-MM-DD in IST (UTC+05:30),
+ * so UTC containers and IST local machines always agree on day keys.
+ */
 function getLocalDateKey(dateVal) {
   if (!dateVal) return null;
+  if (typeof dateVal === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateVal.trim())) {
+    return dateVal.trim();
+  }
   const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
   if (Number.isNaN(d.getTime())) return null;
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const ist = new Date(d.getTime() + IST_OFFSET_MS);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(ist.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
-function parseLocalDateParam(dateStr) {
-  if (typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
-    const [y, m, d] = dateStr.trim().split('-').map(Number);
-    return new Date(y, m - 1, d, 0, 0, 0, 0);
+/**
+ * Return exact UTC [start, end] bounds covering an IST calendar day (00:00:00.000 - 23:59:59.999 IST).
+ */
+function getIstDayBounds(dateInput = new Date()) {
+  let y, m, d;
+  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    [y, m, d] = dateInput.trim().split('-').map(Number);
+  } else {
+    const parsed = dateInput ? new Date(dateInput) : new Date();
+    const valid = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+    const ist = new Date(valid.getTime() + IST_OFFSET_MS);
+    y = ist.getUTCFullYear();
+    m = ist.getUTCMonth() + 1;
+    d = ist.getUTCDate();
   }
-  const d = dateStr ? new Date(dateStr) : new Date();
-  if (Number.isNaN(d.getTime())) {
-    return new Date();
-  }
-  return d;
+  const startMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - IST_OFFSET_MS;
+  return {
+    start: new Date(startMs),
+    end: new Date(startMs + DAY_MS - 1),
+    dateKey: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+  };
 }
 
+function getIstRangeBounds(startInput, endInput) {
+  const { start } = getIstDayBounds(startInput || new Date());
+  const { end } = getIstDayBounds(endInput || startInput || new Date());
+  return { start, end };
+}
+
+function eachIstDateKey(startInput, endInput) {
+  const { start, end } = getIstRangeBounds(startInput, endInput);
+  const keys = [];
+  for (let ms = start.getTime(); ms <= end.getTime(); ms += DAY_MS) {
+    const key = getLocalDateKey(new Date(ms));
+    if (key) keys.push(key);
+  }
+  return keys;
+}
+
+function parseLocalDateParam(dateStr) {
+  return getIstDayBounds(dateStr || new Date()).start;
+}
+
+function formatDurationHM(seconds) {
+  if (!seconds || seconds <= 0) return '0h 0m';
+  const totalMins = Math.round(seconds / 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return `${h}h ${m}m`;
+}
+
+// Legacy per-sample quality label only. Canonical day efficiency labels come
+// from efficiencyLabelForDay() in utils/dayProductivity.js.
 function getEfficiencyLabel(score, hasActivity = true) {
   if (!hasActivity) return 'No Activity';
   if (score >= 50) return 'High Efficiency';
@@ -56,6 +108,20 @@ function normalizeRawIdleSeconds(act) {
 }
 
 /**
+ * The desktop agent flags ticks where an AI assistant (ChatGPT, Claude,
+ * Cursor, OpenCode, Copilot, ...) is in use. Watching a tool work is real
+ * engagement even without mouse/keyboard input, so it must not be treated as
+ * idle. Legacy rows simply omit the flag -> false.
+ */
+function normalizeAiEngaged(value) {
+  if (value === true) return true;
+  if (value === false || value === null || value === undefined) return false;
+  if (typeof value === 'number') return value > 0;
+  if (typeof value === 'string') return /^(true|1|yes)$/i.test(value.trim());
+  return Boolean(value);
+}
+
+/**
  * Compute per-sample active/idle seconds and normalized productivity score (0-100)
  * scaled by the sample's actual interval_seconds (5s agent cadence vs 30s legacy).
  * Uses graded pause credit (<30s, <120s, <300s) instead of a 30s 0-score cliff.
@@ -66,6 +132,7 @@ function evaluateSample(act) {
   const mouseScore = Number(act?.mouse_activity_score || 0);
   const mouseEvents = Number(act?.mouse_event_count || 0);
   const rawIdle = normalizeRawIdleSeconds(act);
+  const aiEngaged = normalizeAiEngaged(act?.aiEngaged);
   const hasInput = keys > 0 || mouseScore > 0 || mouseEvents > 0;
   const appName = act?.active_application?.name;
   const source = String(act?.metadata?.source || '').toLowerCase();
@@ -74,9 +141,10 @@ function evaluateSample(act) {
   const isBgBrowserPoll = !hasInput && (isBrowserSource || isBrowserPortalTitle || (sampleSec >= 25 && (!appName || appName === 'Unknown' || appName === 'null')));
   const isDesktopSample = !isBrowserSource && !isBrowserPortalTitle && (sampleSec <= 15 || (Boolean(appName) && appName !== 'Other' && appName !== 'Unknown' && appName !== 'null'));
 
-  // An interval is truly idle only when there is no input AND system idle >= 300s (5 minutes).
+  // An interval is truly idle only when there is no input AND system idle >= 300s (5 minutes),
+  // unless the agent flagged AI-assistant work: watching an AI tool run is engagement.
   // Reading/thinking/call pauses under 5 minutes receive graded focus credit instead of 0.
-  const isIdleSample = !hasInput && rawIdle >= 300;
+  const isIdleSample = !aiEngaged && !hasInput && rawIdle >= 300;
   const idleSec = isIdleSample ? sampleSec : 0;
   const activeSec = Math.max(0, sampleSec - idleSec);
 
@@ -84,7 +152,10 @@ function evaluateSample(act) {
   if (!isIdleSample) {
     const isDistraction = String(act?.app_category || '').toUpperCase() === 'DISTRACTION';
 
-    if (hasInput) {
+    if (aiEngaged && !hasInput) {
+      // No keystrokes are expected while the assistant works on screen.
+      qualityScore = isDistraction ? 20 : 70;
+    } else if (hasInput) {
       const baseCredit = isDistraction ? 20 : 75;
       const keyCadencePerMin = (keys / sampleSec) * 60;
       const keyBonus = Math.min(1, keyCadencePerMin / 30) * 15;
@@ -113,6 +184,7 @@ function evaluateSample(act) {
     mouseEvents,
     qualityScore,
     hasInput,
+    aiEngaged,
     isIdleSample,
     isBgBrowserPoll,
     isDesktopSample
@@ -120,31 +192,85 @@ function evaluateSample(act) {
 }
 
 /**
+ * Merge overlapping [startMs, endMs] intervals and return total covered seconds.
+ * Prevents duplicate/concurrent telemetry streams from double- or triple-counting idle time.
+ */
+function computeMergedIntervalSeconds(intervals = []) {
+  if (!Array.isArray(intervals) || intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let totalMs = 0;
+  let [curStart, curEnd] = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const [nextStart, nextEnd] = sorted[i];
+    if (nextStart <= curEnd) {
+      if (nextEnd > curEnd) curEnd = nextEnd;
+    } else {
+      totalMs += Math.max(0, curEnd - curStart);
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  totalMs += Math.max(0, curEnd - curStart);
+  return Math.round(totalMs / 1000);
+}
+
+/**
  * Aggregate a list of EmployeeActivity docs alongside authoritative Attendance/WorkSession seconds.
  */
-function summarizeActivitiesWithSession(activities = [], sessionInfo = null) {
+function summarizeActivitiesWithSession(activities = [], sessionInfo = null, evalCache = null, options = {}) {
   const logs = Array.isArray(activities) ? activities : [];
+  // The live team grid never reads appDetails; skipping it avoids building and
+  // sorting an app-usage map for every employee on every poll.
+  const skipAppDetails = Boolean(options && options.skipAppDetails);
+  // Shared with the day-score engine: one evaluateSample() per telemetry row.
+  const evaluate = (act) => {
+    if (!evalCache) return evaluateSample(act);
+    let ev = evalCache.get(act);
+    if (!ev) {
+      ev = evaluateSample(act);
+      evalCache.set(act, ev);
+    }
+    return ev;
+  };
   let totalKeystrokes = 0;
   let totalMouseScore = 0;
   let activeMouseSamples = 0;
   let totalTelemetrySec = 0;
-  let totalIdleSeconds = 0;
   let weightedScoreSum = 0;
   let nonBgTelemetrySec = 0;
   let nonBgWeightedSum = 0;
   let desktopSampleCount = 0;
+  const allIdleIntervals = [];
+  const nonBgIdleIntervals = [];
+  let allIdleUntimedSec = 0;
+  let nonBgIdleUntimedSec = 0;
   const appUsageMap = {};
 
   for (const act of logs) {
-    const ev = evaluateSample(act);
+    const ev = evaluate(act);
     totalKeystrokes += ev.keys;
     totalMouseScore += ev.mouseScore;
     if (ev.mouseScore > 0) {
       activeMouseSamples++;
     }
     totalTelemetrySec += ev.sampleSec;
-    totalIdleSeconds += ev.idleSec;
     weightedScoreSum += ev.qualityScore * ev.sampleSec;
+
+    if (ev.idleSec > 0) {
+      const endMs = act?.timestamp ? new Date(act.timestamp).getTime() : NaN;
+      if (Number.isFinite(endMs)) {
+        const span = [endMs - (ev.idleSec * 1000), endMs];
+        allIdleIntervals.push(span);
+        if (!ev.isBgBrowserPoll) {
+          nonBgIdleIntervals.push(span);
+        }
+      } else {
+        allIdleUntimedSec += ev.idleSec;
+        if (!ev.isBgBrowserPoll) {
+          nonBgIdleUntimedSec += ev.idleSec;
+        }
+      }
+    }
 
     if (ev.isDesktopSample) {
       desktopSampleCount++;
@@ -154,11 +280,20 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null) {
       nonBgWeightedSum += ev.qualityScore * ev.sampleSec;
     }
 
-    const appName = act?.active_application?.name || 'Other';
-    appUsageMap[appName] = (appUsageMap[appName] || 0) + ev.sampleSec;
+    if (!skipAppDetails) {
+      const appName = act?.active_application?.name || 'Other';
+      appUsageMap[appName] = (appUsageMap[appName] || 0) + ev.sampleSec;
+    }
   }
 
-  const telemetryActiveSeconds = Math.max(0, totalTelemetrySec - totalIdleSeconds);
+  // When Desktop Agent is active, exclude 0-input background browser polls from both productivity and idle time
+  const useNonBg = desktopSampleCount > 0 && nonBgTelemetrySec > 0;
+  const totalIdleSeconds = useNonBg
+    ? (computeMergedIntervalSeconds(nonBgIdleIntervals) + nonBgIdleUntimedSec)
+    : (computeMergedIntervalSeconds(allIdleIntervals) + allIdleUntimedSec);
+
+  const effectiveTelemetrySec = useNonBg ? nonBgTelemetrySec : totalTelemetrySec;
+  const telemetryActiveSeconds = Math.max(0, effectiveTelemetrySec - totalIdleSeconds);
   const sessionSec = Number(sessionInfo?.sessionSeconds || 0);
   const activeSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
 
@@ -168,28 +303,29 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null) {
 
   let avgProductivityScore = 0;
   if (hasTelemetry && totalTelemetrySec > 0) {
-    // When Desktop Agent is active, exclude 0-input background browser polls so they don't 6x dilute coding work
-    const useNonBg = desktopSampleCount > 0 && nonBgTelemetrySec > 0;
     const denom = useNonBg ? nonBgTelemetrySec : totalTelemetrySec;
     const numer = useNonBg ? nonBgWeightedSum : weightedScoreSum;
     avgProductivityScore = Math.min(100, Math.round(numer / denom));
   } else if (sessionSec > 0) {
-    avgProductivityScore = 50;
+    avgProductivityScore = 0;
   }
 
   const avgMouseActivity = activeMouseSamples > 0
     ? Math.round(totalMouseScore / activeMouseSamples)
     : 0;
 
-  const productivityEfficiency = getEfficiencyLabel(avgProductivityScore, hasActivity);
+  // Explicit legacy names: these are per-sample quality metrics, never the
+  // canonical day progress returned by computeDayProductivity().
+  const legacyProductivityEfficiency = getEfficiencyLabel(avgProductivityScore, hasActivity);
 
-  const appDetails = Object.entries(appUsageMap)
+  const appDetails = skipAppDetails ? [] : Object.entries(appUsageMap)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 4)
     .map(([name, seconds]) => ({ name, count: Math.max(1, Math.round(seconds / 60)) || 1 }));
 
   const activeHours = `${Math.floor(activeSeconds / 3600)}h ${Math.floor((activeSeconds % 3600) / 60)}m`;
   const idleTime = `${Math.floor(totalIdleSeconds / 60)}m`;
+  const idleTimeFormatted = formatDurationHM(totalIdleSeconds);
 
   return {
     logCount: logs.length,
@@ -198,13 +334,14 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null) {
     mouseActivity: avgMouseActivity,
     totalIdleSeconds,
     idleTime,
+    idleTimeFormatted,
     activeSeconds,
     activeHours,
     telemetryActiveSeconds,
     sessionSeconds: sessionSec,
-    avgProductivityScore,
-    productivityScore: avgProductivityScore,
-    productivityEfficiency,
+    legacyAvgProductivityScore: avgProductivityScore,
+    legacyProductivityScore: avgProductivityScore,
+    legacyProductivityEfficiency,
     hasActivity,
     hasStartedDay: Boolean(hasSession || hasTelemetry || activeSeconds > 0),
     startDayTime: sessionInfo?.startTime || null,
@@ -280,7 +417,12 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
         { date: { $gte: startDate, $lte: endDate } },
         { startTime: { $gte: startDate, $lte: endDate } }
       ]
-    }).sort({ updatedAt: -1, startTime: -1 }).lean(),
+    })
+      // Only fields used by getLocalDateKey()/computeRecordSessionSeconds()
+      // plus the sort keys. These attendance documents also carry locations,
+      // photos and metadata that the monitoring endpoints never read.
+      .select('employee date startTime status endTime totalBreakTime pausedAt updatedAt')
+      .sort({ updatedAt: -1, startTime: -1 }).lean(),
 
     Attendance.find({
       user: { $in: empIds },
@@ -288,7 +430,9 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
         { date: { $gte: startDate, $lte: endDate } },
         { startDayTime: { $gte: startDate, $lte: endDate } }
       ]
-    }).sort({ startDayTime: -1, createdAt: -1 }).lean(),
+    })
+      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt')
+      .sort({ startDayTime: -1, createdAt: -1 }).lean(),
 
     DailyAttendance.find({
       user: { $in: empIds },
@@ -296,7 +440,9 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
         { date: { $gte: startDate, $lte: endDate } },
         { startDayTime: { $gte: startDate, $lte: endDate } }
       ]
-    }).sort({ startDayTime: -1, createdAt: -1 }).lean()
+    })
+      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt')
+      .sort({ startDayTime: -1, createdAt: -1 }).lean()
   ]);
 
   const sessionsMap = new Map();
@@ -355,10 +501,17 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
 }
 
 module.exports = {
+  IST_OFFSET_MS,
   getLocalDateKey,
+  getIstDayBounds,
+  getIstRangeBounds,
+  eachIstDateKey,
   parseLocalDateParam,
+  formatDurationHM,
   getEfficiencyLabel,
   normalizeIntervalSeconds,
+  normalizeRawIdleSeconds,
+  normalizeAiEngaged,
   evaluateSample,
   summarizeActivitiesWithSession,
   resolveSessionsMap

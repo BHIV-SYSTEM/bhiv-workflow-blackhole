@@ -23,7 +23,7 @@ import {
   AlertTriangle
 } from "lucide-react";
 import { useToast } from "../../hooks/use-toast";
-import { API_URL } from "@/lib/api";
+import { API_URL, getAuthToken } from "@/lib/api";
 import { formatDate } from "@/lib/dateFormat";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
@@ -69,7 +69,7 @@ export function TaskProgressDialog({ open, onOpenChange, task, onProgressSaved }
 
     try {
       setIsSubmitting(true);
-      const token = localStorage.getItem("WorkflowToken");
+      const token = getAuthToken();
       const storedUser = JSON.parse(localStorage.getItem("WorkflowUser") || "{}");
       const userId = storedUser?.id || storedUser?._id;
 
@@ -142,6 +142,9 @@ export function TaskProgressDialog({ open, onOpenChange, task, onProgressSaved }
                       {task.task_id}
                     </Badge>
                   )}
+                  <Badge variant="outline" className="text-xs border-sky-500/30 text-sky-600 dark:text-sky-400 bg-sky-500/10">
+                    Product: {task.product || task.productId || "BHIV"}
+                  </Badge>
                 </DialogTitle>
                 <DialogDescription className="text-xs text-muted-foreground line-clamp-1 mt-0.5">
                   {task.title}

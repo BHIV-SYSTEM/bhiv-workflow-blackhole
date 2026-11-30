@@ -75,6 +75,9 @@ async function init() {
 
   setupEventListeners();
   updateTodayDateBadge();
+
+  // Prime the stats panel immediately (idle shows 0m until tracking starts).
+  updateStats();
 }
 
 /**
@@ -184,7 +187,7 @@ async function refreshDailySummary() {
       const m = res.summary.metrics;
       dailySummaryState.baseActiveSeconds = Number(m.activeSeconds || 0);
       dailySummaryState.syncedAtMs = Date.now();
-      dailySummaryState.productivityScore = Number(m.productivityScore || 0);
+      dailySummaryState.productivityScore = Number(m.dayProductivity?.score ?? m.productivityScore ?? 0);
       dailySummaryState.latestSummary = res.summary;
       updateActiveTimeUI();
       renderDayEndSummaryCard(res.summary);
@@ -227,7 +230,7 @@ function renderDayEndSummaryCard(summary = dailySummaryState.latestSummary) {
   const noteLine = document.getElementById('summaryWorkNote');
 
   if (hoursEl) hoursEl.textContent = m.activeHoursFormatted || formatDurationSeconds(m.activeSeconds || 0);
-  if (prodEl) prodEl.textContent = `${Number(m.productivityScore || 0)}%`;
+  if (prodEl) prodEl.textContent = `${Number(m.dayProductivity?.score ?? m.productivityScore ?? 0)}%`;
   if (keysEl) keysEl.textContent = Number(m.keystrokes || 0).toLocaleString();
   if (mouseEl) mouseEl.textContent = Number(m.mouseEvents || 0).toLocaleString();
   if (effBadge) effBadge.textContent = m.efficiencyLabel && m.efficiencyLabel !== 'No Activity' ? m.efficiencyLabel : 'Day Ended';
@@ -821,12 +824,13 @@ async function updateStats() {
     }
 
     if (idleTimeEl) {
-      const idle = stats.idleSeconds || 0;
-      if (idle < 60) {
-        idleTimeEl.textContent = `${idle}s`;
-      } else {
-        idleTimeEl.textContent = `${Math.floor(idle / 60)}m ${idle % 60}s`;
-      }
+      // Never show a stale/arbitrary value: floor at 0, force 0 while an AI
+      // assistant is engaged (that counts as work, not idle), and format the
+      // current idle bout as minutes (>=60s) or seconds (<60s).
+      const engaged = !!stats.aiEngaged;
+      let idle = engaged ? 0 : Math.floor(Number(stats.idleSeconds) || 0);
+      if (!Number.isFinite(idle) || idle < 0) idle = 0;
+      idleTimeEl.textContent = idle <= 0 ? '0m' : (idle < 60 ? `${idle}s` : `${Math.floor(idle / 60)}m`);
     }
 
     if (window.electronAPI.getScreenshotStatus) {

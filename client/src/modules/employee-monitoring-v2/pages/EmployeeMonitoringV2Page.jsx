@@ -7,6 +7,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { getAuthToken } from '../../../lib/api';
 import { MonitoringV2Provider, useMonitoringV2Context } from '../context/MonitoringV2Context';
 import PrivacyShieldBadge from '../components/common/PrivacyShieldBadge';
 import DeviceSwitcherModal from '../components/common/DeviceSwitcherModal';
@@ -46,7 +47,7 @@ function EmployeeMonitoringV2Content() {
   const [activeTab, setActiveTab] = useState('session');
   const [v1Active, setV1Active] = useState(false);
   useEffect(() => {
-    const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+    const token = getAuthToken();
     // VITE_API_URL already ends with /api (e.g. http://localhost:5000/api)
     const base = (import.meta.env.VITE_API_URL || '').replace(/\/api\/?$/, '');
     const check = async () => {

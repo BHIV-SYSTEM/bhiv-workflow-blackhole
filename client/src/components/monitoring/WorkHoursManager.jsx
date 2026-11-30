@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -25,7 +25,7 @@ import {
   FileText,
   ArrowRight
 } from 'lucide-react';
-import { format, differenceInMinutes, startOfDay, isSameDay } from 'date-fns';
+import { format, differenceInMinutes, differenceInSeconds, startOfDay, isSameDay } from 'date-fns';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '../../context/auth-context';
@@ -122,33 +122,58 @@ export function WorkHoursManager({ employee }) {
     clearWorkHoursStorage(currentEmployee?._id || currentEmployee?.id);
   }, [workSession, currentEmployee, toast, clearWorkHoursStorage]);
 
-  // Update current time every second and check for midnight reset
+  const lastCheckedDateRef = useRef(new Date());
+  const handleMidnightResetRef = useRef(null);
+  const fetchWorkSessionRef = useRef(null);
+
   useEffect(() => {
-    const timer = setInterval(() => {
+    handleMidnightResetRef.current = handleMidnightReset;
+  }, [handleMidnightReset]);
+
+  // Tick wall-clock time every 1s using refs (prevents interval churn) and snap immediately
+  // when mobile/desktop browser tabs wake from sleep or regain focus.
+  useEffect(() => {
+    const tick = () => {
       const now = new Date();
       setCurrentTime(now);
-      
-      // Check if we crossed midnight (date changed)
-      if (lastCheckedDate && !isSameDay(now, lastCheckedDate)) {
+      if (lastCheckedDateRef.current && !isSameDay(now, lastCheckedDateRef.current)) {
         console.log('🕛 Midnight detected - resetting work session');
-        handleMidnightReset();
+        handleMidnightResetRef.current?.();
       }
-      setLastCheckedDate(now);
-    }, 1000);
-    
-    // Initialize lastCheckedDate
-    if (!lastCheckedDate) {
-      setLastCheckedDate(new Date());
-    }
-    
-    return () => clearInterval(timer);
-  }, [lastCheckedDate, handleMidnightReset]);
+      lastCheckedDateRef.current = now;
+    };
 
-  // Fetch current work session
+    const timer = setInterval(tick, 1000);
+    const onWake = () => {
+      if (document.visibilityState === 'hidden') return;
+      tick();
+      fetchWorkSessionRef.current?.();
+    };
+
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    window.addEventListener('niyantran:workday-changed', onWake);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
+      window.removeEventListener('niyantran:workday-changed', onWake);
+    };
+  }, []);
+
+  // Fetch current work session on mount and keep it synced every 30s (e.g. after mobile start or PC switch)
   useEffect(() => {
-    if (currentEmployee) {
-      fetchWorkSession();
-    }
+    if (!currentEmployee) return undefined;
+    fetchWorkSession();
+    const syncId = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        fetchWorkSessionRef.current?.();
+      }
+    }, 30000);
+    return () => clearInterval(syncId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentEmployee]);
 
@@ -278,6 +303,8 @@ export function WorkHoursManager({ employee }) {
       setWorkSession(null);
     }
   };
+
+  fetchWorkSessionRef.current = fetchWorkSession;
 
   const handleStartWorkDayClick = () => {
     // Show the location popup dialog instead of directly starting
@@ -695,7 +722,7 @@ export function WorkHoursManager({ employee }) {
     }
 
     if (!workSession || !workSession.startTime) {
-      return { hours: 0, minutes: 0, percentage: 0 };
+      return { hours: 0, minutes: 0, seconds: 0, percentage: 0 };
     }
     
     const startTime = new Date(workSession.startTime);
@@ -705,28 +732,29 @@ export function WorkHoursManager({ employee }) {
         ? new Date(workSession.endTime)
         : currentTime;
 
-    // Total minutes from start until now / end
-    let totalMinutes = Math.max(differenceInMinutes(referenceTime, startTime), 0);
+    // Total elapsed seconds from start until now / end
+    const totalSeconds = Math.max(differenceInSeconds(referenceTime, startTime), 0);
 
-    // Break minutes: authoritative DB totalBreakTime when _id exists; client fallback otherwise
+    // Break seconds: authoritative DB totalBreakTime when _id exists; client fallback otherwise
     const hasDbSession = Boolean(workSession?._id);
-    let breakMinutes = (workSession.totalBreakTime || 0) + (hasDbSession ? 0 : (clientBreakMinutes || 0));
+    let breakSeconds = ((workSession.totalBreakTime || 0) + (hasDbSession ? 0 : (clientBreakMinutes || 0))) * 60;
 
     // If currently paused and we have a backend pausedAt, also subtract the ongoing paused duration
     if (workSession.status === 'paused' && workSession.pausedAt) {
       const pausedAt = new Date(workSession.pausedAt);
-      const currentPause = Math.max(differenceInMinutes(currentTime, pausedAt), 0);
-      breakMinutes += currentPause;
+      const currentPauseSec = Math.max(differenceInSeconds(currentTime, pausedAt), 0);
+      breakSeconds += currentPauseSec;
     }
 
-    const activeMinutes = Math.max(totalMinutes - breakMinutes, 0);
-    const totalHours = activeMinutes / 60;
+    const activeSeconds = Math.max(totalSeconds - breakSeconds, 0);
+    const totalHours = activeSeconds / 3600;
     const targetHours = workSession.targetHours || 8;
     const percentage = Math.min((totalHours / targetHours) * 100, 100);
     
     return {
-      hours: Math.floor(activeMinutes / 60),
-      minutes: activeMinutes % 60,
+      hours: Math.floor(activeSeconds / 3600),
+      minutes: Math.floor((activeSeconds % 3600) / 60),
+      seconds: activeSeconds % 60,
       percentage,
       remaining: Math.max(targetHours - totalHours, 0),
     };
@@ -789,8 +817,8 @@ export function WorkHoursManager({ employee }) {
           <div className="space-y-3">
             <div className="flex justify-between items-center">
               <span className="text-sm font-medium">Total Hours Worked</span>
-              <span className="text-sm font-semibold text-foreground">
-                {progress.hours}h {progress.minutes}m
+              <span className="text-sm font-semibold tabular-nums text-foreground">
+                {progress.hours}h {String(progress.minutes || 0).padStart(2, '0')}m {String(progress.seconds || 0).padStart(2, '0')}s
               </span>
             </div>
           </div>

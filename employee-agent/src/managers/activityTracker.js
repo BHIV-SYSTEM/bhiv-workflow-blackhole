@@ -12,6 +12,7 @@
 const { EventEmitter } = require('events');
 const { powerMonitor } = require('electron');
 const { uIOhook } = require('uiohook-napi');
+const { spawn } = require('child_process');
 const activeAppWatcher = require('../utils/activeAppWatcher');
 const KeystrokeCapture = require('../utils/keystrokeCapture');
 
@@ -19,6 +20,32 @@ const KeystrokeCapture = require('../utils/keystrokeCapture');
 // normalises every stored counter to a per-minute rate, so shortening this window
 // changes freshness only, not the scale of the scores.
 const SEND_INTERVAL_MS = 5_000;
+
+// --- AI-tool engagement detection (counts as WORK, never idle) ---------------
+// (1) Foreground window (process name or title) matching a known AI assistant.
+const AI_WINDOW_PATTERNS = [
+  'chatgpt', 'openai', 'claude', 'copilot', 'gemini', 'cursor', 'windsurf',
+  'antigravity', 'codeium', 'tabnine', 'perplexity', 'deepseek', 'opencode',
+  'open code', 'claude code', 'aider', 'qwen', 'chatbot', 'ai assistant'
+];
+
+// (2) Only *clearly* AI/agent desktop tools are worth a process scan — node,
+// code, chrome etc. are far too broad and would mark everyone engaged.
+const AI_PROCESS_NAMES = ['opencode', 'claude', 'cursor', 'chatgpt', 'windsurf', 'codeium'];
+
+// When one of those processes is running, engagement is only counted if the
+// foreground window is a terminal/editor/AI tool (i.e. the user is plausibly
+// driving the assistant rather than it idling in the background).
+const AI_FOREGROUND_CONTEXTS = [
+  'windowsterminal', 'windows terminal', 'cmd', 'powershell', 'pwsh',
+  'conhost', 'hyper', 'alacritty', 'wezterm', 'terminal', 'code', 'vs code',
+  'cursor', 'windsurf', 'sublime', 'devedition', 'idea', 'pycharm', 'vim',
+  'nvim', 'notepad++'
+];
+
+// Process scan cadence: cheap enough for every ~20 s, and never blocks the tick
+// (spawn is async; the flag is refreshed when the child exits).
+const AI_PROCESS_SCAN_INTERVAL_MS = 20_000;
 
 class ActivityTracker {
   constructor(apiService) {
@@ -52,6 +79,14 @@ class ActivityTracker {
 
     this.offlineBuffer = [];
     this.MAX_BUFFER_SIZE = 50;
+
+    // AI-tool engagement state (see AI_* constants above). The window check is
+    // synchronous and cheap; the process flag is refreshed by a throttled,
+    // non-blocking PowerShell scan.
+    this.lastAiEngaged = false;
+    this._aiProcessesRunning = false;
+    this._aiScanRunning = false;
+    this._lastAiScanAt = 0;
 
     // Reconstructs typed text (sentences) from raw keycodes so the admin
     // panel can show what was actually written vs. key-mashing.
@@ -238,6 +273,72 @@ class ActivityTracker {
   }
 
   /**
+   * (1) Is the foreground window an AI/coding assistant? Pure string checks on
+   * the already-tracked active app/title — no IPC, no blocking.
+   */
+  matchesAiWindow() {
+    const haystack = `${activeAppWatcher.getCurrentApp() || ''} ${activeAppWatcher.getCurrentTitle() || ''}`.toLowerCase();
+    return AI_WINDOW_PATTERNS.some((pattern) => haystack.includes(pattern));
+  }
+
+  /**
+   * Is the foreground window a terminal/editor (the context in which an AI
+   * assistant process would actually be driven)?
+   */
+  isAiForegroundContext() {
+    const haystack = `${activeAppWatcher.getCurrentApp() || ''} ${activeAppWatcher.getCurrentTitle() || ''}`.toLowerCase();
+    return AI_FOREGROUND_CONTEXTS.some((pattern) => haystack.includes(pattern));
+  }
+
+  /**
+   * (2) Throttled, non-blocking scan for clearly-AI desktop processes.
+   * Runs at most once per AI_PROCESS_SCAN_INTERVAL_MS; the spawn is async so
+   * the 5s telemetry tick is never delayed. Only one child at a time.
+   */
+  maybeScanAiProcesses(now = Date.now()) {
+    if (process.platform !== 'win32') return;
+    if (this._aiScanRunning) return;
+    if (now - this._lastAiScanAt < AI_PROCESS_SCAN_INTERVAL_MS) return;
+    this._lastAiScanAt = now;
+    this._aiScanRunning = true;
+
+    try {
+      const child = spawn('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-Command',
+        `Get-Process -Name ${AI_PROCESS_NAMES.join(',')} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name`
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+
+      let out = '';
+      child.stdout.on('data', (chunk) => { out += chunk.toString(); });
+      child.on('error', () => { this._aiScanRunning = false; });
+      child.on('close', () => {
+        const found = out
+          .split(/[\r\n,]+/)
+          .map((name) => name.trim().toLowerCase())
+          .filter((name) => name && AI_PROCESS_NAMES.includes(name));
+        this._aiProcessesRunning = found.length > 0;
+        this._aiScanRunning = false;
+      });
+    } catch (e) {
+      this._aiScanRunning = false;
+      // Scan is best-effort; the window pattern check still works without it.
+    }
+  }
+
+  /**
+   * True when an AI/coding assistant is being used: either the foreground
+   * window itself is an AI tool, or a known AI process is running while a
+   * terminal/editor/AI tool is in the foreground.
+   */
+  detectAiEngaged() {
+    if (this.matchesAiWindow()) return true;
+    if (!this._aiProcessesRunning) return false;
+    return this.isAiForegroundContext();
+  }
+
+  /**
    * Start sending data to the backend every 5 seconds (live monitoring).
    */
   startDataTransmission() {
@@ -257,9 +358,19 @@ class ActivityTracker {
     }
 
     try {
-      const idleSeconds = this.getRealIdleTime();
+      // Fire the throttled (async, non-blocking) AI process scan, then decide
+      // engagement for this tick: AI-tool use counts as WORK, never idle.
+      this.maybeScanAiProcesses();
+      const aiEngaged = this.detectAiEngaged();
+      this.lastAiEngaged = aiEngaged;
+
+      let idleSeconds = this.getRealIdleTime();
+      if (!Number.isFinite(idleSeconds) || idleSeconds < 0) idleSeconds = 0;
+      // AI assistant in use → report the tick as fully active (real mouse and
+      // keyboard counts are still reported below).
+      if (aiEngaged) idleSeconds = 0;
       this.stats.idleSeconds = idleSeconds;
-      
+
       const idleThreshold = 300;
       const isProductive = idleSeconds < idleThreshold;
       const productivePercentage = isProductive ? 100 : Math.max(0, 100 - ((idleSeconds - idleThreshold) / 60));
@@ -273,6 +384,8 @@ class ActivityTracker {
         mouseEvents: this.stats.mouseEvents,
         keyboardEvents: this.stats.keyboardEvents,
         idleSeconds: idleSeconds,
+        // Persisted server-side as AI-tool engagement (treated as work).
+        aiEngaged,
         activeApp: currentApp,
         // Window title enables website/app attribution; no keystroke content is sent.
         activeAppTitle: activeAppWatcher.getCurrentTitle() || currentApp,
@@ -288,6 +401,7 @@ class ActivityTracker {
         keyboard: payload.keyboardEvents,
         app: payload.activeApp,
         idle: payload.idleSeconds + 's',
+        ai: payload.aiEngaged ? 'ai-engaged' : 'no',
         productive: payload.productivePercentage + '%'
       });
 
@@ -301,6 +415,7 @@ class ActivityTracker {
             mouseEvents: payload.mouseEvents,
             keyboardEvents: payload.keyboardEvents,
             idleSeconds: payload.idleSeconds,
+            aiEngaged: payload.aiEngaged,
             productivePercentage: payload.productivePercentage
           });
 
@@ -356,6 +471,7 @@ class ActivityTracker {
       mouseEvents: this.stats.mouseEvents || 0,
       keyboardEvents: this.stats.keyboardEvents || 0,
       idleSeconds,
+      aiEngaged: !!this.lastAiEngaged,
       activeApp: this.stats.activeApp || 'Unknown',
       activeAppTitle: this.stats.activeAppTitle || this.stats.activeApp || 'Unknown',
       activeTaskId: this.activeTaskId,
@@ -469,6 +585,21 @@ class ActivityTracker {
    * Get current statistics (for UI display)
    */
   getCurrentStats() {
+    // Live idle bout: the real system idle seconds (floored at 0), forced to 0
+    // while an AI assistant is engaged, and always 0 before tracking starts so
+    // the UI never shows a stale or arbitrary number.
+    let idleSeconds = 0;
+    let aiEngaged = false;
+    if (this.isTracking) {
+      aiEngaged = this.detectAiEngaged();
+      this.lastAiEngaged = aiEngaged;
+      if (!aiEngaged) {
+        const realIdle = this.getRealIdleTime();
+        idleSeconds = Number.isFinite(realIdle) && realIdle > 0 ? Math.floor(realIdle) : 0;
+      }
+      this.stats.idleSeconds = idleSeconds;
+    }
+
     return {
       mouseEvents: (this.sessionTotals && this.sessionTotals.mouseEvents !== undefined) 
         ? this.sessionTotals.mouseEvents 
@@ -478,7 +609,8 @@ class ActivityTracker {
         : this.stats.keyboardEvents,
       intervalMouseEvents: this.stats.mouseEvents,
       intervalKeyboardEvents: this.stats.keyboardEvents,
-      idleSeconds: this.stats.idleSeconds,
+      idleSeconds,
+      aiEngaged,
       activeApp: activeAppWatcher.getCurrentApp() || 'Desktop',
       isTracking: this.isTracking
     };

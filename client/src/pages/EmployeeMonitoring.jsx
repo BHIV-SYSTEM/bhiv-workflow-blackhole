@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 import axios from 'axios';
-import { api, API_URL } from '@/lib/api';
+import { api, API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { Toaster } from '@/components/ui/toaster';
 
@@ -49,6 +49,7 @@ import { WhitelistManager } from '@/components/monitoring/WhitelistManager';
 import { ProductionDashboard } from '@/components/monitoring/ProductionDashboard';
 import { TrinetraConsole } from '@/components/monitoring/TrinetraConsole';
 import { MissedProgressReasonsPanel } from '@/components/monitoring/MissedProgressReasonsPanel';
+import { getIstDateKey } from '@/lib/dayProductivity';
 
 export function EmployeeMonitoring() {
   const { user } = useAuth();
@@ -61,16 +62,32 @@ export function EmployeeMonitoring() {
   const [filterDepartment, setFilterDepartment] = useState('all');
   const [departments, setDepartments] = useState([]);
 
-  // Live Summary State with cached counts to eliminate 0-active / 0-exited flash
+  // Live Summary State with cached counts/employees so the dropdown is never
+  // blank while the first (slow) team-summary request is in flight or fails.
   const [teamSummaryData, setTeamSummaryData] = useState(() => {
     try {
       const cached = sessionStorage.getItem('niyantran_monitoring_counts');
+      const cachedEmployees = sessionStorage.getItem('niyantran_monitoring_employees');
+      const cachedDay = sessionStorage.getItem('niyantran_monitoring_day');
+      let employees = cachedEmployees ? JSON.parse(cachedEmployees) : [];
+      // A new IST day starts at zero. Keep the cached names for the dropdown,
+      // but never show yesterday's relative progress as today's.
+      if (cachedDay && cachedDay !== getIstDateKey() && Array.isArray(employees)) {
+        employees = employees.map((emp) => ({ ...emp, dayProgress: 0 }));
+      }
       if (cached) {
         const parsed = JSON.parse(cached);
         return {
           counts: parsed,
           summary: { totalEmployees: parsed.totalEmployees || 0, activeCount: parsed.activeCount || 0, idleCount: 0, awayCount: 0, avgTeamProductivity: 0 },
-          employees: []
+          employees: Array.isArray(employees) ? employees : []
+        };
+      }
+      if (Array.isArray(employees) && employees.length > 0) {
+        return {
+          counts: {},
+          summary: { totalEmployees: employees.length, activeCount: 0, idleCount: 0, awayCount: 0, avgTeamProductivity: 0 },
+          employees
         };
       }
     } catch (e) {}
@@ -80,6 +97,23 @@ export function EmployeeMonitoring() {
     };
   });
   const [loadingTeamSummary, setLoadingTeamSummary] = useState(true);
+  const [summaryError, setSummaryError] = useState(null);
+  const [reloadSummaryKey, setReloadSummaryKey] = useState(0);
+
+  // Identity-only fallback list. The team-summary request computes a full day
+  // score for every employee and can time out; this lightweight list keeps the
+  // employee selector populated even when that happens.
+  const [employeeList, setEmployeeList] = useState([]);
+
+  // Debounce search so typing doesn't fire a team-summary request per keystroke
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 350);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const summaryControllerRef = useRef(null);
+  const summaryInFlightRef = useRef(false);
 
   // Employee Selection for 1-Click Detail View Modal
   const [detailEmployee, setDetailEmployee] = useState(null);
@@ -103,45 +137,93 @@ export function EmployeeMonitoring() {
 
   useEffect(() => {
     fetchDepartments();
+    fetchEmployeeList();
   }, []);
 
   useEffect(() => {
     fetchTeamSummary();
-  }, [statusTab, filterDepartment, searchQuery]);
+  }, [statusTab, filterDepartment, debouncedSearch, reloadSummaryKey]);
 
   useEffect(() => {
     // Auto-refresh real-time summary every 15 seconds when on live view mode
-    if (viewMode === 'live' && !searchQuery) {
+    if (viewMode === 'live' && !debouncedSearch) {
       const interval = setInterval(() => fetchTeamSummary(true), 15000);
       return () => clearInterval(interval);
     }
-  }, [viewMode, statusTab, filterDepartment, searchQuery]);
+  }, [viewMode, statusTab, filterDepartment, debouncedSearch]);
+
+  const fetchEmployeeList = async () => {
+    try {
+      const token = getAuthToken();
+      const response = await axios.get(`${API_URL}/monitoring/employee-list`, {
+        headers: {
+          'x-auth-token': token,
+          Authorization: `Bearer ${token}`
+        },
+        timeout: 20000
+      });
+      if (response.data?.success && Array.isArray(response.data.employees)) {
+        setEmployeeList(response.data.employees);
+      }
+    } catch (error) {
+      console.error('Error fetching monitoring employee list:', error);
+    }
+  };
 
   const fetchTeamSummary = async (isBackgroundRefresh = false) => {
+    // A 15-second background refresh must not cancel a slower first load;
+    // otherwise every request is aborted before it can return, leaving the
+    // employee dropdown permanently at zero.
+    if (summaryInFlightRef.current && isBackgroundRefresh) return;
+
     if (!isBackgroundRefresh) {
       setLoadingTeamSummary(true);
     }
+    // Only a user-driven change supersedes an in-flight request.
+    if (summaryControllerRef.current) {
+      summaryControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    summaryControllerRef.current = controller;
+    summaryInFlightRef.current = true;
+
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const response = await axios.get(
-        `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${filterDepartment}&search=${encodeURIComponent(searchQuery)}`,
-        {
-          headers: {
-            'x-auth-token': token,
-            Authorization: `Bearer ${token}`,
-            ...(selectedBranch && selectedBranch !== 'all' ? { 'x-branch': selectedBranch } : {})
-          }
-        }
-      );
+      const requestConfig = {
+        headers: {
+          'x-auth-token': token,
+          Authorization: `Bearer ${token}`,
+          ...(selectedBranch && selectedBranch !== 'all' ? { 'x-branch': selectedBranch } : {})
+        },
+        signal: controller.signal,
+        timeout: 60000
+      };
+      const url = `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${filterDepartment}&search=${encodeURIComponent(debouncedSearch)}`;
+
+      let response;
+      try {
+        response = await axios.get(url, requestConfig);
+      } catch (requestError) {
+        // One automatic retry for dropped connections / cold-start timeouts
+        const retryable = !requestError.response
+          && (requestError.code === 'ECONNABORTED' || requestError.code === 'ERR_NETWORK' || requestError.message === 'Network Error');
+        if (!retryable || controller.signal.aborted) throw requestError;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (controller.signal.aborted) throw requestError;
+        response = await axios.get(url, requestConfig);
+      }
 
       if (response.data.success) {
+        setSummaryError(null);
         const fetchedEmployees = response.data.employees || [];
         const counts = response.data.counts || {};
         try {
           if (counts && typeof counts.activeCount === 'number') {
             sessionStorage.setItem('niyantran_monitoring_counts', JSON.stringify(counts));
           }
+          sessionStorage.setItem('niyantran_monitoring_employees', JSON.stringify(fetchedEmployees));
+          sessionStorage.setItem('niyantran_monitoring_day', getIstDateKey());
         } catch (e) {}
 
         setTeamSummaryData({
@@ -176,17 +258,26 @@ export function EmployeeMonitoring() {
         }
       }
     } catch (error) {
+      if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error fetching team monitoring summary:', error);
+      setSummaryError(
+        error.response?.data?.error
+        || 'Could not load monitoring data. Please try again.'
+      );
     } finally {
-      if (!isBackgroundRefresh) {
-        setLoadingTeamSummary(false);
+      // An aborted request must not clear the in-flight flag of the newer one.
+      if (summaryControllerRef.current === controller) {
+        summaryInFlightRef.current = false;
+        if (!controller.signal.aborted) {
+          setLoadingTeamSummary(false);
+        }
       }
     }
   };
 
   const fetchDepartments = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const response = await axios.get(`${API_URL}/departments`, {
         headers: {
@@ -210,7 +301,7 @@ export function EmployeeMonitoring() {
     if (!selectedEmployee) return;
     setActionLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       await axios.post(
         `${API_URL}/monitoring/start/${selectedEmployee._id || selectedEmployee.employeeId}`,
         { intelligentMode },
@@ -236,7 +327,7 @@ export function EmployeeMonitoring() {
     if (!selectedEmployee) return;
     setActionLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       await axios.post(
         `${API_URL}/monitoring/stop/${selectedEmployee._id || selectedEmployee.employeeId}`,
         {},
@@ -258,10 +349,15 @@ export function EmployeeMonitoring() {
     }
   };
 
-  // Filter and sort employees client-side for unified search & selector
+  // Filter and sort employees client-side for unified search & selector.
+  // When team-summary fails or is still loading, fall back to the lightweight
+  // employee list so the dropdown is never empty just because telemetry is slow.
   const filteredEmployeesList = useMemo(() => {
     const q = searchQuery.toLowerCase();
-    const list = teamSummaryData.employees.filter((emp) => {
+    const source = teamSummaryData.employees.length > 0
+      ? teamSummaryData.employees
+      : employeeList;
+    const list = source.filter((emp) => {
       const matchesSearch =
         (emp.name || '').toLowerCase().includes(q) ||
         (emp.email || '').toLowerCase().includes(q);
@@ -279,7 +375,7 @@ export function EmployeeMonitoring() {
 
       return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
     });
-  }, [teamSummaryData.employees, searchQuery]);
+  }, [teamSummaryData.employees, employeeList, searchQuery]);
 
   // Filter counts from global backend counts if available
   const visibleTeamEmployees = useMemo(() => {
@@ -419,10 +515,14 @@ export function EmployeeMonitoring() {
             }}
           >
             <SelectTrigger className="w-full sm:w-56 h-10 text-xs sm:text-sm bg-background border-border rounded-xl font-medium">
-              <SelectValue placeholder="All Employees" />
+              <SelectValue placeholder={loadingTeamSummary && filteredEmployeesList.length === 0 ? 'Loading employees…' : 'All Employees'} />
             </SelectTrigger>
             <SelectContent className="max-h-72">
-              <SelectItem value="all">All Employees ({filteredEmployeesList.length})</SelectItem>
+              <SelectItem value="all">
+                {loadingTeamSummary && filteredEmployeesList.length === 0
+                  ? 'Loading employees…'
+                  : `All Employees (${filteredEmployeesList.length})`}
+              </SelectItem>
               {filteredEmployeesList.map((emp) => {
                 const id = String(emp._id || emp.employeeId);
                 return (
@@ -437,6 +537,19 @@ export function EmployeeMonitoring() {
       </div>
 
       {/* ========== SECTION 2: VIEW MODE TABS NAVIGATION ========== */}
+      {summaryError && !loadingTeamSummary && teamSummaryData.employees.length === 0 && employeeList.length === 0 && (
+        <div className="mb-4 p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-sm flex items-center justify-between gap-3">
+          <span>{summaryError}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReloadSummaryKey((key) => key + 1)}
+          >
+            Try Again
+          </Button>
+        </div>
+      )}
+
       <Tabs value={viewMode} onValueChange={setViewMode} className="w-full">
         <TabsList className="h-auto p-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl shadow-inner">
           <TabsTrigger
@@ -619,11 +732,16 @@ export function EmployeeMonitoring() {
             </div>
 
             <div className="flex-1 min-w-0 w-full">
-              {selectedEmployee ? (
-                <MonitoringDashboard employee={selectedEmployee} monitoringStatus={monitoringStatus} />
+              {(selectedEmployee || filteredEmployeesList[0]) ? (
+                <MonitoringDashboard
+                  employee={selectedEmployee || filteredEmployeesList[0]}
+                  monitoringStatus={monitoringStatus}
+                />
               ) : (
                 <Card className="p-12 text-center">
-                  <p className="text-muted-foreground">Select an employee from the top bar above</p>
+                  <p className="text-muted-foreground">
+                    {loadingTeamSummary ? 'Loading employees...' : 'No employees found. Select an employee from the top bar above.'}
+                  </p>
                 </Card>
               )}
             </div>

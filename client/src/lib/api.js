@@ -30,6 +30,21 @@ if (import.meta.env.VITE_API_URL) {
 console.log('✅ Final API_URL:', API_URL);
 export { API_URL };
 
+// Single source of truth for the bearer token. Login stores "WorkflowToken";
+// the legacy auth callback stores "token". Reading only one of them made some
+// monitoring tabs send "Bearer null" and fail with 401.
+export function getAuthToken() {
+  try {
+    return (
+      localStorage.getItem('WorkflowToken') ||
+      localStorage.getItem('token') ||
+      ''
+    );
+  } catch (e) {
+    return '';
+  }
+}
+
 
 //-----------------------------------------------------
 // Helper function for API requests
@@ -45,12 +60,12 @@ function makeApiError(message, status, data) {
 }
 
 async function fetchAPI(endpoint, options = {}) {
-  const token = localStorage.getItem("WorkflowToken");
+  const token = getAuthToken();
   const selectedBranch = localStorage.getItem("selectedBranch");
 
   const headers = {
     "Content-Type": "application/json",
-    ...(token && { "x-auth-token": token }),
+    ...(token && { "x-auth-token": token, Authorization: `Bearer ${token}` }),
     ...(selectedBranch && selectedBranch !== "all" && { "x-branch": selectedBranch }),
     ...options.headers,
   };
@@ -798,6 +813,7 @@ const trinetra = {
 //-----------------------------------------------------
 const agent = {
   status: () => fetchAPI("/agent/status"),
+  installerInfo: () => fetchAPI("/agent/installer/info"),
 };
 
 //-----------------------------------------------------

@@ -8,6 +8,16 @@ const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
 
+// Real agent version from package.json (bumped with each agent release) so the
+// loopback /status endpoint and heartbeats never report a stale hard-coded value.
+const AGENT_VERSION = (() => {
+  try {
+    return require('../package.json').version || '0.0.0';
+  } catch (e) {
+    return '0.0.0';
+  }
+})();
+
 // Initialize store for persistent data
 const store = new Store();
 
@@ -624,6 +634,8 @@ app.whenReady().then(async () => {
 
         startAttendancePoller();
         startAgentHeartbeat();
+        const activeDevice = status.activeDevice || null;
+        const ownsWorkday = !activeDevice || activeDevice.deviceType !== 'Mobile';
         if (attendancePoller) {
         // Seed the poller with the fresh status so its first poll does not
         // re-emit a day-started transition for a day that is already active.
@@ -635,14 +647,23 @@ app.whenReady().then(async () => {
           endTime: status.endTime || null,
           workLocation: status.workLocation || null,
           userName: appState.user.name,
-          userEmail: appState.user.email
+          userEmail: appState.user.email,
+          activeDevice,
+          ownsWorkday,
+          trackingActive: Boolean(status.dayStarted && ownsWorkday)
         };
       }
 
       if (status.dayStarted) {
-        console.log('🟢 Workday is active! Starting tracking automatically...');
         appState.isDayStarted = true;
-        await beginTracking(status.attendanceId, status.startTime, true);
+        if (ownsWorkday) {
+          console.log('🟢 Workday is active! Starting tracking automatically...');
+          appState.isDayPaused = false;
+          await beginTracking(status.attendanceId, status.startTime, true);
+        } else {
+          console.log('⏸️ Workday started on Mobile — desktop tracking paused until switched to PC.');
+          appState.isDayPaused = true;
+        }
       }
 
       updateTrayMenu();
@@ -671,10 +692,33 @@ app.whenReady().then(async () => {
         startAgentHeartbeat();
 
         const status = await apiService.checkAttendanceStatus();
+        const activeDevice = status.activeDevice || null;
+        const ownsWorkday = !activeDevice || activeDevice.deviceType !== 'Mobile';
+        if (attendancePoller) {
+          attendancePoller.currentStatus = {
+            dayStarted: !!status.dayStarted,
+            dayEndedToday: !!status.dayEndedToday,
+            attendanceId: status.attendanceId || null,
+            startTime: status.startTime || null,
+            endTime: status.endTime || null,
+            workLocation: status.workLocation || null,
+            userName: appState.user.name,
+            userEmail: appState.user.email,
+            activeDevice,
+            ownsWorkday,
+            trackingActive: Boolean(status.dayStarted && ownsWorkday)
+          };
+        }
         if (status.dayStarted) {
-          console.log('🟢 Workday is active! Starting tracking automatically...');
           appState.isDayStarted = true;
-          await beginTracking(status.attendanceId);
+          if (ownsWorkday) {
+            console.log('🟢 Workday is active! Starting tracking automatically...');
+            appState.isDayPaused = false;
+            await beginTracking(status.attendanceId, status.startTime, true);
+          } else {
+            console.log('⏸️ Workday started on Mobile — desktop tracking paused until switched to PC.');
+            appState.isDayPaused = true;
+          }
         }
 
         updateTrayMenu();
@@ -729,7 +773,7 @@ function startLocalStatusServer() {
         res.end(JSON.stringify({
           status: 'ok',
           loggedIn: !!appState.isLoggedIn,
-          version: '1.0.0',
+          version: AGENT_VERSION,
           // Which backend/database this agent is signed into, so the web app
           // can surface a mismatch instead of silently showing no records.
           backend: apiService ? apiService.getBaseUrl() : null

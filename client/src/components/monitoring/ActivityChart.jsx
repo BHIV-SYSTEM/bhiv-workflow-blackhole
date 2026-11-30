@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
+import { dayScore, dayScoreStyle, getIstHour } from '@/lib/dayProductivity';
 import {
   LineChart,
   Line,
@@ -33,7 +34,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 export function ActivityChart({ employee }) {
   const [activityData, setActivityData] = useState([]);
@@ -69,13 +70,21 @@ export function ActivityChart({ employee }) {
       }
 
       const response = await axios.get(url, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
-      const processedData = processActivityData(response.data.activities);
+      const processedData = processActivityData(
+        response.data.activities,
+        response.data.summary?.dayProductivity?.hourly,
+        response.data.dayScoresByDate
+      );
       setActivityData(processedData);
       
-      const summaryData = calculateSummary(response.data.activities);
+      const summaryData = calculateSummary(
+        response.data.activities,
+        response.data.summary?.dayProductivity,
+        response.data.summary?.dayProductivity?.hourly
+      );
       setSummary(summaryData);
     } catch (error) {
       console.error('Error fetching activity data:', error);
@@ -84,14 +93,14 @@ export function ActivityChart({ employee }) {
     }
   };
 
-  const processActivityData = (activities) => {
+  const processActivityData = (activities, canonicalHourly = null, canonicalByDate = null) => {
     if (!activities || activities.length === 0) return [];
 
     if (dateRange === 'today') {
       // Group by hour for daily view
       const hourlyData = {};
       activities.forEach(activity => {
-        const hour = new Date(activity.timestamp).getHours();
+        const hour = getIstHour(activity.timestamp);
         const key = `${hour}:00`;
         
         if (!hourlyData[key]) {
@@ -116,11 +125,17 @@ export function ActivityChart({ employee }) {
         hourlyData[key].count++;
       });
 
+      const canonicalByHour = Array.isArray(canonicalHourly)
+        ? new Map(canonicalHourly.map((h) => [Number(h.hour), h.score]))
+        : null;
+
       return Object.values(hourlyData)
         .map(data => ({
           ...data,
           mouse_activity_score: data.mouse_samples > 0 ? Math.round(data.mouse_activity_score / data.mouse_samples) : 0,
-          productivity_score: Math.round(data.productivity_score / data.count),
+          productivity_score: canonicalByHour
+            ? (canonicalByHour.get(parseInt(data.time)) ?? 0)
+            : Math.round(data.productivity_score / data.count),
           idle_duration: Math.round(data.idle_duration / data.count / 60) // Convert to minutes
         }))
         .sort((a, b) => parseInt(a.time) - parseInt(b.time));
@@ -129,10 +144,12 @@ export function ActivityChart({ employee }) {
       const dailyData = {};
       activities.forEach(activity => {
         const date = format(new Date(activity.timestamp), 'MM/dd');
+        const dateKey = format(new Date(activity.timestamp), 'yyyy-MM-dd');
         
         if (!dailyData[date]) {
           dailyData[date] = {
             time: date,
+            dateKey,
             keystroke_count: 0,
             mouse_activity_score: 0,
             mouse_samples: 0,
@@ -156,18 +173,24 @@ export function ActivityChart({ employee }) {
         .map(data => ({
           ...data,
           mouse_activity_score: data.mouse_samples > 0 ? Math.round(data.mouse_activity_score / data.mouse_samples) : 0,
-          productivity_score: Math.round(data.productivity_score / data.count),
+          productivity_score: canonicalByDate && Number.isFinite(canonicalByDate[data.dateKey])
+            ? canonicalByDate[data.dateKey]
+            : Math.round(data.productivity_score / data.count),
           idle_duration: Math.round(data.idle_duration / data.count / 60)
         }))
         .sort((a, b) => new Date(a.time) - new Date(b.time));
     }
   };
 
-  const calculateSummary = (activities) => {
+  const calculateSummary = (activities, dayProductivity = null, canonicalHourly = null) => {
+    // The only progress score shown is the server's canonical dayProductivity.score.
+    const canonicalScore = dayScore({ dayProductivity });
+    const canonicalZone = dayProductivity?.zone || (canonicalScore === 0 ? 'none' : null);
+
     if (!activities || activities.length === 0) {
       return {
         totalKeystroke: 0,
-        avgProductivity: 0,
+        dayProductivity: { score: canonicalScore, zone: canonicalZone },
         avgMouseActivity: 0,
         totalIdleTime: 0,
         peakHour: 'N/A',
@@ -176,37 +199,44 @@ export function ActivityChart({ employee }) {
     }
 
     const totalKeystroke = activities.reduce((sum, a) => sum + (a.keystroke_count || 0), 0);
-    const avgProductivity = activities.reduce((sum, a) => sum + (a.productivity_score || 0), 0) / activities.length;
     const activeMouseEntries = activities.filter(a => (a.mouse_activity_score || 0) > 0);
     const avgMouseActivity = activeMouseEntries.length > 0
       ? activeMouseEntries.reduce((sum, a) => sum + (a.mouse_activity_score || 0), 0) / activeMouseEntries.length
       : 0;
     const totalIdleTime = activities.reduce((sum, a) => sum + (a.idle_duration || 0), 0);
 
-    // Find peak productivity hour
-    const hourlyProductivity = {};
-    activities.forEach(activity => {
-      const hour = new Date(activity.timestamp).getHours();
-      if (!hourlyProductivity[hour]) {
-        hourlyProductivity[hour] = { total: 0, count: 0 };
-      }
-      hourlyProductivity[hour].total += activity.productivity_score;
-      hourlyProductivity[hour].count++;
-    });
-
+    // Peak hour follows the same canonical day score the chart plots.
     let peakHour = 'N/A';
     let maxAvgProductivity = 0;
-    Object.entries(hourlyProductivity).forEach(([hour, data]) => {
-      const avg = data.total / data.count;
-      if (avg > maxAvgProductivity) {
-        maxAvgProductivity = avg;
-        peakHour = `${hour}:00`;
-      }
-    });
+    if (Array.isArray(canonicalHourly) && canonicalHourly.length > 0) {
+      canonicalHourly.forEach((h) => {
+        if (h.score > maxAvgProductivity) {
+          maxAvgProductivity = h.score;
+          peakHour = `${h.hour}:00`;
+        }
+      });
+    } else {
+      const hourlyProductivity = {};
+      activities.forEach(activity => {
+        const hour = new Date(activity.timestamp).getHours();
+        if (!hourlyProductivity[hour]) {
+          hourlyProductivity[hour] = { total: 0, count: 0 };
+        }
+        hourlyProductivity[hour].total += activity.productivity_score;
+        hourlyProductivity[hour].count++;
+      });
+      Object.entries(hourlyProductivity).forEach(([hour, data]) => {
+        const avg = data.total / data.count;
+        if (avg > maxAvgProductivity) {
+          maxAvgProductivity = avg;
+          peakHour = `${hour}:00`;
+        }
+      });
+    }
 
     return {
       totalKeystroke,
-      avgProductivity: Math.round(avgProductivity),
+      dayProductivity: { score: canonicalScore, zone: canonicalZone },
       avgMouseActivity: Math.round(avgMouseActivity),
       totalIdleTime: Math.round(totalIdleTime / 60), // Convert to minutes
       peakHour,
@@ -390,8 +420,11 @@ export function ActivityChart({ employee }) {
           <Card className="neo-card border-accent/20">
             <CardContent className="p-4 text-center">
               <TrendingUp className="h-6 w-6 text-accent mx-auto mb-2" />
-              <p className="text-2xl font-bold text-foreground">{summary.avgProductivity}%</p>
-              <p className="text-xs text-muted-foreground">Avg Productivity</p>
+              <p className={`text-2xl font-bold flex items-center justify-center gap-1.5 ${dayScoreStyle(summary).text}`}>
+                {dayScore(summary)}%
+                <span className={`h-2.5 w-2.5 rounded-full ${dayScoreStyle(summary).dot}`} />
+              </p>
+              <p className="text-xs text-muted-foreground">Day progress · {dayScoreStyle(summary).label}</p>
             </CardContent>
           </Card>
 

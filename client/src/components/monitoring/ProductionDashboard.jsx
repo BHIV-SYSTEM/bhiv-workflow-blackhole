@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Brain,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart as RechartsPieChart, Cell, BarChart, Bar } from 'recharts';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
 export function ProductionDashboard({ employee }) {
@@ -70,15 +71,15 @@ export function ProductionDashboard({ employee }) {
       const [screenshotsRes, activitiesRes, alertsRes] = await Promise.all([
         axios.get(`${API_URL}/monitoring/screenshots/${employee._id}`, {
           params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          headers: { Authorization: `Bearer ${getAuthToken()}` }
         }),
         axios.get(`${API_URL}/monitoring/activity/${employee._id}`, {
           params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          headers: { Authorization: `Bearer ${getAuthToken()}` }
         }),
         axios.get(`${API_URL}/monitoring/alerts/${employee._id}`, {
           params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          headers: { Authorization: `Bearer ${getAuthToken()}` }
         })
       ]);
 
@@ -107,7 +108,7 @@ export function ProductionDashboard({ employee }) {
 
       const response = await axios.get(`${API_URL}/monitoring/keystroke/${employee._id}`, {
         params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       setKeystrokeData(response.data.analytics || []);
@@ -124,7 +125,7 @@ export function ProductionDashboard({ employee }) {
 
       const response = await axios.get(`${API_URL}/monitoring/productivity/${employee._id}`, {
         params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       setProductivitySummary(response.data.summary || {});
@@ -136,7 +137,7 @@ export function ProductionDashboard({ employee }) {
   const fetchOCRStatus = async () => {
     try {
       const response = await axios.get(`${API_URL}/monitoring/ocr/status`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       setOcrStatus(response.data.stats || {});
@@ -157,7 +158,7 @@ export function ProductionDashboard({ employee }) {
         endDate: endDate.toISOString(),
         options: { includeCharts: true, includeOCR: true }
       }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       if (response.data.success) {
@@ -192,7 +193,7 @@ export function ProductionDashboard({ employee }) {
         endDate: endDate.toISOString(),
         dataType
       }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
       if (response.data.success) {
@@ -213,20 +214,16 @@ export function ProductionDashboard({ employee }) {
     }
   };
 
-  const getProductivityColor = (score) => {
-    if (score >= 80) return 'text-green-500';
-    if (score >= 60) return 'text-yellow-500';
-    return 'text-red-500';
-  };
-
-  const getEfficiencyBadgeColor = (rating) => {
-    switch (rating) {
-      case 'high': return 'bg-green-500';
-      case 'medium': return 'bg-yellow-500';
-      case 'low': return 'bg-red-500';
-      default: return 'bg-gray-500';
-    }
-  };
+  const prodDayScore = dayScore(productivitySummary);
+  const prodDayStyle = dayScoreStyle({
+    ...productivitySummary,
+    dayProductivity: {
+      ...(productivitySummary?.dayProductivity || {}),
+      zone: productivitySummary?.dayProductivity?.zone
+        || productivitySummary?.zone
+        || (prodDayScore === 0 ? 'none' : undefined),
+    },
+  });
 
   if (loading) {
     return (
@@ -339,10 +336,11 @@ export function ProductionDashboard({ employee }) {
         <Card className="neo-card border-green-500/20">
           <CardContent className="p-4 text-center">
             <TrendingUp className="h-6 w-6 text-green-500 mx-auto mb-2" />
-            <p className={`text-2xl font-bold ${getProductivityColor(productivitySummary?.avgProductivityScore || 0)}`}>
-              {Math.round(productivitySummary?.avgProductivityScore || 0)}%
+            <p className={`text-2xl font-bold flex items-center justify-center gap-1.5 ${prodDayStyle.text}`}>
+              {prodDayScore}%
+              <span className={`h-2.5 w-2.5 rounded-full ${prodDayStyle.dot}`} />
             </p>
-            <p className="text-xs text-muted-foreground">Productivity Score</p>
+            <p className="text-xs text-muted-foreground">Productivity Score · {prodDayStyle.label}</p>
           </CardContent>
         </Card>
 
@@ -400,20 +398,20 @@ export function ProductionDashboard({ employee }) {
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">Focus Score</label>
-                      <Progress value={productivitySummary.avgFocusScore || 0} className="h-3" />
-                      <p className="text-xs text-muted-foreground">
-                        {Math.round(productivitySummary.avgFocusScore || 0)}% - Application focus consistency
+                      <label className="text-sm font-medium text-foreground">Day Score</label>
+                      <Progress value={prodDayScore} className={`h-3 ${prodDayStyle.bar}`} />
+                      <p className={`text-xs font-semibold ${prodDayStyle.text}`}>
+                        {prodDayScore}% · {prodDayStyle.label}
                       </p>
                     </div>
                     
                     <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">Efficiency Rating</label>
+                      <label className="text-sm font-medium text-foreground">Zone</label>
                       <div className="flex items-center gap-2">
-                        <Badge className={getEfficiencyBadgeColor('medium')}>
-                          Medium
+                        <Badge className={prodDayStyle.badge}>
+                          <span className={`h-2 w-2 rounded-full mr-1.5 ${prodDayStyle.dot}`} />
+                          {prodDayStyle.label}
                         </Badge>
-                        <span className="text-sm text-muted-foreground">Based on typing patterns</span>
                       </div>
                     </div>
                     
@@ -469,8 +467,10 @@ export function ProductionDashboard({ employee }) {
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-sm text-muted-foreground">Overall Score</span>
-                          <span className={`text-sm font-medium ${getProductivityColor(productivitySummary.avgProductivityScore || 0)}`}>
-                            {Math.round(productivitySummary.avgProductivityScore || 0)}%
+                          <span className={`text-sm font-medium flex items-center gap-1.5 ${prodDayStyle.text}`}>
+                            {prodDayScore}%
+                            <span className={`h-2 w-2 rounded-full ${prodDayStyle.dot}`} />
+                            {prodDayStyle.label}
                           </span>
                         </div>
                       </div>
@@ -520,12 +520,6 @@ export function ProductionDashboard({ employee }) {
                           dataKey="keystroke_data.typing_speed_wpm" 
                           stroke="#8884d8" 
                           name="Typing Speed (WPM)"
-                        />
-                        <Line 
-                          type="monotone" 
-                          dataKey="productivity_metrics.productivity_score" 
-                          stroke="#82ca9d" 
-                          name="Productivity Score"
                         />
                       </LineChart>
                     </ResponsiveContainer>

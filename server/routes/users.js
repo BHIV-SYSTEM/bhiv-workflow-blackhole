@@ -8,6 +8,10 @@ const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
 const auditLogService = require('../services/auditLogService');
 const { computeUserTaskCounts } = require("../utils/taskStats");
+const {
+  computeDayProductivity,
+  efficiencyLabelForDay,
+} = require("../utils/dayProductivity");
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -201,7 +205,7 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
       EmployeeActivity.find({
         employee: userId,
         timestamp: { $gte: today, $lt: tomorrow }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count mouse_cadence keystroke_cadence idle_duration productivity_score active_application interval_seconds app_category metadata').lean(),
+      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count mouse_cadence keystroke_cadence idle_duration productivity_score active_application interval_seconds app_category aiEngaged metadata').lean(),
 
       Attendance.find({
         user: userId,
@@ -297,11 +301,25 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const sessionM = Math.floor((resolvedSessionSec % 3600) / 60);
     const sessionHoursFormatted = `${sessionH}h ${sessionM}m`;
 
-    const avgProductivity = unified.avgProductivityScore;
+    const avgProductivity = unified.legacyAvgProductivityScore;
     const avgMouse = unified.avgMouseActivity;
-    const efficiencyScore = unified.avgProductivityScore;
-    const efficiencyLabel = unified.productivityEfficiency;
+    let efficiencyScore = 0;
+    let efficiencyLabel = efficiencyLabelForDay(0, false);
     const scopedActivities = todayActivities || [];
+
+    // Canonical red/yellow/green day score — the same value shown in the
+    // employee's live progress and the admin daily view. Legacy fields above
+    // stay intact for existing consumers.
+    let dayProductivity = { score: 0, zone: 'none' };
+    if (scopedActivities.length > 0) {
+      const dayResult = computeDayProductivity(
+        [...scopedActivities].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+      );
+      const hasMeaningfulActivity = dayResult.zone !== 'none';
+      dayProductivity = { score: dayResult.score, zone: dayResult.zone };
+      efficiencyScore = dayResult.score;
+      efficiencyLabel = efficiencyLabelForDay(dayResult.score, hasMeaningfulActivity);
+    }
 
     // Task counts
     const taskCounts = computeUserTaskCounts(userTasks);
@@ -360,9 +378,12 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         activeHours: totalHours,
         activeHoursFormatted,
         sessionHoursFormatted,
-        productivityScore: avgProductivity,
+        productivityScore: dayProductivity.score,
+        legacyProductivityScore: avgProductivity,
+        dayProductivity,
         efficiencyScore,
         efficiencyLabel,
+        hasActivity: unified.hasActivity || scopedActivities.length > 0,
         keystrokes: totalKeystrokes,
         mouseScore: avgMouse,
         mouseEvents: totalMouseEvents,
@@ -602,7 +623,14 @@ router.get("/:id/tasks", auth, async (req, res) => {
     // ✅ FIX: Add limit and lean for performance
     const tasks = await Task.find(filter)
       .populate("department", "name color")
-      .populate("dependencies", "title status")
+      .populate([
+        { path: "dependencies", select: "title status" },
+        {
+          path: "assignee",
+          select: "name email employeeId canonicalEmployeeId department",
+          populate: { path: "department", select: "name" },
+        },
+      ])
       .sort({ createdAt: -1 }) // Most recent first
       .limit(100) // Limit to 100 most recent tasks
       .lean() // Use lean for better performance
@@ -668,7 +696,7 @@ router.get("/:id/submissions", auth, async (req, res) => {
     try {
       // ✅ FIX: Add limit and lean for performance
       submissions = await TaskSubmission.find({ user: req.params.id })
-        .populate("task", "title status")
+        .populate("task", "title status task_id product")
         .sort({ createdAt: -1 })
         .limit(50) // Limit to 50 most recent submissions
         .lean() // Use lean for better performance

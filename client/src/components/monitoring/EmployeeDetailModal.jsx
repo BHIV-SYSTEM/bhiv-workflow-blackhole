@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { dayScore, dayScoreStyle, dayZoneStyle, dayEfficiencyLabel, displayWindowTitle, getIstHour } from '@/lib/dayProductivity';
 import {
   X,
   User,
@@ -23,11 +24,12 @@ import {
   Clock3
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 export function EmployeeDetailModal({ employee, onClose }) {
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(null);
   const [activityLogs, setActivityLogs] = useState([]);
   const [metrics, setMetrics] = useState({
     activeHours: employee?.totalActiveHours || employee?.activeHours || '0h 0m',
@@ -36,9 +38,15 @@ export function EmployeeDetailModal({ employee, onClose }) {
     mouseActivity: employee?.mouseActivity || 0,
     productivityScore: employee?.productivityScore || 0,
     productivityEfficiency: employee?.productivityEfficiency || 'No Logs Today',
-    currentActivity: employee?.currentActivity || { appName: 'Workspace', windowTitle: 'Active Session' }
+    currentActivity: employee?.currentActivity
+      ? {
+          appName: employee.currentActivity.appName || 'Workspace',
+          windowTitle: displayWindowTitle(employee.currentActivity.appName, employee.currentActivity.windowTitle)
+        }
+      : { appName: 'Workspace', windowTitle: 'Active Session' }
   });
   const [timelineData, setTimelineData] = useState([]);
+  const [dayProductivity, setDayProductivity] = useState(employee?.dayProductivity || null);
 
   useEffect(() => {
     if (employee) {
@@ -60,36 +68,36 @@ export function EmployeeDetailModal({ employee, onClose }) {
     const empId = employee._id || employee.employeeId;
     if (!silent) setLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       
-      // Target date for activity telemetry (defaults to today in local calendar date YYYY-MM-DD)
-      const now = new Date();
-      const localTodayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const targetDate = employee.selectedDate || employee.date || localTodayStr;
+      // Target date for activity telemetry (defaults to today's IST calendar date)
+      const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+      const istTodayStr = istNow.toISOString().slice(0, 10);
+      const targetDate = employee.selectedDate || employee.date || istTodayStr;
 
       const response = await axios.get(
         `${API_URL}/monitoring/employees/${empId}/activity?date=${targetDate}`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 45000
+        }
       );
+      setFetchError(null);
 
       const logs = response.data.activities || [];
       const backendSummary = response.data.summary || null;
       setActivityLogs(logs);
+      setDayProductivity(backendSummary?.dayProductivity || null);
 
-      // Only count logs matching target date for active hours and timeline graph
-      const dayLogs = logs.filter((log) => {
-        if (!log.timestamp) return false;
-        const d = new Date(log.timestamp);
-        const logDateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        return logDateStr === targetDate;
-      });
+      // The endpoint already returns only the selected IST day, so use the logs
+      // as returned instead of re-filtering them with the browser's timezone.
+      const dayLogs = logs;
 
       // Process logs for timeline & fallback metrics
       let totalKeystrokes = 0;
       let totalMouseScore = 0;
       let activeMouseCount = 0;
       let totalIdleSec = 0;
-      let totalProdScore = 0;
       let totalSpanSec = 0;
       const hourlyMap = {};
 
@@ -111,23 +119,36 @@ export function EmployeeDetailModal({ employee, onClose }) {
           idleVal = Math.min(intervalSec, Math.max(0, raw));
         }
         totalIdleSec += idleVal;
-        totalProdScore += Number(log.productivity_score || 0);
 
-        const hour = new Date(log.timestamp).getHours();
+        const hour = getIstHour(log.timestamp);
         const hourLabel = `${hour}:00`;
         if (!hourlyMap[hourLabel]) {
-          hourlyMap[hourLabel] = { hour: hourLabel, keystrokes: 0, productivity: 0, count: 0 };
+          hourlyMap[hourLabel] = { hour: hourLabel, keystrokes: 0, count: 0 };
         }
         hourlyMap[hourLabel].keystrokes += keys;
-        hourlyMap[hourLabel].productivity += Number(log.productivity_score || 0);
         hourlyMap[hourLabel].count++;
       });
 
-      const processedTimeline = Object.values(hourlyMap).map((h) => ({
-        hour: h.hour,
-        keystrokes: h.keystrokes,
-        productivity: Math.round(h.productivity / (h.count || 1))
-      }));
+      // Plot only canonical server day scores; hours without a canonical score
+      // stay neutral (0 / No Activity) instead of using per-sample averages.
+      const backendHourly = backendSummary?.dayProductivity?.hourly;
+      const canonicalZone = backendSummary?.dayProductivity?.zone
+        || employee?.dayProductivity?.zone
+        || employee?.zone
+        || null;
+      const processedTimeline = Array.isArray(backendHourly) && backendHourly.length > 0
+        ? backendHourly.map((h) => ({
+            hour: `${h.hour}:00`,
+            keystrokes: hourlyMap[`${h.hour}:00`]?.keystrokes || 0,
+            productivity: h.score,
+            zone: h.zone || canonicalZone
+          }))
+        : Object.values(hourlyMap).map((h) => ({
+            hour: h.hour,
+            keystrokes: h.keystrokes,
+            productivity: 0,
+            zone: 'none'
+          }));
       setTimelineData(processedTimeline);
 
       const logCount = dayLogs.length;
@@ -136,17 +157,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
       if (hasEmployeeSession) {
         calculatedActiveSec = employee.activeSeconds;
       }
-      const avgProd = logCount > 0
-        ? Math.round(totalProdScore / logCount)
-        : (hasEmployeeSession ? (employee?.productivityScore || 50) : 0);
       const avgMouse = activeMouseCount > 0 ? Math.round(totalMouseScore / activeMouseCount) : 0;
-
-      let efficiency = employee.stillExist === 0 ? 'Exited' : 'No Telemetry Today';
-      if (logCount > 0 || hasEmployeeSession) {
-        if (avgProd >= 50) efficiency = 'High Efficiency';
-        else if (avgProd >= 30) efficiency = 'Moderate Efficiency';
-        else efficiency = 'Low Efficiency';
-      }
 
       const calculatedActiveHours = (hasEmployeeSession && employee?.totalActiveHours)
         ? employee.totalActiveHours
@@ -171,12 +182,17 @@ export function EmployeeDetailModal({ employee, onClose }) {
       const finalMouse = Number(
         backendSummary?.mouseActivity ?? backendSummary?.avgMouseActivity ?? (logCount > 0 ? avgMouse : 0)
       );
-      const finalProd = Number(
-        backendSummary?.productivityScore ?? backendSummary?.avgProductivityScore ?? avgProd
-      );
-      const finalEfficiency = employee.stillExist === 0
-        ? 'Exited'
-        : (backendSummary?.productivityEfficiency || efficiency);
+      const canonicalScoreSource = backendSummary
+        ? backendSummary
+        : (employee?.dayProductivity ? employee : null);
+      const finalProd = dayScore(canonicalScoreSource);
+      const finalZone = canonicalScoreSource?.dayProductivity?.zone
+        || canonicalScoreSource?.zone
+        || (finalProd === 0 ? 'none' : null);
+      let finalEfficiency = 'No Telemetry Today';
+      if (employee.stillExist === 0) finalEfficiency = 'Exited';
+      else if (finalZone === 'none' || finalProd === 0) finalEfficiency = 'No Activity';
+      else finalEfficiency = dayEfficiencyLabel(finalProd, finalZone);
 
       const latest = dayLogs[0];
       const lastActiveDate = response.data.lastActiveTimestamp
@@ -185,14 +201,15 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
       let currentActivity = {
         appName: employee.stillExist === 0 ? 'Account Inactive (Exited)' : 'No Active Session',
-        windowTitle: employee.stillExist === 0 ? 'Exited' : 'Away / Offline',
-        url: ''
+        windowTitle: employee.stillExist === 0 ? 'Exited' : 'Away / Offline'
       };
       if (logCount > 0 && latest?.active_application) {
         currentActivity = {
           appName: latest.active_application.name || 'Desktop Workspace',
-          windowTitle: latest.active_application.title || 'Session active',
-          url: latest.active_application.url || ''
+          windowTitle: displayWindowTitle(
+            latest.active_application.name,
+            latest.active_application.title || 'Session active'
+          )
         };
       }
 
@@ -208,6 +225,10 @@ export function EmployeeDetailModal({ employee, onClose }) {
       });
     } catch (error) {
       console.error('Error fetching employee detailed monitoring:', error);
+      setFetchError(
+        error.response?.data?.error
+        || 'Could not load employee details. Please try again.'
+      );
     } finally {
       if (!silent) setLoading(false);
     }
@@ -218,10 +239,18 @@ export function EmployeeDetailModal({ employee, onClose }) {
     if (eff === 'Moderate Efficiency') return <Badge className="bg-amber-600 text-white font-bold text-[10px]">⚖️ Moderate Efficiency</Badge>;
     if (eff === 'Low Efficiency') return <Badge className="bg-rose-600 text-white font-bold text-[10px]">🔻 Low Efficiency</Badge>;
     if (eff === 'Exited') return <Badge variant="outline" className="text-rose-400 border-rose-500/30 bg-rose-500/10 font-bold text-[10px]">Exited</Badge>;
+    if (eff === 'No Activity') return <Badge className="bg-zinc-800 text-zinc-300 border border-zinc-700 font-semibold text-[10px]">⏸️ No Activity</Badge>;
     return <Badge className="bg-zinc-800 text-zinc-300 border border-zinc-700 font-semibold text-[10px]">⏸️ No Telemetry Today</Badge>;
   };
 
   if (!employee) return null;
+
+  const dayScoreSource = dayProductivity ? { dayProductivity } : null;
+  const currentDayScore = dayScore(dayScoreSource);
+  const currentDayStyle = dayScoreStyle(dayScoreSource);
+  const currentDayZone = dayScoreSource?.dayProductivity?.zone
+    || dayScoreSource?.zone
+    || (currentDayScore === 0 ? 'none' : null);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
@@ -260,6 +289,21 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
         {/* Content Area */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1">
+          {loading && (
+            <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-sm animate-pulse">
+              Loading employee details...
+            </div>
+          )}
+
+          {fetchError && (
+            <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-sm flex items-center justify-between gap-3">
+              <span>{fetchError}</span>
+              <Button variant="outline" size="sm" onClick={() => fetchEmployeeDetails()}>
+                Retry
+              </Button>
+            </div>
+          )}
+
           {/* Real-time Current Activity Highlight Card */}
           <Card className="border-l-4 border-l-emerald-500 bg-zinc-900/80 border-zinc-800 shadow-sm">
             <CardHeader className="pb-2 pt-4">
@@ -271,7 +315,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
             <CardContent className="pb-4">
               <div>
                 <p className="text-xs text-zinc-400">Application Name</p>
-                <p className="font-bold text-lg text-white mt-0.5">{metrics.currentActivity.appName}</p>
+                <p className="font-bold text-lg text-white mt-0.5">{metrics.currentActivity.windowTitle || metrics.currentActivity.appName}</p>
               </div>
             </CardContent>
           </Card>
@@ -301,16 +345,28 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
             <Card className="p-3 bg-zinc-900/60 border-zinc-800">
               <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-                <TrendingUp className="h-3 w-3 text-emerald-400" /> Productivity
+                <TrendingUp className={`h-3 w-3 ${currentDayStyle.text}`} /> Productivity
               </p>
-              <p className="font-extrabold text-base mt-1 text-white">{metrics.productivityScore}%</p>
+              <p className={`font-extrabold text-base mt-1 flex items-center gap-1.5 ${currentDayStyle.text}`}>
+                {currentDayScore}%
+                <span className={`h-2 w-2 rounded-full ${currentDayStyle.dot}`} />
+                <span className="text-[10px] font-semibold">{currentDayStyle.label}</span>
+              </p>
             </Card>
 
             <Card className="p-3 bg-zinc-900/60 border-zinc-800">
               <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-                <Zap className="h-3 w-3 text-amber-400" /> Efficiency
+                <Zap className={`h-3 w-3 ${currentDayStyle.text}`} /> Efficiency
               </p>
-              <div className="mt-1">{getEfficiencyBadge(metrics.productivityEfficiency)}</div>
+              <div className="mt-1">
+                {getEfficiencyBadge(
+                  employee.stillExist === 0
+                    ? 'Exited'
+                    : (currentDayZone === 'none' || currentDayScore === 0
+                      ? 'No Activity'
+                      : dayEfficiencyLabel(currentDayScore, currentDayZone))
+                )}
+              </div>
             </Card>
           </div>
 
@@ -322,11 +378,11 @@ export function EmployeeDetailModal({ employee, onClose }) {
             <CardContent className="space-y-2">
               <div className="flex items-center justify-between text-xs sm:text-sm">
                 <span className="font-semibold text-zinc-300">
-                  Productivity Status: <span className="text-emerald-400 font-bold">{metrics.productivityEfficiency}</span>
+                  Productivity Status: <span className={`font-bold ${currentDayStyle.text}`}>{currentDayStyle.label}</span>
                 </span>
-                <span className="font-extrabold text-white">{metrics.productivityScore}%</span>
+                <span className={`font-extrabold ${currentDayStyle.text}`}>{currentDayScore}%</span>
               </div>
-              <Progress value={metrics.productivityScore} className="h-3 bg-zinc-800" />
+              <Progress value={currentDayScore} className={`h-3 bg-zinc-800 ${currentDayStyle.bar}`} />
             </CardContent>
           </Card>
 
@@ -352,9 +408,9 @@ export function EmployeeDetailModal({ employee, onClose }) {
                       <LineChart data={timelineData}>
                         <CartesianGrid strokeDasharray="3 3" opacity={0.2} stroke="#333" />
                         <XAxis dataKey="hour" stroke="#888888" fontSize={12} />
-                        <YAxis stroke="#888888" fontSize={12} />
+                        <YAxis domain={[0, 100]} stroke="#888888" fontSize={12} />
                         <Tooltip contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', color: '#fff' }} />
-                        <Line type="monotone" dataKey="productivity" name="Productivity %" stroke="#10b981" strokeWidth={2.5} />
+                        <Line type="monotone" dataKey="productivity" name="Productivity %" stroke={currentDayStyle.stroke || '#10b981'} strokeWidth={2.5} />
                       </LineChart>
                     </ResponsiveContainer>
                   ) : (
@@ -374,18 +430,26 @@ export function EmployeeDetailModal({ employee, onClose }) {
                 <CardContent>
                   <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
                     {activityLogs.length > 0 ? (
-                      activityLogs.slice(0, 15).map((log, i) => (
+                      activityLogs.slice(0, 15).map((log, i) => {
+                        const hourKey = `${getIstHour(log.timestamp)}:00`;
+                        const hourData = timelineData.find((h) => h.hour === hourKey);
+                        const hourStyle = dayZoneStyle(
+                          hourData?.productivity ?? currentDayScore,
+                          hourData?.zone || currentDayZone
+                        );
+                        return (
                         <div key={i} className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
                           <div>
                             <p className="font-bold text-white">{log.active_application?.name || 'Workspace'}</p>
                             <p className="text-zinc-400 truncate max-w-xs sm:max-w-md">{log.app_category || 'Work Activity'}</p>
                           </div>
                           <div className="text-right">
-                            <span className="font-bold text-emerald-400">{log.productivity_score}% prod</span>
+                            <span className={`font-bold ${hourStyle.text}`}>{hourStyle.label}</span>
                             <p className="text-[10px] text-zinc-500">{new Date(log.timestamp).toLocaleTimeString()}</p>
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     ) : (
                       <p className="text-xs text-zinc-400 text-center py-6">No recent desktop activity logs recorded today.</p>
                     )}

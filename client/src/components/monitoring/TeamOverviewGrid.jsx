@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
+import { dayScore, dayZoneStyle, dayEfficiencyLabel, displayWindowTitle, workProgress, workProgressStyle } from '@/lib/dayProductivity';
 import {
   Users,
   Activity,
@@ -31,6 +32,14 @@ export function TeamOverviewGrid({
   onDepartmentChange,
   departments = []
 }) {
+  const teamDayScore = dayScore({
+    dayProductivity: { score: summary.avgDayProductivity },
+  });
+  const teamDayStyle = dayZoneStyle(
+    teamDayScore,
+    summary?.dayProductivity?.zone || summary?.zone || (teamDayScore === 0 ? 'none' : null)
+  );
+
   const sortedEmployees = useMemo(() => {
     return [...employees].sort((a, b) => {
       const aExited = a.stillExist === 0 || a.currentStatus === 'Exited';
@@ -95,7 +104,7 @@ export function TeamOverviewGrid({
       emp.productivityEfficiency === 'No Logs Today' ||
       emp.productivityEfficiency === 'No Logs Recorded' ||
       ((!emp.activeSeconds || emp.activeSeconds === 0) && (!emp.keystrokesToday || emp.keystrokesToday === 0)) ||
-      (!emp.productivityScore || emp.productivityScore === 0)
+      dayScore(emp) === 0
     ) {
       return (
         <Badge className="bg-zinc-800 text-zinc-300 border border-zinc-700 font-medium text-[11px] px-2 py-0.5 shadow-sm">
@@ -104,13 +113,14 @@ export function TeamOverviewGrid({
       );
     }
 
-    if (emp.productivityEfficiency === 'High Efficiency' || emp.productivityScore >= 50) {
+    const label = dayEfficiencyLabel(dayScore(emp), emp?.dayProductivity?.zone || emp?.zone);
+    if (label === 'High Efficiency') {
       return (
         <Badge className="bg-emerald-600 text-white font-bold text-[11px] px-2 py-0.5 shadow-sm border border-emerald-400/30">
           ⚡ High Efficiency
         </Badge>
       );
-    } else if (emp.productivityEfficiency === 'Moderate Efficiency' || emp.productivityScore >= 30) {
+    } else if (label === 'Moderate Efficiency') {
       return (
         <Badge className="bg-amber-600 text-white font-bold text-[11px] px-2 py-0.5 shadow-sm border border-amber-400/30">
           ⚖️ Moderate Efficiency
@@ -122,13 +132,6 @@ export function TeamOverviewGrid({
         🔻 Low Efficiency
       </Badge>
     );
-  };
-
-  const getScoreColor = (score, keystrokes) => {
-    if (!score && !keystrokes) return 'text-zinc-400';
-    if (score >= 50) return 'text-emerald-400';
-    if (score >= 30) return 'text-amber-400';
-    return 'text-rose-400';
   };
 
   if (loading) {
@@ -197,10 +200,11 @@ export function TeamOverviewGrid({
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Team Avg Score</p>
-              <h3 className="text-2xl font-extrabold text-purple-400 mt-1">
-                {summary.avgTeamProductivity || 0}%
-              </h3>
-              <p className="text-xs text-zinc-400 mt-0.5">Overall Efficiency</p>
+              <h3 className={`text-2xl font-extrabold mt-1 ${teamDayStyle.text}`}>{teamDayScore}%</h3>
+              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-zinc-400">
+                <span className={`h-2 w-2 rounded-full ${teamDayStyle.dot}`} />
+                <span>{teamDayStyle.label}</span>
+              </div>
             </div>
             <div className="h-12 w-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 shadow-inner">
               <TrendingUp className="h-6 w-6" />
@@ -287,18 +291,20 @@ export function TeamOverviewGrid({
                 </CardHeader>
 
                 <CardContent className="space-y-4 px-5 pt-4 pb-4 text-sm">
-                  {/* Productivity Score Bar */}
+                  {/* Daily Progress Bar — canonical server day score */}
                   <div className="space-y-2 bg-zinc-900/60 p-3 rounded-xl border border-zinc-800">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
                         <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
-                        Productivity Score
+                        Daily Progress
                       </span>
-                      <span className={`font-extrabold text-sm ${getScoreColor(emp.productivityScore, emp.keystrokesToday)}`}>
-                        {emp.productivityScore || 0}%
+                      <span className={`font-extrabold text-sm flex items-center gap-1.5 ${workProgressStyle(emp).text}`}>
+                        {workProgress(emp)}%
+                        <span className={`h-2 w-2 rounded-full ${workProgressStyle(emp).dot}`} />
+                        <span className="font-semibold text-[10px]">{workProgressStyle(emp).label}</span>
                       </span>
                     </div>
-                    <Progress value={emp.productivityScore || 0} className="h-2 bg-zinc-800" />
+                    <Progress value={workProgress(emp)} className={`h-2 bg-zinc-800 ${workProgressStyle(emp).bar}`} />
                     <div className="flex items-center justify-between pt-1">
                       {getEfficiencyBadge(emp)}
                       <span className="text-[11px] text-zinc-400 font-medium">
@@ -354,7 +360,7 @@ export function TeamOverviewGrid({
                       {emp.currentActivity?.appName || (emp.stillExist === 1 ? 'Active Workspace' : 'System Exited')}
                     </p>
                     <p className="text-xs text-zinc-400 truncate mt-0.5">
-                      {emp.currentActivity?.windowTitle || 'No active session log'}
+                      {displayWindowTitle(emp.currentActivity?.appName, emp.currentActivity?.windowTitle)}
                     </p>
                   </div>
                 </CardContent>

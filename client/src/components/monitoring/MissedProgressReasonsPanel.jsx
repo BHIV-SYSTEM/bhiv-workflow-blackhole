@@ -13,7 +13,7 @@ import {
   Users,
   CheckCircle2,
 } from 'lucide-react';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 function formatShortDate(val) {
   if (!val) return '-';
@@ -67,7 +67,7 @@ export function MissedProgressReasonsPanel({
     setLoading(true);
     setError(null);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
 
       const params = new URLSearchParams();

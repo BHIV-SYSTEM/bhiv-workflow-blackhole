@@ -3,23 +3,17 @@ const router = express.Router();
 const auth = require('../middleware/auth');
 const EmployeeActivity = require('../models/EmployeeActivity');
 const {
+  getIstDayBounds,
+  IST_OFFSET_MS,
   summarizeActivitiesWithSession,
+  resolveSessionsMap,
   evaluateSample,
   normalizeIntervalSeconds,
 } = require('../utils/telemetryMetrics');
-
-/**
- * Human-readable host for a URL (e.g. "github.com"). Falls back to the raw
- * string when the URL cannot be parsed, and never throws.
- */
-function safeHost(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    return (u.hostname || rawUrl).replace(/^www\./, '');
-  } catch {
-    return String(rawUrl).replace(/^https?:\/\//, '').split('/')[0] || String(rawUrl);
-  }
-}
+const {
+  computeDayProductivity,
+  efficiencyLabelForDay,
+} = require('../utils/dayProductivity');
 
 /**
  * Strip the trailing " - Google Chrome" / " - Visual Studio Code" suffix from
@@ -41,6 +35,27 @@ function cleanPageTitle(title, appName) {
     }
   }
   return t;
+}
+
+const BROWSER_APP_PATTERN = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i;
+
+/** Privacy-safe recent sample: never expose URLs or browser tab titles. */
+function safeRecentLog(act) {
+  const app = act?.active_application || {};
+  const name = typeof app.name === 'string' ? app.name.trim() : '';
+  const title = typeof app.title === 'string' ? app.title.trim() : '';
+  const displayTitle = BROWSER_APP_PATTERN.test(`${name} ${title}`)
+    ? (name || 'Browser')
+    : (cleanPageTitle(title, name) || name || 'Workspace');
+  return {
+    timestamp: act.timestamp,
+    keystroke_count: act.keystroke_count,
+    mouse_event_count: act.mouse_event_count,
+    mouse_activity_score: act.mouse_activity_score,
+    idle_duration: act.idle_duration,
+    aiEngaged: act.aiEngaged === true,
+    active_application: { name: name || 'Workspace', title: displayTitle },
+  };
 }
 
 /**
@@ -145,7 +160,8 @@ router.post('/activity/ingest', auth, async (req, res) => {
       appCategory,
       intervalDuration,
       source,
-      trackingMode
+      trackingMode,
+      aiEngaged
     } = req.body;
 
     const resolvedSource = source || (trackingMode === 'UIOHOOK_NAPI' ? 'desktop_agent' : 'browser');
@@ -179,7 +195,7 @@ router.post('/activity/ingest', auth, async (req, res) => {
       });
     }
 
-    // Avoid double-counting & idle-0 overwrites when both desktop agent and browser tab run concurrently
+    // Avoid double-counting & idle-0 overwrites when desktop agent or multiple browser tabs run concurrently
     if (resolvedSource === 'browser') {
       const recentDesktopCutoff = new Date(Date.now() - 15000);
       const desktopActive = await EmployeeActivity.exists({
@@ -193,6 +209,22 @@ router.post('/activity/ingest', auth, async (req, res) => {
           deduplicated: true,
           message: 'Desktop agent active; skipped redundant browser sample'
         });
+      }
+
+      if (!keyboardEvents && !mouseEvents) {
+        const recentBrowserCutoff = new Date(Date.now() - 4000);
+        const dupBrowser = await EmployeeActivity.exists({
+          employee: req.user.id,
+          'metadata.source': 'browser',
+          timestamp: { $gte: recentBrowserCutoff }
+        });
+        if (dupBrowser) {
+          return res.json({
+            success: true,
+            deduplicated: true,
+            message: 'Duplicate browser tab poll skipped'
+          });
+        }
       }
     }
 
@@ -212,6 +244,7 @@ router.post('/activity/ingest', auth, async (req, res) => {
       mouse_activity_score: isNaN(mouseActivityScore) ? 0 : mouseActivityScore,
       mouse_event_count: validMouseEvents,
       idle_duration: idleSeconds || 0,
+      aiEngaged: aiEngaged === true || aiEngaged === 'true' || aiEngaged === 1,
       interval_seconds: validIntervalDuration,
       active_application: {
         name: activeApp || 'Unknown',
@@ -395,19 +428,28 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
-    // Get today's date range
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    // Get today's IST date range (00:00:00 IST to 23:59:59.999 IST)
+    const now = new Date();
+    const { start: today, end: endOfToday, dateKey } = getIstDayBounds(now);
+    const tomorrow = new Date(endOfToday.getTime() + 1);
 
     // Oldest-first: the review is a timeline of the day.
-    const activities = await EmployeeActivity.find({
-      employee: userId,
-      timestamp: { $gte: today, $lt: tomorrow }
-    }).sort({ timestamp: 1 }).lean();
+    const [activities, sessionsMap] = await Promise.all([
+      EmployeeActivity.find({
+        employee: userId,
+        timestamp: { $gte: today, $lt: tomorrow }
+      }).sort({ timestamp: 1 }).lean(),
+      resolveSessionsMap([userId], today, endOfToday, now)
+    ]);
 
-    const unified = summarizeActivitiesWithSession(activities);
+    const sessionInfo = sessionsMap.get(`${userId}_${dateKey}`) || null;
+    const unified = summarizeActivitiesWithSession(activities, sessionInfo);
+
+    // Red/yellow/green day score: starts at 0, rises with continuous work,
+    // decays gently on idle, and credits voice-command users via platform +
+    // engagement instead of keystrokes they never produce.
+    const dayProd = computeDayProductivity(activities);
+    const dayScoreByHour = new Map(dayProd.hourly.map((h) => [h.hour, h.score]));
 
     // Raw mouse movement volume (the 0-100 score saturates; the event count
     // shows how much the employee actually moved/clicked).
@@ -417,33 +459,31 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
     }
 
     // Website/application timeline: merge consecutive samples on the same
-    // target into one visit {label, url, startedAt, endedAt, seconds}.
-    // Raw URLs are prohibited by the platform privacy boundary, so the
-    // page/site name is derived from the browser window title (e.g.
-    // "Infiverse - AI Workflow Management - Google Chrome" → the page name).
+    // target into one visit {label, application, startedAt, endedAt, seconds}.
+    // Raw URLs and browser tab titles are prohibited by the privacy boundary;
+    // browsers are represented by their app name only.
     const VISIT_GAP_MS = 5 * 60 * 1000; // a 5+ min gap ends the current visit
     const visits = [];
     let current = null;
     for (const act of activities) {
       const app = act.active_application || {};
-      const url = typeof app.url === 'string' ? app.url.trim() : '';
       const name = typeof app.name === 'string' && app.name.trim() ? app.name.trim() : null;
       const title = typeof app.title === 'string' ? app.title.trim() : '';
-      const page = cleanPageTitle(title, name);
-      const label = url ? safeHost(url) : (page || name);
+      const isBrowser = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i.test(`${name} ${title}`);
+      const label = isBrowser ? (name || 'Browser') : (cleanPageTitle(title, name) || name);
       if (!label || label === 'Unknown' || label === 'null') continue;
 
       const ts = new Date(act.timestamp).getTime();
       if (!Number.isFinite(ts)) continue;
       const sampleSec = normalizeIntervalSeconds(act);
-      const key = url || page || name;
+      const key = `${label}\u0000${name || ''}`;
 
       if (current && current.key === key && ts - current.lastMs <= VISIT_GAP_MS) {
         current.lastMs = ts;
         current.seconds += sampleSec;
         current.samples += 1;
       } else {
-        current = { key, label, url: url || null, app: name, startedMs: ts, lastMs: ts, seconds: sampleSec, samples: 1 };
+        current = { key, label, app: name, startedMs: ts, lastMs: ts, seconds: sampleSec, samples: 1 };
         visits.push(current);
       }
     }
@@ -453,7 +493,6 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       .reverse()  // most recent first
       .map((v) => ({
         label: v.label,
-        url: v.url,
         application: v.app,
         startedAt: new Date(v.startedMs).toISOString(),
         endedAt: new Date(v.lastMs + v.seconds * 1000).toISOString(),
@@ -465,8 +504,8 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
     const hourly = [];
     const hourBuckets = new Map();
     for (const act of activities) {
-      const d = new Date(act.timestamp);
-      const hourKey = d.getHours();
+      const d = new Date(new Date(act.timestamp).getTime() + IST_OFFSET_MS);
+      const hourKey = d.getUTCHours();
       let bucket = hourBuckets.get(hourKey);
       if (!bucket) {
         bucket = {
@@ -499,9 +538,12 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
         mouseEvents: bucket.mouseEvents,
         activeSeconds: bucket.activeSeconds,
         idleSeconds: bucket.idleSeconds,
-        avgProductivity: bucket.scoreSamples > 0
+        avgProductivity: dayScoreByHour.get(bucket.hour) ?? 0,
+        legacyAvgProductivity: bucket.scoreSamples > 0
           ? Math.min(100, Math.round(bucket.scoreSum / bucket.scoreSamples))
           : 0,
+        // End-of-hour value of the red/yellow/green day score (0 at day start).
+        dayScore: dayScoreByHour.get(bucket.hour) ?? 0,
       });
     }
 
@@ -515,13 +557,26 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       activeSeconds: unified.activeSeconds,
       activeHours: unified.activeHours,
       idleTime: unified.idleTime,
-      avgProductivityScore: unified.avgProductivityScore,
-      productivityEfficiency: unified.productivityEfficiency,
+      avgProductivityScore: dayProd.score,
+      legacyAvgProductivityScore: unified.legacyAvgProductivityScore,
+      productivityEfficiency: efficiencyLabelForDay(dayProd.score, unified.hasActivity),
+      efficiencyLabel: efficiencyLabelForDay(dayProd.score, unified.hasActivity),
+      // New day-productivity engine. Legacy values stay additive under explicit
+      // `legacy*` keys so no consumer can mistake them for the day score.
+      dayProductivity: {
+        score: dayProd.score,
+        zone: dayProd.zone,
+        mode: dayProd.mode,
+        criteria: dayProd.criteria,
+        trend: dayProd.trend,
+        engagedSeconds: dayProd.engagedSeconds,
+        voiceShare: dayProd.voiceShare,
+      },
       hasActivity: unified.hasActivity,
       appDetails: unified.appDetails,
       websiteVisits,
       hourly,
-      recentLogs: activities.slice(-15).reverse() // Most recent 15 entries
+      recentLogs: activities.slice(-15).reverse().map(safeRecentLog) // Most recent 15 entries
     };
 
     res.json({ success: true, summary });

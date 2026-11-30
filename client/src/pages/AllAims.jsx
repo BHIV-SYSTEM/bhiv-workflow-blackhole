@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button"
 import { Loader2, Calendar, Filter, RefreshCw, Clock, Bell, ChevronLeft, ChevronRight, MapPin, TrendingUp, CheckCircle, AlertCircle, Target, User, Image as ImageIcon, Eye, X } from "lucide-react"
 import { useToast } from "../hooks/use-toast"
 import { useAuth } from "../context/auth-context"
-import { api, API_URL } from "../lib/api"
+import { api, API_URL, getAuthToken } from "../lib/api"
 import { format, addDays, subDays } from "date-fns"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select"
@@ -35,7 +35,7 @@ function AllAims() {
     try {
       setIsLoading(true)
 
-      const token = localStorage.getItem('WorkflowToken')
+      const token = getAuthToken()
       const selectedBranch = localStorage.getItem('selectedBranch')
       const headers = {
         'x-auth-token': token,

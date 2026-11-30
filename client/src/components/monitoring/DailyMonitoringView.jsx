@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
+import { dayScore, dayZoneStyle, dayEfficiencyLabel, workProgress, workProgressStyle } from '@/lib/dayProductivity';
 import {
   Calendar as CalendarIcon,
   Clock,
@@ -20,7 +21,7 @@ import {
   Monitor
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 export function DailyMonitoringView({
   onSelectEmployee,
@@ -39,6 +40,8 @@ export function DailyMonitoringView({
   });
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [dailyData, setDailyData] = useState({
     teamMetrics: {
       totalActiveHours: '0h 0m',
@@ -58,30 +61,45 @@ export function DailyMonitoringView({
   }, [initialSearch]);
 
   useEffect(() => {
-    fetchDailySummary();
-  }, [selectedDate, departmentFilter, statusTab]);
+    const controller = new AbortController();
 
-  const fetchDailySummary = async () => {
-    setLoading(true);
-    try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
-      const response = await axios.get(
-        `${API_URL}/monitoring/daily-summary?date=${selectedDate}&department=${departmentFilter}&statusTab=${statusTab}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+    const loadDailySummary = async () => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const token = getAuthToken();
+        const response = await axios.get(
+          `${API_URL}/monitoring/daily-summary?date=${selectedDate}&department=${departmentFilter}&statusTab=${statusTab}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+            timeout: 60000
+          }
+        );
 
-      if (response.data.success) {
-        setDailyData({
-          teamMetrics: response.data.teamMetrics || {},
-          employees: response.data.employees || []
-        });
+        if (response.data.success) {
+          setDailyData({
+            teamMetrics: response.data.teamMetrics || {},
+            employees: response.data.employees || []
+          });
+        } else {
+          setLoadError(response.data.error || 'Could not load activity data.');
+        }
+      } catch (error) {
+        if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
+        console.error('Error fetching daily summary:', error);
+        setLoadError(
+          error.response?.data?.error
+          || 'Could not load activity data. Please try again.'
+        );
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
-    } catch (error) {
-      console.error('Error fetching daily summary:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    };
+
+    loadDailySummary();
+    return () => controller.abort();
+  }, [selectedDate, departmentFilter, statusTab, reloadKey]);
 
   const filteredEmployees = React.useMemo(() => {
     const list = dailyData.employees.filter((emp) => {
@@ -111,17 +129,21 @@ export function DailyMonitoringView({
     if (emp && emp.stillExist === 0) {
       return <Badge variant="outline" className="text-rose-400 border-rose-500/30 bg-rose-500/10 font-semibold text-[11px]">Exited</Badge>;
     }
+    const label = emp
+      ? dayEfficiencyLabel(dayScore(emp), emp?.dayProductivity?.zone || emp?.zone)
+      : efficiency;
     if (
+      label === 'No Activity' ||
       efficiency === 'No Activity' ||
       efficiency === 'No Logs Today' ||
       efficiency === 'No Logs Recorded' ||
-      (emp && (!emp.productivityScore || emp.productivityScore === 0) && (!emp.keystrokes || emp.keystrokes === 0))
+      (emp && dayScore(emp) === 0)
     ) {
       return <Badge variant="outline" className="text-zinc-400 border-zinc-700 bg-zinc-900/60 font-semibold text-[11px]">💤 No Activity</Badge>;
     }
-    if (efficiency === 'High Efficiency') {
+    if (label === 'High Efficiency') {
       return <Badge className="bg-emerald-500 text-white font-semibold text-[11px]">⚡ High Efficiency</Badge>;
-    } else if (efficiency === 'Moderate Efficiency') {
+    } else if (label === 'Moderate Efficiency') {
       return <Badge className="bg-amber-500 text-white font-semibold text-[11px]">⚖️ Moderate Efficiency</Badge>;
     }
     return <Badge className="bg-rose-500 text-white font-semibold text-[11px]">🔻 Low Efficiency</Badge>;
@@ -139,6 +161,16 @@ export function DailyMonitoringView({
       return dateStr;
     }
   };
+
+  const teamDayScore = dayScore({
+    dayProductivity: { score: dailyData.teamMetrics.avgDayProductivity },
+  });
+  const teamDayStyle = dayZoneStyle(
+    teamDayScore,
+    dailyData?.teamMetrics?.dayProductivity?.zone
+      || dailyData?.teamMetrics?.zone
+      || (teamDayScore === 0 ? 'none' : null)
+  );
 
   return (
     <div className="space-y-6">
@@ -204,10 +236,12 @@ export function DailyMonitoringView({
 
         <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Avg Productivity</p>
-          <h3 className="text-2xl font-bold mt-1 text-blue-600 dark:text-blue-400">
-            {dailyData.teamMetrics.avgProductivityScore || 0}%
-          </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Team Score Average</p>
+          <h3 className={`text-2xl font-bold mt-1 ${teamDayStyle.text}`}>{teamDayScore}%</h3>
+          <div className="flex items-center gap-1.5 mt-0.5 text-xs text-muted-foreground">
+            <span className={`h-2 w-2 rounded-full ${teamDayStyle.dot}`} />
+            <span>{teamDayStyle.label}</span>
+            <span>· Team Score Average</span>
+          </div>
         </Card>
 
         <Card className="p-4 bg-gradient-to-br from-purple-500/5 to-background border-purple-500/20">
@@ -238,8 +272,23 @@ export function DailyMonitoringView({
         <CardContent className="p-0 overflow-x-auto">
           {loading ? (
             <div className="p-8 text-center text-muted-foreground animate-pulse">Loading daily summary data...</div>
+          ) : loadError ? (
+            <div className="p-8 text-center space-y-3">
+              <p className="text-sm text-rose-400">{loadError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReloadKey((key) => key + 1)}
+              >
+                Try Again
+              </Button>
+            </div>
           ) : filteredEmployees.length === 0 ? (
-            <div className="p-8 text-center text-muted-foreground">No employee activity recorded for this date.</div>
+            <div className="p-8 text-center text-muted-foreground">
+              {dailyData.employees.length === 0
+                ? 'No employee records available for this date.'
+                : 'No employees match the selected filters.'}
+            </div>
           ) : (
             <table className="w-full text-left text-sm">
               <thead className="bg-muted/50 text-xs font-semibold uppercase text-muted-foreground border-b border-border">
@@ -247,7 +296,7 @@ export function DailyMonitoringView({
                   <th className="p-4">Employee</th>
                   <th className="p-4">Active Hours</th>
                   <th className="p-4">Idle Time</th>
-                  <th className="p-4">Productivity</th>
+                  <th className="p-4">Daily Progress</th>
                   <th className="p-4">Keystrokes</th>
                   <th className="p-4">Mouse Score</th>
                   <th className="p-4">Activity Details (Top Apps)</th>
@@ -275,8 +324,10 @@ export function DailyMonitoringView({
                     <td className="p-4 font-semibold text-amber-600 dark:text-amber-400">{emp.totalIdleTime}</td>
                     <td className="p-4 font-bold">
                       <div className="flex items-center gap-2">
-                        <span className="w-8">{emp.productivityScore}%</span>
-                        <Progress value={emp.productivityScore} className="h-1.5 w-16" />
+                        <span className={`w-8 ${workProgressStyle(emp).text}`}>{workProgress(emp)}%</span>
+                        <Progress value={workProgress(emp)} className={`h-1.5 w-16 ${workProgressStyle(emp).bar}`} />
+                        <span className={`h-2 w-2 rounded-full ${workProgressStyle(emp).dot}`} />
+                        <span className={`text-[10px] font-semibold ${workProgressStyle(emp).text}`}>{workProgressStyle(emp).label}</span>
                       </div>
                     </td>
                     <td className="p-4">{emp.keystrokes ? emp.keystrokes.toLocaleString() : 0}</td>

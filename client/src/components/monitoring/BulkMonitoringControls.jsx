@@ -19,7 +19,7 @@ import {
   Zap
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 
 export function BulkMonitoringControls({ departments: propDepartments }) {
@@ -46,7 +46,7 @@ export function BulkMonitoringControls({ departments: propDepartments }) {
 
   const fetchAllEmployeesStatus = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/monitoring/status/all`, {
         headers: {
           'x-auth-token': token,
@@ -61,7 +61,7 @@ export function BulkMonitoringControls({ departments: propDepartments }) {
 
   const fetchDepartments = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/departments`, {
         headers: {
           'x-auth-token': token,
@@ -88,7 +88,7 @@ export function BulkMonitoringControls({ departments: propDepartments }) {
         departmentFilter: selectedDepartment !== 'all' ? selectedDepartment : null
       };
 
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.post(`${API_URL}/monitoring/start-all`, payload, {
         headers: {
           'x-auth-token': token,
@@ -134,7 +134,7 @@ export function BulkMonitoringControls({ departments: propDepartments }) {
     setBulkOperationProgress({ current: 0, total: 0, status: 'Stopping all monitoring...' });
     
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       await axios.post(`${API_URL}/monitoring/stop-all`, {}, {
         headers: {
           'x-auth-token': token,

@@ -4,7 +4,6 @@ import {
   BarChart3, 
   PieChart, 
   TrendingUp, 
-  TrendingDown,
   Users,
   Clock,
   Calendar,
@@ -15,6 +14,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Progress } from '../ui/progress';
 import { Badge } from '../ui/badge';
+import { dayScore, dayZoneStyle } from '../../lib/dayProductivity';
 
 const AttendanceStats = ({ data }) => {
   if (!data) {
@@ -32,6 +32,9 @@ const AttendanceStats = ({ data }) => {
       </div>
     );
   }
+
+  const progress = dayScore(data);
+  const progressStyle = dayZoneStyle(progress, data.dayProductivity?.zone);
 
   const statsCards = [
     {
@@ -216,25 +219,14 @@ const AttendanceStats = ({ data }) => {
               </div>
               
               <div className="text-center p-4 bg-yellow-50 rounded-lg">
-                <div className="text-2xl font-bold text-yellow-600">
-                  {data.productivityScore || 85}%
+                <div className={`text-2xl font-bold ${progressStyle.text}`}>
+                  {progress}%
+                  <span className={`ml-1.5 inline-block h-2 w-2 rounded-full ${progressStyle.dot}`} />
                 </div>
-                <div className="text-sm text-yellow-700">Productivity</div>
+                <div className={`text-sm ${progressStyle.text}`}>{progressStyle.label}</div>
               </div>
             </div>
 
-            {/* Trends */}
-            <div className="space-y-2">
-              <h4 className="font-medium text-sm">Trends</h4>
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-green-500" />
-                <span className="text-sm">Attendance up 5% from last week</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <TrendingDown className="w-4 h-4 text-red-500" />
-                <span className="text-sm">Late arrivals down 2%</span>
-              </div>
-            </div>
           </CardContent>
         </Card>
       </div>

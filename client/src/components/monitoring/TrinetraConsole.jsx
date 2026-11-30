@@ -26,20 +26,20 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
+import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
 function authHeaders() {
-  const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+  const token = getAuthToken();
   const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
   return {
     'x-auth-token': token,
@@ -386,13 +386,6 @@ const liveTimer = useRef(null);
     }
   };
 
-  const updateConfigField = (section, field, value) => {
-    setConfig((prev) => ({
-      ...prev,
-      [section]: { ...(prev?.[section] || {}), [field]: value }
-    }));
-  };
-
   const handleSaveConfig = async () => {
     if (!config) return;
     setSavingConfig(true);
@@ -458,6 +451,14 @@ const liveTimer = useRef(null);
   }, [employeeOptions, visualEmployeeId]);
 
   const team = productivity.team;
+  const teamDayScore = dayScore(team);
+  const teamDayStyle = dayScoreStyle({
+    ...team,
+    dayProductivity: {
+      ...(team?.dayProductivity || {}),
+      zone: team?.dayProductivity?.zone || team?.zone || (teamDayScore === 0 ? 'none' : undefined),
+    },
+  });
 
   const timelineTotal = useMemo(
     () => timeline.segments.reduce((sum, segment) => sum + (segment.seconds || 0), 0),
@@ -548,9 +549,17 @@ const liveTimer = useRef(null);
           </div>
 
           {team && (
-            <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="mt-4 grid grid-cols-2 md:grid-cols-5 gap-3">
+              <div className="col-span-2 md:col-span-1 rounded-xl border border-border bg-card p-3">
+                <p className="text-[10px] uppercase text-muted-foreground font-bold">Day progress</p>
+                <p className={`text-xl font-extrabold flex items-center gap-2 ${teamDayStyle.text}`}>
+                  {teamDayScore}%
+                  <span className={`h-2 w-2 rounded-full ${teamDayStyle.dot}`} />
+                  <span className="text-[10px] font-semibold">{teamDayStyle.label}</span>
+                </p>
+              </div>
               <div className="rounded-xl border border-border bg-card p-3">
-                <p className="text-[10px] uppercase text-muted-foreground font-bold">Team score</p>
+                <p className="text-[10px] uppercase text-muted-foreground font-bold">Trinetra score</p>
                 <p className="text-xl font-extrabold">{team.average_score ?? '—'}</p>
               </div>
               <div className="rounded-xl border border-border bg-card p-3">
@@ -1041,132 +1050,7 @@ const liveTimer = useRef(null);
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-bold">Scoring weights</CardTitle>
-                </CardHeader>
-                <CardContent className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Focus</Label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={1}
-                      className="h-9 text-xs"
-                      value={config.scoring.focus_weight}
-                      onChange={(event) => updateConfigField('scoring', 'focus_weight', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Intensity</Label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={1}
-                      className="h-9 text-xs"
-                      value={config.scoring.intensity_weight}
-                      onChange={(event) => updateConfigField('scoring', 'intensity_weight', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Deliverable</Label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={1}
-                      className="h-9 text-xs"
-                      value={config.scoring.deliverable_weight}
-                      onChange={(event) =>
-                        updateConfigField('scoring', 'deliverable_weight', Number(event.target.value))
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Target keys/min</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={600}
-                      className="h-9 text-xs"
-                      value={config.scoring.target_keystrokes_per_minute}
-                      onChange={(event) =>
-                        updateConfigField('scoring', 'target_keystrokes_per_minute', Number(event.target.value))
-                      }
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-bold">Alert thresholds</CardTitle>
-                </CardHeader>
-                <CardContent className="grid grid-cols-1 md:grid-cols-5 gap-4">
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Stalled task (h)</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={168}
-                      className="h-9 text-xs"
-                      value={config.alerts.stalled_task_hours}
-                      onChange={(event) => updateConfigField('alerts', 'stalled_task_hours', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Inactivity (min)</Label>
-                    <Input
-                      type="number"
-                      min={5}
-                      max={240}
-                      className="h-9 text-xs"
-                      value={config.alerts.inactivity_minutes}
-                      onChange={(event) => updateConfigField('alerts', 'inactivity_minutes', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Low focus (%)</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
-                      className="h-9 text-xs"
-                      value={config.alerts.low_focus_percent}
-                      onChange={(event) => updateConfigField('alerts', 'low_focus_percent', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] uppercase text-muted-foreground">Cooldown (min)</Label>
-                    <Input
-                      type="number"
-                      min={5}
-                      max={1440}
-                      className="h-9 text-xs"
-                      value={config.alerts.cooldown_minutes}
-                      onChange={(event) => updateConfigField('alerts', 'cooldown_minutes', Number(event.target.value))}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between rounded-lg border border-border p-3">
-                    <div>
-                      <p className="text-xs font-semibold">Alerts on</p>
-                      <p className="text-[10px] text-muted-foreground">Automated rule sweep</p>
-                    </div>
-                    <Switch
-                      checked={config.alerts.enabled}
-                      onCheckedChange={(checked) => updateConfigField('alerts', 'enabled', checked)}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-
               <div className="flex items-center justify-between gap-3">
-                <p className="text-[11px] text-muted-foreground">
-                  Weights are normalised across whichever factors exist; employees without enough telemetry are reported
-                  as <strong>insufficient data</strong> instead of being scored.
-                </p>
                 <Button size="sm" className="h-9 text-xs font-semibold" onClick={handleSaveConfig} disabled={savingConfig || !canManage}>
                   {savingConfig ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
                   {canManage ? 'Save policy' : 'Admin only'}

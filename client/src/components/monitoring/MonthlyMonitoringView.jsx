@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
+import { dayScore, dayScoreStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
 import {
   Select,
   SelectContent,
@@ -45,7 +46,7 @@ import {
   Laptop
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -84,6 +85,7 @@ export function MonthlyMonitoringView({
 
   // Data states
   const [loadingTeam, setLoadingTeam] = useState(true);
+  const [teamError, setTeamError] = useState(null);
   const [teamMonthlyData, setTeamMonthlyData] = useState({
     overallSummary: {
       totalActiveHours: '0h 0m',
@@ -124,14 +126,17 @@ export function MonthlyMonitoringView({
     }
   }, [initialSelectedEmployee]);
 
-  // Fetch direct employees list to ensure employee combobox is always populated
+  // The parent page already fetches team-summary for the employee combobox;
+  // only fetch it here when no list was provided (this avoids loading the
+  // heaviest monitoring endpoint twice just to open the Monthly tab).
   useEffect(() => {
+    if (Array.isArray(propEmployees) && propEmployees.length > 0) return;
     fetchDirectEmployees();
-  }, [statusTab, departmentFilter]);
+  }, [statusTab, departmentFilter, propEmployees]);
 
   const fetchDirectEmployees = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${departmentFilter}`,
         { headers: { Authorization: `Bearer ${token}` } }
@@ -159,13 +164,14 @@ export function MonthlyMonitoringView({
   const fetchTeamMonthlySummary = async () => {
     setLoadingTeam(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-summary?month=${selectedMonth}&department=${departmentFilter}&statusTab=${statusTab}`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
       );
 
       if (response.data.success) {
+        setTeamError(null);
         const perf = response.data.employeePerformance || [];
         setTeamMonthlyData({
           overallSummary: response.data.overallSummary || {},
@@ -186,6 +192,10 @@ export function MonthlyMonitoringView({
       }
     } catch (error) {
       console.error('Error fetching monthly summary:', error);
+      setTeamError(
+        error.response?.data?.error
+        || 'Could not load monthly data. Please try again.'
+      );
     } finally {
       setLoadingTeam(false);
     }
@@ -202,10 +212,10 @@ export function MonthlyMonitoringView({
     }
     setLoadingEmpBreakdown(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-employee-breakdown?employeeId=${empId}&month=${selectedMonth}`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
       );
 
       if (response.data.success) {
@@ -325,14 +335,16 @@ export function MonthlyMonitoringView({
     if (emp && (emp.stillExist === 0 || emp.currentStatus === 'Exited')) {
       return <Badge className="bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs px-2.5 py-0.5">Account Exited</Badge>;
     }
-    if (
-      emp &&
-      ((!emp.avgProductivityScore || emp.avgProductivityScore === 0) && (!emp.totalKeystrokes || emp.totalKeystrokes === 0))
-    ) {
+    const score = emp ? dayScore(emp) : 0;
+    const serverZone = emp?.dayProductivity?.zone || emp?.zone || null;
+    const label = emp && score > 0 && serverZone !== 'none'
+      ? dayEfficiencyLabel(score, serverZone)
+      : efficiency;
+    if (emp && score === 0) {
       return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 font-medium text-xs px-2.5 py-0.5">💤 No Activity</Badge>;
     }
 
-    switch (efficiency) {
+    switch (label) {
       case 'High Efficiency':
         return <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-xs px-2.5 py-0.5">⚡ High Efficiency</Badge>;
       case 'Moderate Efficiency':
@@ -394,7 +406,7 @@ export function MonthlyMonitoringView({
       d.status === 'Completed Workday' ||
       (d.activeSeconds || 0) > 0 ||
       (d.logCount || 0) > 0 ||
-      (d.productivityScore || 0) > 0
+      dayScore(d) > 0
     );
 
     if (workedDays.length === 0) {
@@ -405,12 +417,16 @@ export function MonthlyMonitoringView({
       };
     }
 
-    const sumProd = workedDays.reduce((acc, d) => acc + (d.productivityScore || 0), 0);
+    const sumProd = workedDays.reduce((acc, d) => acc + dayScore(d), 0);
     const avgProd = Math.round(sumProd / workedDays.length);
-
-    let efficiency = 'Low Efficiency';
-    if (avgProd >= 50) efficiency = 'High Efficiency';
-    else if (avgProd >= 30) efficiency = 'Moderate Efficiency';
+    const serverZone = empMonthlyData.employee?.dayProductivity?.zone
+      || empMonthlyData.employee?.zone
+      || selectedEmp?.dayProductivity?.zone
+      || selectedEmp?.zone
+      || null;
+    const efficiency = serverZone === 'none' || avgProd === 0
+      ? 'No Activity'
+      : dayEfficiencyLabel(avgProd, serverZone);
 
     return {
       avgProductivityScore: avgProd,
@@ -424,15 +440,34 @@ export function MonthlyMonitoringView({
   const verifiedEfficiency = calculatedMonthlyMetrics
     ? calculatedMonthlyMetrics.productivityEfficiency
     : (isEmployeeExited ? 'Exited' : (activeEmployeeObj?.productivityEfficiency || 'No Activity'));
-  const verifiedScore = calculatedMonthlyMetrics
-    ? calculatedMonthlyMetrics.avgProductivityScore
-    : (isEmployeeExited ? 0 : (activeEmployeeObj?.avgProductivityScore ?? 0));
   const verifiedWorkedDays = calculatedMonthlyMetrics
     ? calculatedMonthlyMetrics.workedDaysCount
     : (empMonthlyData.employee?.workedDaysCount ?? 0);
+  const verifiedDaySource = { dayProductivity: activeEmployeeObj?.dayProductivity };
+  const verifiedDayScore = dayScore(verifiedDaySource);
+  const verifiedDayStyle = dayScoreStyle(verifiedDaySource);
+  const teamAvgRaw = teamMonthlyData.overallSummary?.avgDayProductivity;
+  const teamDaySource = {
+    dayProductivity: {
+      score: teamAvgRaw,
+      zone: teamMonthlyData.overallSummary?.dayProductivityZone
+        || teamMonthlyData.overallSummary?.zone
+        || (Number(teamAvgRaw) === 0 ? 'none' : null),
+    },
+  };
+  const teamDayScore = dayScore(teamDaySource);
+  const teamDayStyle = dayScoreStyle(teamDaySource);
 
   return (
     <div className="space-y-6">
+      {teamError && !loadingTeam && (
+        <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-sm flex items-center justify-between gap-3">
+          <span>{teamError}</span>
+          <Button variant="outline" size="sm" onClick={() => fetchTeamMonthlySummary()}>
+            Try Again
+          </Button>
+        </div>
+      )}
       {/* =========================================================================
           TOP BAR: MONTH SELECTOR & VIEW MODE TOGGLE (INDIVIDUAL VS TEAM)
          ========================================================================= */}
@@ -801,12 +836,16 @@ export function MonthlyMonitoringView({
                 <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Avg Productivity</p>
                 <TrendingUp className="h-4 w-4 text-blue-400" />
               </div>
-              <h3 className="text-2xl font-extrabold mt-1 text-blue-500">
-                {verifiedScore}%
+              <h3 className={`text-2xl font-extrabold mt-1 ${verifiedDayStyle.text}`}>
+                {verifiedDayScore}%
               </h3>
+              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">
+                <span className={`h-2 w-2 rounded-full ${verifiedDayStyle.dot}`} />
+                <span>{verifiedDayStyle.label}</span>
+              </div>
               <Progress
-                value={verifiedScore}
-                className="h-1.5 mt-2 bg-muted"
+                value={verifiedDayScore}
+                className={`h-1.5 mt-2 bg-muted ${verifiedDayStyle.bar}`}
               />
             </Card>
 
@@ -901,9 +940,13 @@ export function MonthlyMonitoringView({
                                 <span>Status:</span>
                                 <span className="font-bold text-white">{data.status}</span>
                               </div>
-                              <div className="flex items-center justify-between gap-4 text-emerald-400">
+                              <div className={`flex items-center justify-between gap-4 ${dayScoreStyle(data).text}`}>
                                 <span>Productivity:</span>
-                                <span className="font-bold">{data.productivityScore}%</span>
+                                <span className="font-bold flex items-center gap-1.5">
+                                  {dayScore(data)}%
+                                  <span className={`h-2 w-2 rounded-full ${dayScoreStyle(data).dot}`} />
+                                  {dayScoreStyle(data).label}
+                                </span>
                               </div>
                               <div className="flex items-center justify-between gap-4 text-blue-400">
                                 <span>Active Hours:</span>
@@ -929,8 +972,8 @@ export function MonthlyMonitoringView({
                     />
                     <Area
                       type="monotone"
-                      dataKey="productivityScore"
-                      name="Productivity %"
+                      dataKey="dayProductivity.score"
+                      name="Day Score %"
                       stroke="#10b981"
                       strokeWidth={2}
                       fillOpacity={1}
@@ -1054,11 +1097,13 @@ export function MonthlyMonitoringView({
                         </td>
                         <td className="p-3.5">
                           <div className="flex items-center gap-2">
-                            <span className="w-8 font-bold text-xs">{dayItem.productivityScore}%</span>
+                            <span className={`w-8 font-bold text-xs ${dayScoreStyle(dayItem).text}`}>{dayScore(dayItem)}%</span>
                             <Progress
-                              value={dayItem.productivityScore}
-                              className="h-1.5 w-16 bg-muted"
+                              value={dayScore(dayItem)}
+                              className={`h-1.5 w-16 bg-muted ${dayScoreStyle(dayItem).bar}`}
                             />
+                            <span className={`h-2 w-2 rounded-full ${dayScoreStyle(dayItem).dot}`} />
+                            <span className={`text-[10px] font-semibold ${dayScoreStyle(dayItem).text}`}>{dayScoreStyle(dayItem).label}</span>
                           </div>
                         </td>
                         <td className="p-3.5 text-xs font-medium">
@@ -1074,7 +1119,7 @@ export function MonthlyMonitoringView({
                           </Badge>
                         </td>
                         <td className="p-3.5 text-right">
-                          {getEfficiencyBadge(dayItem.productivityEfficiency)}
+                          {getEfficiencyBadge(dayItem.productivityEfficiency, dayItem)}
                         </td>
                       </tr>
                     ))}
@@ -1111,10 +1156,12 @@ export function MonthlyMonitoringView({
 
             <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
               <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Avg Productivity</p>
-              <h3 className="text-xl font-bold mt-1 text-blue-600 dark:text-blue-400">
-                {teamMonthlyData.overallSummary.avgProductivityScore || 0}%
-              </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Team Average</p>
+              <h3 className={`text-xl font-bold mt-1 ${teamDayStyle.text}`}>{teamDayScore}%</h3>
+              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">
+                <span className={`h-2 w-2 rounded-full ${teamDayStyle.dot}`} />
+                <span>{teamDayStyle.label}</span>
+                <span>· Team Average</span>
+              </div>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-purple-500/5 to-background border-purple-500/20">
@@ -1171,8 +1218,30 @@ export function MonthlyMonitoringView({
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                     <XAxis dataKey="day" stroke="#888888" fontSize={12} tickFormatter={(val) => `Day ${val}`} />
                     <YAxis stroke="#888888" fontSize={12} />
-                    <Tooltip />
-                    <Area type="monotone" dataKey="avgProductivityScore" name="Avg Productivity %" stroke="#10b981" fillOpacity={1} fill="url(#colorProd)" />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const data = payload[0].payload;
+                        return (
+                          <div className="bg-zinc-950/95 border border-zinc-800 p-3 rounded-xl shadow-2xl text-xs space-y-1 z-50">
+                            <p className="font-extrabold text-white">Day {data.day}</p>
+                            <div className={`flex items-center justify-between gap-4 ${dayScoreStyle(data).text}`}>
+                              <span>Productivity:</span>
+                              <span className="font-bold flex items-center gap-1.5">
+                                {dayScore(data)}%
+                                <span className={`h-2 w-2 rounded-full ${dayScoreStyle(data).dot}`} />
+                                {dayScoreStyle(data).label}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4 text-blue-400">
+                              <span>Active Hours:</span>
+                              <span className="font-bold">{data.activeHours}</span>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Area type="monotone" dataKey="dayProductivity.score" name="Day Score %" stroke="#10b981" fillOpacity={1} fill="url(#colorProd)" />
                     <Area type="monotone" dataKey="activeHours" name="Active Hours" stroke="#3b82f6" fillOpacity={1} fill="url(#colorHours)" />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -1263,8 +1332,10 @@ export function MonthlyMonitoringView({
                         </td>
                         <td className="p-4 font-bold">
                           <div className="flex items-center gap-2">
-                            <span className="w-8">{emp.avgProductivityScore}%</span>
-                            <Progress value={emp.avgProductivityScore} className="h-1.5 w-16" />
+                            <span className={`w-8 ${dayScoreStyle(emp).text}`}>{dayScore(emp)}%</span>
+                            <Progress value={dayScore(emp)} className={`h-1.5 w-16 ${dayScoreStyle(emp).bar}`} />
+                            <span className={`h-2 w-2 rounded-full ${dayScoreStyle(emp).dot}`} />
+                            <span className={`text-[10px] font-semibold ${dayScoreStyle(emp).text}`}>{dayScoreStyle(emp).label}</span>
                           </div>
                         </td>
                         <td className="p-4">

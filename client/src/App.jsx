@@ -12,7 +12,7 @@ import { DashboardLayout } from "./layouts/DashboardLayout";
 import { DashboardProvider } from "./context/DashboardContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import axios from "axios";
-import { API_URL } from "./lib/api";
+import { API_URL, getAuthToken } from "./lib/api";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { Toaster as HotToaster } from "react-hot-toast";
@@ -49,6 +49,7 @@ const AdminAimsView = lazy(() => import("./components/admin/AdminAimsView"));
 const UserManagement = lazy(() => import("./pages/UserManagement"));
 const LeaveRequest = lazy(() => import("./pages/LeaveRequest"));
 const KnowledgeAdmin = lazy(() => import("./pages/admin/KnowledgeAdmin"));
+const AllMembersDirectory = lazy(() => import("./pages/admin/AllMembersDirectory"));
 const EMSDashboard = lazy(() => import("./pages/EMSDashboard"));
 const ProcurementDashboard = lazy(() => import("./pages/ProcurementDashboard"));
 const EnhancedSalaryDashboard = lazy(() => import("./pages/EnhancedSalaryDashboard"));
@@ -117,7 +118,7 @@ function AppContent() {
         return;
       }
 
-      const token = localStorage.getItem("WorkflowToken");
+      const token = getAuthToken();
       if (!token) {
         console.log("No authentication token found");
         setRecentReviews([]);
@@ -162,7 +163,7 @@ function AppContent() {
     };
 
     // Only fetch reviews if user is logged in
-    if (user?.id && localStorage.getItem("WorkflowToken")) {
+    if (user?.id && getAuthToken()) {
       fetchReviews();
       const intervalId = setInterval(fetchReviews, 5 * 60 * 1000); // Poll every 5 minutes
       return () => clearInterval(intervalId);
@@ -433,6 +434,14 @@ function AppContent() {
                   element={
                     <ProtectedRoute>
                       <KnowledgeAdmin />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin/all-members-directory"
+                  element={
+                    <ProtectedRoute>
+                      <AllMembersDirectory />
                     </ProtectedRoute>
                   }
                 />

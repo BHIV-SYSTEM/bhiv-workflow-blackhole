@@ -18,7 +18,7 @@ import {
 import { useToast } from "../../hooks/use-toast"
 import { useAuth } from "@/context/auth-context"
 import { KeyRound, Search, Users, Eye, EyeOff, RefreshCw, Filter, UserCheck, UserX } from "lucide-react"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 
 export function PasswordSettings() {
   const { toast } = useToast()
@@ -46,7 +46,7 @@ export function PasswordSettings() {
   const fetchUsers = async () => {
     try {
       setIsLoadingUsers(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       
       const response = await fetch(`${API_URL}/admin/users/all`, {
         method: "GET",
@@ -113,7 +113,7 @@ export function PasswordSettings() {
 
     try {
       setIsLoading(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       
       const response = await fetch(`${API_URL}/admin/users/${selectedUser._id}`, {
         method: "PUT",

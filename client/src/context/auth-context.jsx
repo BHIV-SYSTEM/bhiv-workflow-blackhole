@@ -8,6 +8,7 @@ import { initPranaCore, getPacketBuilder } from "../lib/prana-core/prana_packet_
 import { getSignalCapture } from "../lib/prana-core/signals";
 import { getStateEngine } from "../lib/prana-core/prana_state_engine";
 import monitoringService from "../services/monitoring-service";
+import { getAuthToken } from "../lib/api";
 
 // Determine API URL with fallback logic
 const getApiUrl = () => {
@@ -79,7 +80,7 @@ export const AuthProvider = ({ children }) => {
 
   // Add token to axiosInstance headers if available
   axiosInstance.interceptors.request.use((config) => {
-    const token = localStorage.getItem("WorkflowToken");
+    const token = getAuthToken();
     if (token) {
       config.headers["x-auth-token"] = token;
     }
@@ -96,7 +97,7 @@ export const AuthProvider = ({ children }) => {
         system_type: 'ems',
         role: 'employee',
         user_id: currentUser.id || currentUser.email,
-        session_id: localStorage.getItem("WorkflowToken") || 'no-session',
+        session_id: getAuthToken() || 'no-session',
         bucket_endpoint: import.meta.env.VITE_PRANA_URL || import.meta.env.VITE_PRANA_BUCKET_URL || 'http://localhost:8103/prana/ingest'
       });
 
@@ -105,7 +106,7 @@ export const AuthProvider = ({ children }) => {
       window.__pranaStateEngine = getStateEngine();
       window.__pranaPacketBuilder = pranaResult?.packetBuilder || getPacketBuilder();
 
-      const token = localStorage.getItem("WorkflowToken");
+      const token = getAuthToken();
       monitoringService.start(currentUser, token, API_URL);
       console.log('✅ Monitoring started for:', currentUser.email);
     } catch (err) {
@@ -191,7 +192,7 @@ export const AuthProvider = ({ children }) => {
 
       // 2. Fallback to existing localStorage session when Pravesh is not active
       const storedUser = localStorage.getItem("WorkflowUser");
-      const storedToken = localStorage.getItem("WorkflowToken");
+      const storedToken = getAuthToken();
       if (storedUser && storedToken) {
         try {
           const parsedUser = JSON.parse(storedUser);
@@ -321,7 +322,7 @@ export const AuthProvider = ({ children }) => {
     });
   };
 
-  const getToken = () => localStorage.getItem("WorkflowToken");
+  const getToken = () => getAuthToken();
 
   return (
     <AuthContext.Provider value={{ user, loading, actionLoading, praveshBlocked, clearPraveshBlocked, login, register, logout, getToken }}>

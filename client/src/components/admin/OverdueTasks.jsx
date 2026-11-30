@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { AlertCircle, Search, Calendar, User, Building2, X } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { format } from "date-fns"
 import {
   Dialog,
@@ -33,7 +33,7 @@ const OverdueTasks = ({ open, onOpenChange }) => {
 
   useEffect(() => {
     // Set auth header
-    const token = localStorage.getItem("WorkflowToken")
+    const token = getAuthToken()
     if (token) {
       api.defaults.headers.common["x-auth-token"] = token
     }

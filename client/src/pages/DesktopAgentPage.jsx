@@ -5,22 +5,37 @@
  */
 
 import React, { useState } from 'react';
-import { downloadAgentInstaller, openInstaller } from '../services/agentInstallerDownload.js';
+import { downloadAgentInstaller } from '../services/agentInstallerDownload.js';
 import { Button } from '../modules/employee-monitoring-v2/components/ui/Button.jsx';
-import { Download } from 'lucide-react';
+import Badge from '../modules/employee-monitoring-v2/components/ui/Badge.jsx';
+import { ArrowUpCircle, CheckCircle2, Download } from 'lucide-react';
 import PrivacyShieldBadge from '../modules/employee-monitoring-v2/components/common/PrivacyShieldBadge.jsx';
 import { Card, CardHeader, CardTitle, CardContent } from '../modules/employee-monitoring-v2/components/ui/Card.jsx';
+import { useAgentConnection } from '../hooks/useAgentConnection';
 
 export const DesktopAgentPage = () => {
   const [status, setStatus] = useState(null); // null | 'downloading' | 'success' | 'error'
-  const [installerUrl, setInstallerUrl] = useState(null);
+  const {
+    installed,
+    latestVersion,
+    updateAvailable,
+    isChecking,
+    lastChecked,
+    checkAgent,
+  } = useAgentConnection();
+
+  // Same live Download / Update / Up-to-date logic as AgentStatusCard.
+  const ready = !(isChecking && !lastChecked);
+  const showDownload = ready && !installed;
+  const showUpdate = ready && installed && updateAvailable;
+  const showUpToDate = ready && installed && !updateAvailable;
 
   const handleDownload = async () => {
     setStatus('downloading');
     try {
-      const res = await downloadAgentInstaller('exe');
-      setInstallerUrl(res.url);
+      await downloadAgentInstaller('exe');
       setStatus('success');
+      checkAgent({ silent: true });
     } catch (err) {
       console.error('Agent download failed:', err);
       setStatus('error');
@@ -40,16 +55,34 @@ export const DesktopAgentPage = () => {
           <p className="text-sm text-muted-foreground">
             Download the Niyantran Windows Desktop Agent. The installer is signed, privacy‑enforced, and will register the secure telemetry protocol on your machine.
           </p>
-          <div className="flex items-center gap-4">
-            <Button
-              variant="primary"
-              size="md"
-              icon={Download}
-              onClick={handleDownload}
-              disabled={status === 'downloading'}
-            >
-              {status === 'downloading' ? 'Downloading…' : 'Download Agent (.exe)'}
-            </Button>
+          <div className="flex flex-wrap items-center gap-4">
+            {showDownload && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={Download}
+                onClick={handleDownload}
+                disabled={status === 'downloading'}
+              >
+                {status === 'downloading' ? 'Downloading…' : 'Download Agent (.exe)'}
+              </Button>
+            )}
+            {showUpdate && (
+              <Button
+                variant="primary"
+                size="md"
+                icon={ArrowUpCircle}
+                onClick={handleDownload}
+                disabled={status === 'downloading'}
+              >
+                {status === 'downloading' ? 'Updating…' : `Update Agent${latestVersion ? ` (v${latestVersion})` : ''}`}
+              </Button>
+            )}
+            {showUpToDate && (
+              <Badge variant="success">
+                <CheckCircle2 className="w-4 h-4" /> Up to date
+              </Badge>
+            )}
             {status === 'success' && (
               <span className="text-sm text-emerald-400">✅ Download started</span>
             )}

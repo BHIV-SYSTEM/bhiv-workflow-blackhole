@@ -14,6 +14,29 @@ const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const excelProcessor = require('../services/excelProcessor');
+const EmployeeActivity = require('../models/EmployeeActivity');
+const { computeDayProductivity } = require('../utils/dayProductivity');
+const { getIstDayBounds } = require('../utils/telemetryMetrics');
+
+// The same canonical day score used by monitoring, reports and the agent.
+// Attendance surfaces must show this exact number, never a local estimate.
+async function canonicalDayProgress(userId) {
+  try {
+    const { start, end } = getIstDayBounds();
+    const logs = await EmployeeActivity.find({
+      employee: userId,
+      timestamp: { $gte: start, $lte: end }
+    })
+      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+      .sort({ timestamp: 1 })
+      .limit(20000)
+      .lean();
+    return computeDayProductivity(logs, { details: false });
+  } catch (error) {
+    console.error('[attendance] canonical day progress failed:', error.message);
+    return { score: 0, zone: 'none' };
+  }
+}
 
 // Configure multer for Excel file uploads
 const upload = multer({
@@ -67,6 +90,7 @@ router.get('/today/:userId', auth, async (req, res) => {
     }).populate('user', 'name email avatar hourlyRate');
 
     if (!attendance) {
+      const dayProductivity = await canonicalDayProgress(userId);
       return res.json({
         success: true,
         data: {
@@ -78,7 +102,8 @@ router.get('/today/:userId', auth, async (req, res) => {
           message: 'Ready to start your day!',
           currentHours: 0,
           totalHours: 0,
-          earnedAmount: 0
+          earnedAmount: 0,
+          dayProductivity
         }
       });
     }
@@ -127,7 +152,8 @@ router.get('/today/:userId', auth, async (req, res) => {
         earnedAmount: Math.round(earnedAmount * 100) / 100,
         startTime: attendance.startDayTime,
         endTime: attendance.endDayTime,
-        attendanceId: attendance._id
+        attendanceId: attendance._id,
+        dayProductivity: await canonicalDayProgress(userId)
       }
     });
 
@@ -560,7 +586,8 @@ router.post('/end-day/:userId', auth, async (req, res) => {
         totalMinutesWorked: attendanceRecord.totalMinutesWorked,
         overtimeHours: attendanceRecord.overtimeHours,
         isOvertime: attendanceRecord.overtimeHours > 0,
-        attendanceId: attendanceRecord._id
+        attendanceId: attendanceRecord._id,
+        dayProductivity: await canonicalDayProgress(userId)
       }
     });
 
@@ -688,7 +715,8 @@ router.get('/verify/:userId', auth, async (req, res) => {
           message: 'Ready to start your day!',
           currentHours: 0,
           totalHours: 0,
-          earnedAmount: 0
+          earnedAmount: 0,
+          dayProductivity: await canonicalDayProgress(userId)
         }
       });
     }
@@ -737,7 +765,8 @@ router.get('/verify/:userId', auth, async (req, res) => {
         earnedAmount: Math.round(earnedAmount * 100) / 100,
         startTime: attendance.startDayTime,
         endTime: attendance.endDayTime,
-        attendanceId: attendance._id
+        attendanceId: attendance._id,
+        dayProductivity: await canonicalDayProgress(userId)
       }
     });
 

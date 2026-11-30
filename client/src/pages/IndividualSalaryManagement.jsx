@@ -20,7 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Badge } from '../components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { useAuth } from '../context/auth-context';
-import api from '../lib/api';
+import api, { getAuthToken } from '../lib/api';
 import { sortBySurname } from '../utils/nameSorting';
 
 const IndividualSalaryManagement = () => {
@@ -134,7 +134,7 @@ const IndividualSalaryManagement = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
+          'Authorization': `Bearer ${getAuthToken()}`
         },
         body: JSON.stringify(salaryData)
       });
