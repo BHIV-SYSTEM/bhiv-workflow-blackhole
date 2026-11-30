@@ -102,7 +102,9 @@ export function useAgentConnection() {
     const remoteOnline = Boolean(remote && remote.online);
     const connected = localConnected || remoteOnline;
     const installed = Boolean((remote && remote.installed) || local);
-    const version = (remote && remote.version) || (local && local.version) || null;
+    // Prefer the locally running binary's own version: a stale server heartbeat
+    // from an earlier session must not mask an older agent on this machine.
+    const version = (local && local.version) || (remote && remote.version) || null;
     // Only advertise an update when the artifact is actually available to serve.
     const latestVersion = installerInfo?.available === true
       ? (installerInfo.version || null)
@@ -116,7 +118,11 @@ export function useAgentConnection() {
       online: connected,
       version,
       latestVersion,
-      updateAvailable: Boolean(version && latestVersion && compareVersions(latestVersion, version) > 0),
+      // An unknown installed version cannot be proven current. If an artifact
+      // is available, offer the update instead of falsely saying "Up to date".
+      updateAvailable: Boolean(
+        installed && latestVersion && (!version || compareVersions(latestVersion, version) > 0)
+      ),
       lastSeen: (remote && remote.lastSeen) || null,
       lastChecked: new Date(),
     };

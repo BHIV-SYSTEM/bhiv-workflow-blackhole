@@ -68,7 +68,7 @@ services:
       - ${AGENT_INSTALLER_HOST_DIR:-/var/tmp/NIYANTRAN/installers}:/installers:ro
     environment:
       MONGODB_URI: ${MONGODB_URI}
-      AGENT_INSTALLER_PATH: ${AGENT_INSTALLER_PATH:-/installers/Employee Activity Agent Setup 1.0.0.exe}
+      AGENT_INSTALLER_PATH: ${AGENT_INSTALLER_PATH:-/installers/Employee Activity Agent Setup 1.1.0.exe}
       # Bucket on VM — no local container needed
       BUCKET_BASE_URL: http://163.128.209.18:8012
       BUCKET_URL: http://163.128.209.18:8012

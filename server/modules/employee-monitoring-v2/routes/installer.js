@@ -20,7 +20,8 @@ const EXE_INSTALLER_V2 = path.join(DIST_DIR_V2, 'NiyantranMonitoringAgentV2-Setu
 const ZIP_INSTALLER_V2 = path.join(DIST_DIR_V2, 'Niyantran-Agent-V2-Setup.zip');
 
 const DIST_DIR_V1 = path.resolve(__dirname, '../../../../employee-agent/dist');
-const EXE_INSTALLER_V1 = path.join(DIST_DIR_V1, 'Employee Activity Agent Setup 1.0.0.exe');
+const V1_VERSION = '1.1.0';
+const EXE_INSTALLER_V1 = path.join(DIST_DIR_V1, `Employee Activity Agent Setup ${V1_VERSION}.exe`);
 
 function resolveInstallerPath(format) {
   const wantsZip = format && format.toLowerCase() === 'zip';
@@ -55,7 +56,7 @@ function getInstallerMeta() {
       fileSize: stats.size,
       sizeBytes: stats.size,
       sha256,
-      version: isV2 ? '2.0.0' : '1.0.0',
+      version: isV2 ? '2.0.0' : V1_VERSION,
       platform: 'win32-x64',
       lastModified: stats.mtime.toISOString(),
       supportsSilentInstall: isExe,
