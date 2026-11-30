@@ -1,0 +1,8 @@
+Windows Registry Editor Version 5.00
+
+; Internal, company-managed machines only.
+; Disables Windows SmartScreen checks for this device so the signed/internal
+; Niyantran agent installer can run without the "Windows protected your PC" prompt.
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\System]
+"EnableSmartScreen"=dword:00000000

@@ -1,24 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { agentUpdateDecision, resolveInstalledVersion } from '@/lib/agentUpdateDecision';
 
 const LOCAL_AGENT_STATUS_URL = 'http://127.0.0.1:48121/status';
 const POLL_INTERVAL_MS = 5000;
 const LOCAL_TIMEOUT_MS = 1500;
-
-/** Numeric version compare: 1.10.0 > 1.9.0; null/invalid compares equal. */
-function compareVersions(a, b) {
-  const left = String(a || '').split('.');
-  const right = String(b || '').split('.');
-  const length = Math.max(left.length, right.length);
-  for (let i = 0; i < length; i += 1) {
-    const l = parseInt(left[i] || '0', 10);
-    const r = parseInt(right[i] || '0', 10);
-    const ln = Number.isNaN(l) ? 0 : l;
-    const rn = Number.isNaN(r) ? 0 : r;
-    if (ln !== rn) return ln < rn ? -1 : 1;
-  }
-  return 0;
-}
 
 async function readLocalAgent() {
   const controller = new AbortController();
@@ -69,6 +55,7 @@ export function useAgentConnection() {
     version: null,
     latestVersion: null,
     updateAvailable: false,
+    showUpToDate: false,
     lastSeen: null,
     lastChecked: null,
   });
@@ -102,16 +89,12 @@ export function useAgentConnection() {
     const remoteOnline = Boolean(remote && remote.online);
     const connected = localConnected || remoteOnline;
     const installed = Boolean((remote && remote.installed) || local);
-    // A locally running agent is the source of truth for this machine. If its
-    // version endpoint is unavailable, leave the version unknown instead of
-    // falling back to a stale heartbeat from an earlier install.
-    const version = local
-      ? (local.version || null)
-      : ((remote && remote.version) || null);
+    const version = resolveInstalledVersion(local, remote);
     // Only advertise an update when the artifact is actually available to serve.
     const latestVersion = installerInfo?.available === true
       ? (installerInfo.version || null)
       : null;
+    const decision = agentUpdateDecision({ installed, version, latestVersion });
 
     const next = {
       isChecking: false,
@@ -121,12 +104,8 @@ export function useAgentConnection() {
       online: connected,
       version,
       latestVersion,
-      // Show Update only when both versions are known and the installed agent
-      // is genuinely older. Unknown version hides both Update and "Up to date"
-      // rather than nagging after an update or falsely claiming current.
-      updateAvailable: Boolean(
-        installed && version && latestVersion && compareVersions(latestVersion, version) > 0
-      ),
+      updateAvailable: decision.updateAvailable,
+      showUpToDate: decision.showUpToDate,
       lastSeen: (remote && remote.lastSeen) || null,
       lastChecked: new Date(),
     };

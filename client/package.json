@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "check:undefined": "eslint src --config eslint.undefined.config.js",
+    "test:agent-update": "node scripts/test-agent-update-decision.mjs",
     "build": "npm run check:undefined && vite build",
     "lint": "eslint .",
     "preview": "vite preview"

@@ -25,6 +25,7 @@ export default function AgentStatusCard({ className = '' }) {
     version,
     latestVersion,
     updateAvailable,
+    showUpToDate: agentUpToDate,
     isChecking,
     lastSeen,
     lastChecked,
@@ -63,8 +64,7 @@ export default function AgentStatusCard({ className = '' }) {
   const ready = !(isChecking && !lastChecked)
   const showDownload = ready && !installed
   const showUpdate = ready && installed && updateAvailable
-  // Never claim "Up to date" when the latest artifact could not be checked.
-  const showUpToDate = ready && installed && Boolean(latestVersion) && Boolean(version) && !updateAvailable
+  const showUpToDate = ready && agentUpToDate
 
   return (
     <Card className={`flex flex-col neo-card shadow-lg border-l-4 border-l-purple-500 ${className}`}>

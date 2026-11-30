@@ -1,0 +1,8 @@
+{
+  "ExemptDomainFileTypePairsFromFileTypeDownloadWarnings": [
+    {
+      "domains": ["niyantran.blackholeinfiverse.com"],
+      "file_extension": "exe"
+    }
+  ]
+}

@@ -17,9 +17,9 @@ export const DesktopAgentPage = () => {
   const [status, setStatus] = useState(null); // null | 'downloading' | 'success' | 'error'
   const {
     installed,
-    version,
     latestVersion,
     updateAvailable,
+    showUpToDate: agentUpToDate,
     isChecking,
     lastChecked,
     checkAgent,
@@ -29,8 +29,7 @@ export const DesktopAgentPage = () => {
   const ready = !(isChecking && !lastChecked);
   const showDownload = ready && !installed;
   const showUpdate = ready && installed && updateAvailable;
-  // Never claim "Up to date" when the latest artifact could not be checked.
-  const showUpToDate = ready && installed && Boolean(latestVersion) && Boolean(version) && !updateAvailable;
+  const showUpToDate = ready && agentUpToDate;
 
   const handleDownload = async () => {
     setStatus('downloading');
