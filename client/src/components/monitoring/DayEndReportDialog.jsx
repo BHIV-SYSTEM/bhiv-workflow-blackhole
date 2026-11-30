@@ -43,11 +43,12 @@ function generatePrintableReportHtml(data) {
   const nowStr = `${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
 
   const activeHours = metrics.activeHoursFormatted || "0h 0m";
+  const serverZone = metrics.dayProductivity?.zone || metrics.zone || (dayScore(metrics) === 0 ? 'none' : null);
   const productivity = dayScore(metrics);
-  const productivityZone = dayZone(productivity);
+  const productivityZone = dayZone(productivity, serverZone);
   const hasActivity = metrics.hasActivity ?? (productivity > 0);
   const efficiency = productivity;
-  const efficiencyLabel = hasActivity ? dayEfficiencyLabel(productivity) : 'No Activity';
+  const efficiencyLabel = hasActivity && serverZone !== 'none' ? dayEfficiencyLabel(productivity, serverZone) : 'No Activity';
   const pillClass = !hasActivity
     ? ''
     : (productivityZone === 'green' ? 'pill-green' : (productivityZone === 'yellow' ? 'pill-yellow' : 'pill-red'));
@@ -360,7 +361,7 @@ function generatePrintableReportHtml(data) {
         <div class="metric-val">${productivity}%</div>
         <div class="metric-sub">
           <span>Productivity Score</span>
-          <span class="pill ${pillClass}">${dayZoneStyle(productivity).label}</span>
+          <span class="pill ${pillClass}">${dayZoneStyle(productivity, serverZone).label}</span>
         </div>
       </div>
       <div class="metric-card">
@@ -487,10 +488,11 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
   const workSummary = reportData?.workSummary || {};
   const metrics = reportData?.metrics || {};
   const taskCounts = reportData?.taskCounts || {};
+  const serverZone = metrics.dayProductivity?.zone || metrics.zone || (dayScore(metrics) === 0 ? 'none' : null);
   const productivity = dayScore(metrics);
   const hasActivity = metrics.hasActivity ?? (productivity > 0);
   const efficiency = productivity;
-  const efficiencyLabel = hasActivity ? dayEfficiencyLabel(productivity) : 'No Activity';
+  const efficiencyLabel = hasActivity && serverZone !== 'none' ? dayEfficiencyLabel(productivity, serverZone) : 'No Activity';
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -608,22 +610,22 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
 
                 {/* 2. Productivity Score */}
                 <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-center">
-                  <div className={`text-2xl font-black flex items-center justify-center gap-1.5 ${dayZoneStyle(dayScore(metrics)).text}`}>
-                    {dayScore(metrics)}%
-                    <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(dayScore(metrics)).dot}`} />
+                  <div className={`text-2xl font-black flex items-center justify-center gap-1.5 ${dayZoneStyle(productivity, serverZone).text}`}>
+                    {productivity}%
+                    <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(productivity, serverZone).dot}`} />
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-1 flex items-center justify-center gap-1 font-medium">
-                    <Activity className="h-3.5 w-3.5 text-purple-500" /> Productivity · {dayZoneStyle(dayScore(metrics)).label}
+                    <Activity className="h-3.5 w-3.5 text-purple-500" /> Productivity · {dayZoneStyle(productivity, serverZone).label}
                   </div>
                 </div>
 
                 {/* 3. Efficiency Score */}
-                <div className={`p-3.5 rounded-xl ${dayZoneStyle(productivity).badge} text-center`}>
-                  <div className={`text-2xl font-black ${dayZoneStyle(productivity).text}`}>
+                <div className={`p-3.5 rounded-xl ${dayZoneStyle(productivity, serverZone).badge} text-center`}>
+                  <div className={`text-2xl font-black ${dayZoneStyle(productivity, serverZone).text}`}>
                     {efficiency}%
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-1 flex items-center justify-center gap-1 font-medium">
-                    <Zap className={`h-3.5 w-3.5 ${dayZoneStyle(productivity).text}`} /> {efficiencyLabel}
+                    <Zap className={`h-3.5 w-3.5 ${dayZoneStyle(productivity, serverZone).text}`} /> {efficiencyLabel}
                   </div>
                 </div>
 

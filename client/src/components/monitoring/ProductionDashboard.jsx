@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { dayScore, dayScoreStyle, dayZoneStyle } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Brain,
@@ -215,7 +215,15 @@ export function ProductionDashboard({ employee }) {
   };
 
   const prodDayScore = dayScore(productivitySummary);
-  const prodDayStyle = dayZoneStyle(prodDayScore);
+  const prodDayStyle = dayScoreStyle({
+    ...productivitySummary,
+    dayProductivity: {
+      ...(productivitySummary?.dayProductivity || {}),
+      zone: productivitySummary?.dayProductivity?.zone
+        || productivitySummary?.zone
+        || (prodDayScore === 0 ? 'none' : undefined),
+    },
+  });
 
   if (loading) {
     return (
@@ -512,12 +520,6 @@ export function ProductionDashboard({ employee }) {
                           dataKey="keystroke_data.typing_speed_wpm" 
                           stroke="#8884d8" 
                           name="Typing Speed (WPM)"
-                        />
-                        <Line 
-                          type="monotone" 
-                          dataKey="productivity_metrics.productivity_score" 
-                          stroke="#82ca9d" 
-                          name="Raw Keystroke Score"
                         />
                       </LineChart>
                     </ResponsiveContainer>

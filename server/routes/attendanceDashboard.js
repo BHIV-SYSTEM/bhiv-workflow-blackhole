@@ -6,6 +6,9 @@ const Attendance = require('../models/Attendance');
 const Aim = require('../models/Aim');
 const User = require('../models/User');
 const Department = require('../models/Department');
+const EmployeeActivity = require('../models/EmployeeActivity');
+const { getIstDayBounds } = require('../utils/telemetryMetrics');
+const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const { forceSyncAttendanceRange } = require('../services/attendanceCronJobs');
@@ -19,6 +22,41 @@ const getBranchQuery = (req) => {
   }
   return {};
 };
+
+// One canonical day score per employee, averaged for team cards. This keeps
+// the attendance dashboard on exactly the same number as monitoring instead of
+// inventing a separate attendance "productivity" metric.
+async function canonicalTeamProgress(userIds, dateParam) {
+  if (!Array.isArray(userIds) || userIds.length === 0) {
+    return { score: 0, zone: 'none' };
+  }
+  try {
+    const { start, end } = getIstDayBounds(dateParam || new Date());
+    const logs = await EmployeeActivity.find({
+      employee: { $in: userIds },
+      timestamp: { $gte: start, $lte: end }
+    })
+      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+      .sort({ employee: 1, timestamp: 1 })
+      .lean();
+    const byEmployee = new Map();
+    for (const log of logs) {
+      const key = String(log.employee);
+      if (!byEmployee.has(key)) byEmployee.set(key, []);
+      byEmployee.get(key).push(log);
+    }
+    const scores = [...byEmployee.values()].map((employeeLogs) =>
+      computeDayProductivity(employeeLogs, { details: false })
+    );
+    if (scores.length === 0) return { score: 0, zone: 'none' };
+    const score = Math.round(scores.reduce((sum, item) => sum + item.score, 0) / scores.length);
+    const hasActivity = scores.some((item) => item.zone !== 'none');
+    return { score, zone: hasActivity ? classifyZone(score, true) : 'none' };
+  } catch (error) {
+    console.error('[attendance-dashboard] canonical day progress failed:', error.message);
+    return { score: 0, zone: 'none' };
+  }
+}
 
 // ========================================
 // 1. GET LIVE ATTENDANCE WITH LOCATIONS AND AIMS
@@ -211,10 +249,13 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
       employeesCount: liveAttendance.length
     });
 
+    const dayProductivity = await canonicalTeamProgress(allUsers.map((u) => u._id), date);
+
     res.json({
       success: true,
       data: {
         employees: liveAttendance,
+        dayProductivity,
         stats: {
           total: totalEmployees,
           working,
@@ -377,9 +418,12 @@ router.get('/start-time-summary', auth, adminAuth, async (req, res) => {
       source: record.fromAims ? 'AIMS' : 'Start Day'
     }));
 
+    const dayProductivity = await canonicalTeamProgress(branchUserIds, date);
+
     res.json({
       success: true,
       data: {
+        dayProductivity,
         summary: {
           totalStarted,
           earliestStart,

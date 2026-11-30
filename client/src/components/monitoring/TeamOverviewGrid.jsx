@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
-import { dayScore, dayZoneStyle, dayEfficiencyLabel, workProgress, workProgressStyle } from '@/lib/dayProductivity';
+import { dayScore, dayZoneStyle, dayEfficiencyLabel, displayWindowTitle, workProgress, workProgressStyle } from '@/lib/dayProductivity';
 import {
   Users,
   Activity,
@@ -35,7 +35,10 @@ export function TeamOverviewGrid({
   const teamDayScore = dayScore({
     dayProductivity: { score: summary.avgDayProductivity },
   });
-  const teamDayStyle = dayZoneStyle(teamDayScore);
+  const teamDayStyle = dayZoneStyle(
+    teamDayScore,
+    summary?.dayProductivity?.zone || summary?.zone || (teamDayScore === 0 ? 'none' : null)
+  );
 
   const sortedEmployees = useMemo(() => {
     return [...employees].sort((a, b) => {
@@ -110,7 +113,7 @@ export function TeamOverviewGrid({
       );
     }
 
-    const label = dayEfficiencyLabel(dayScore(emp));
+    const label = dayEfficiencyLabel(dayScore(emp), emp?.dayProductivity?.zone || emp?.zone);
     if (label === 'High Efficiency') {
       return (
         <Badge className="bg-emerald-600 text-white font-bold text-[11px] px-2 py-0.5 shadow-sm border border-emerald-400/30">
@@ -288,7 +291,7 @@ export function TeamOverviewGrid({
                 </CardHeader>
 
                 <CardContent className="space-y-4 px-5 pt-4 pb-4 text-sm">
-                  {/* Daily Progress Bar — relative to today's team target */}
+                  {/* Daily Progress Bar — canonical server day score */}
                   <div className="space-y-2 bg-zinc-900/60 p-3 rounded-xl border border-zinc-800">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
@@ -357,7 +360,7 @@ export function TeamOverviewGrid({
                       {emp.currentActivity?.appName || (emp.stillExist === 1 ? 'Active Workspace' : 'System Exited')}
                     </p>
                     <p className="text-xs text-zinc-400 truncate mt-0.5">
-                      {emp.currentActivity?.windowTitle || 'No active session log'}
+                      {displayWindowTitle(emp.currentActivity?.appName, emp.currentActivity?.windowTitle)}
                     </p>
                   </div>
                 </CardContent>

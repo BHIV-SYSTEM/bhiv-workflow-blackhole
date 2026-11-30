@@ -60,12 +60,12 @@ function makeApiError(message, status, data) {
 }
 
 async function fetchAPI(endpoint, options = {}) {
-  const token = localStorage.getItem("WorkflowToken");
+  const token = getAuthToken();
   const selectedBranch = localStorage.getItem("selectedBranch");
 
   const headers = {
     "Content-Type": "application/json",
-    ...(token && { "x-auth-token": token }),
+    ...(token && { "x-auth-token": token, Authorization: `Bearer ${token}` }),
     ...(selectedBranch && selectedBranch !== "all" && { "x-branch": selectedBranch }),
     ...options.headers,
   };
@@ -813,6 +813,7 @@ const trinetra = {
 //-----------------------------------------------------
 const agent = {
   status: () => fetchAPI("/agent/status"),
+  installerInfo: () => fetchAPI("/agent/installer/info"),
 };
 
 //-----------------------------------------------------

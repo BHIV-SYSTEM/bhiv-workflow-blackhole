@@ -1,12 +1,12 @@
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 export async function downloadAgentInstaller() {
-  const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+  const token = getAuthToken();
   if (!token) {
     throw new Error('Authentication required: Please log in to your Niyantran account before downloading the desktop agent.');
   }
 
-  const defaultFileName = 'Employee Activity Agent Setup 1.0.0.exe';
+  const defaultFileName = 'Employee Activity Agent Setup 1.1.0.exe';
   const infoEndpoint = `${API_URL}/agent/installer/info`;
   const downloadEndpoint = `${API_URL}/agent/installer/download`;
 
@@ -15,7 +15,10 @@ export async function downloadAgentInstaller() {
   let fileName = defaultFileName;
   let fileSize = 0;
 
-  const infoRes = await fetch(infoEndpoint, { method: 'GET' });
+  const infoRes = await fetch(infoEndpoint, {
+    method: 'GET',
+    headers: token ? { 'x-auth-token': token, Authorization: `Bearer ${token}` } : {}
+  });
   if (!infoRes.ok) {
     let errorDetail = `HTTP ${infoRes.status}`;
     try {
@@ -42,7 +45,7 @@ export async function downloadAgentInstaller() {
   a.click();
   a.remove();
 
-  return { fileName, size: fileSize, url: downloadEndpoint };
+  return { fileName, size: fileSize, version: info?.version || null, url: downloadEndpoint };
 }
 
 export function openInstaller(url) {

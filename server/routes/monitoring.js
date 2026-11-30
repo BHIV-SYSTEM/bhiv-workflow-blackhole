@@ -97,8 +97,59 @@ function dayProductivityFor(activities, options = {}) {
       hourly: (result.hourly || []).map((h) => ({ hour: h.hour, score: Math.round(h.score) }))
     };
   } catch (error) {
-    return { score: 0, zone: 'red' };
+    return { score: 0, zone: 'none' };
   }
+}
+
+// Browser tab titles are never exposed: monitoring shows the application name
+// only (e.g. "Google Chrome"). Other apps keep their window title.
+const BROWSER_APP_PATTERN = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i;
+function safeWindowTitle(appName, windowTitle) {
+  const app = String(appName || '').trim();
+  const title = String(windowTitle || '').trim();
+  if (BROWSER_APP_PATTERN.test(`${app} ${title}`)) return app || 'Browser';
+  return [app, title].filter(Boolean).join(' — ') || 'No active session log';
+}
+
+// Sanitize live service snapshots at the route boundary. The tracking services
+// keep raw browser URLs internally for category rules; they must never leave
+// the API in a monitoring response.
+function safeLiveApplication(app) {
+  if (!app || typeof app !== 'object') return null;
+  const name = app.name || app.appName || '';
+  const title = app.title || app.windowTitle || '';
+  return {
+    name: name || 'Unknown',
+    title: safeWindowTitle(name, title),
+  };
+}
+
+function safeActivitySnapshot(status) {
+  if (!status || typeof status !== 'object') return status;
+  const safe = { ...status };
+  if (safe.currentApplication) safe.currentApplication = safeLiveApplication(safe.currentApplication);
+  return safe;
+}
+
+function safeWebsiteSnapshot(status) {
+  if (!status || typeof status !== 'object') return status;
+  const safe = { ...status };
+  delete safe.currentUrl;
+  delete safe.currentTitle;
+  if (safe.currentApplication) safe.currentApplication = safeLiveApplication(safe.currentApplication);
+  return safe;
+}
+
+// Legacy alerts may carry a raw website URL/title in their data payload. Strip
+// it at the API boundary so no monitoring surface can expose it.
+function safeAlert(alert) {
+  if (!alert || typeof alert !== 'object') return alert;
+  const safe = typeof alert.toObject === 'function' ? alert.toObject() : { ...alert };
+  if (safe.data && typeof safe.data === 'object') {
+    delete safe.data.website_url;
+    delete safe.data.website_title;
+  }
+  return safe;
 }
 
 // Helper to get branch filter from request
@@ -117,18 +168,17 @@ const getFallbackTelemetry = (emp, date = new Date()) => {
   if (isExited) {
     return {
       currentStatus: 'Exited',
-      avgProductivityScore: 0,
+      legacyAvgProductivityScore: 0,
       activeSeconds: 0,
       activeHoursFormatted: '0h 0m',
       totalIdleSeconds: 0,
       idleTimeFormatted: '0m',
       totalKeystrokes: 0,
       avgMouseActivity: 0,
-      productivityEfficiency: 'Exited',
+      legacyProductivityEfficiency: 'Exited',
       currentActivity: {
         appName: 'Account Inactive (Exited)',
-        windowTitle: 'Exited / Offline',
-        url: ''
+        windowTitle: 'Exited / Offline'
       },
       lastActiveTimestamp: null
     };
@@ -136,18 +186,17 @@ const getFallbackTelemetry = (emp, date = new Date()) => {
 
   return {
     currentStatus: 'Away',
-    avgProductivityScore: 0,
+    legacyAvgProductivityScore: 0,
     activeSeconds: 0,
     activeHoursFormatted: '0h 0m',
     totalIdleSeconds: 0,
     idleTimeFormatted: '0m',
     totalKeystrokes: 0,
     avgMouseActivity: 0,
-    productivityEfficiency: 'No Activity',
+    legacyProductivityEfficiency: 'No Activity',
     currentActivity: {
       appName: 'No Active Session',
-      windowTitle: 'Away / Offline',
-      url: ''
+      windowTitle: 'Away / Offline'
     },
     lastActiveTimestamp: null
   };
@@ -332,7 +381,7 @@ router.get('/employees/:id/activity', async (req, res) => {
         employee: employeeId,
         timestamp: { $gte: dayStart, $lte: dayEnd }
       })
-      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application.name active_application.title metadata.source')
+      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application.name active_application.title metadata.source')
       .sort({ timestamp: -1 })
       .limit(safeLimit)
       .lean();
@@ -355,7 +404,7 @@ router.get('/employees/:id/activity', async (req, res) => {
         employee: employeeId,
         timestamp: { $gte: dayStart, $lte: dayEnd }
       })
-      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application.name active_application.title metadata.source')
+      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application.name active_application.title metadata.source')
       .sort({ timestamp: -1 })
       .limit(safeLimit)
       .lean();
@@ -369,6 +418,9 @@ router.get('/employees/:id/activity', async (req, res) => {
       const evaluated = evaluateSample(normalized);
       evalCache.set(normalized, evaluated);
       normalized.productivity_score = evaluated.qualityScore;
+      if (normalized.active_application) {
+        normalized.active_application = safeLiveApplication(normalized.active_application);
+      }
       return normalized;
     });
 
@@ -425,7 +477,7 @@ router.get('/employees/:id/activity', async (req, res) => {
       realtimeStatus,
       totalCount: normalizedActivities.length,
       lastActiveTimestamp: lastActiveLog?.timestamp || null,
-      lastActiveApp: lastActiveLog?.active_application || null
+      lastActiveApp: safeLiveApplication(lastActiveLog?.active_application)
     });
   } catch (error) {
     console.error('Error fetching employee activity:', error);
@@ -453,7 +505,7 @@ router.get('/alerts', async (req, res) => {
       .populate('resolved_by', 'name email');
 
     res.json({
-      alerts,
+      alerts: alerts.map(safeAlert),
       totalCount: alerts.length
     });
   } catch (error) {
@@ -478,7 +530,7 @@ router.put('/alerts/:alertId/acknowledge', async (req, res) => {
     res.json({
       success: true,
       message: 'Alert acknowledged successfully',
-      alert
+      alert: safeAlert(alert)
     });
   } catch (error) {
     console.error('Error acknowledging alert:', error);
@@ -502,7 +554,7 @@ router.put('/alerts/:alertId/resolve', async (req, res) => {
     res.json({
       success: true,
       message: 'Alert resolved successfully',
-      alert
+      alert: safeAlert(alert)
     });
   } catch (error) {
     console.error('Error resolving alert:', error);
@@ -523,8 +575,8 @@ router.get('/status/:employeeId', async (req, res) => {
     res.json({
       employeeId,
       timestamp: new Date(),
-      activity: activityStatus,
-      website: websiteStatus,
+      activity: safeActivitySnapshot(activityStatus),
+      website: safeWebsiteSnapshot(websiteStatus),
       monitoring: {
         active: activityStatus.active && websiteStatus.active,
         services: {
@@ -569,8 +621,8 @@ router.get('/status/all', async (req, res) => {
           violationCount: intelligentStats.violationCount || 0,
           lastViolation: intelligentStats.lastViolation
         },
-        activity: activityStatus,
-        website: websiteStatus,
+        activity: safeActivitySnapshot(activityStatus),
+        website: safeWebsiteSnapshot(websiteStatus),
         intelligent: intelligentStats
       };
     });
@@ -791,7 +843,7 @@ router.get('/productivity/:employeeId', async (req, res) => {
     const activities = await EmployeeActivity.find({
       employee: employeeId,
       timestamp: { $gte: start, $lte: end }
-    }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application metadata').lean();
+    }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata').lean();
 
     const dayProductivity = dayProductivityFor(activities);
     const dayScore = dayProductivity.score;
@@ -835,7 +887,7 @@ router.get('/reports/:employeeId', async (req, res) => {
       EmployeeActivity.find({
         employee: resolvedEmpId,
         timestamp: { $gte: start, $lte: end }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application metadata').sort({ timestamp: 1 }).lean(),
+      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata').sort({ timestamp: 1 }).lean(),
       ScreenCapture.find({
         employee: resolvedEmpId,
         timestamp: { $gte: start, $lte: end }
@@ -885,7 +937,7 @@ router.get('/reports/:employeeId', async (req, res) => {
         achievement: achievementMap.get(dateKey) || '-',
         totalActivities: metrics.logCount,
         avgProductivityScore: dayProductivity.score,
-        legacyAvgProductivityScore: metrics.avgProductivityScore,
+        legacyAvgProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
         activeHours: Math.round((metrics.activeSeconds / 3600) * 10) / 10,
         activeHoursFormatted: `${hNum}h ${mNum}m`,
@@ -1666,7 +1718,7 @@ router.get('/team-summary', async (req, res) => {
       employee: { $in: empIds },
       timestamp: { $gte: startOfDay, $lte: endOfDay }
     })
-    .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category active_application.name active_application.title active_application.url metadata.source timestamp')
+    .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
     // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
     // blocking sort the old global {timestamp:1} required over every sample.
     .sort({ employee: 1, timestamp: -1 })
@@ -1737,7 +1789,7 @@ router.get('/team-summary', async (req, res) => {
           hasStartedDay: false,
           startDayTime: null,
           productivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           activeHours: '0h 0m',
           activeSeconds: 0,
           idleTime: '0m',
@@ -1746,8 +1798,7 @@ router.get('/team-summary', async (req, res) => {
           mouseActivity: 0,
           currentActivity: {
             appName: 'Account Inactive (Exited)',
-            windowTitle: 'Exited',
-            url: ''
+            windowTitle: 'Exited'
           },
           productivityEfficiency: 'Exited',
           lastActiveTimestamp: latestLog?.timestamp || null
@@ -1792,7 +1843,7 @@ router.get('/team-summary', async (req, res) => {
         hasStartedDay: metrics.hasStartedDay,
         startDayTime: metrics.startDayTime,
         productivityScore: dayProductivity.score,
-        legacyProductivityScore: metrics.avgProductivityScore,
+        legacyProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
         activeHours: activeHoursFormatted,
         activeSeconds: metrics.activeSeconds,
@@ -1802,8 +1853,10 @@ router.get('/team-summary', async (req, res) => {
         mouseActivity: metrics.avgMouseActivity,
         currentActivity: {
           appName: latestLog?.active_application?.name || (metrics.hasStartedDay ? 'Attendance active (unmonitored)' : 'No Active Session'),
-          windowTitle: latestLog?.active_application?.title || (metrics.hasStartedDay ? 'Attendance active (unmonitored)' : 'Away / Offline'),
-          url: latestLog?.active_application?.url || ''
+          windowTitle: safeWindowTitle(
+            latestLog?.active_application?.name,
+            latestLog?.active_application?.title || (metrics.hasStartedDay ? 'Attendance active (unmonitored)' : 'Away / Offline')
+          )
         },
         productivityEfficiency: efficiencyLabelForDay(
           dayProductivity.score,
@@ -1914,7 +1967,7 @@ router.get('/daily-summary', async (req, res) => {
         employee: { $in: activeEmpIds },
         timestamp: { $gte: startOfDay, $lte: endOfDay }
       })
-      .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
+      .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
       // Index-friendly sort (see /team-summary). Result order is restored below.
       .sort({ employee: 1, timestamp: -1 })
       .lean(),
@@ -1955,7 +2008,7 @@ router.get('/daily-summary', async (req, res) => {
           totalIdleTime: '0m',
           idleSeconds: 0,
           productivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           keystrokes: 0,
           mouseActivity: 0,
           activityDetails: [{ name: 'Account Inactive (Exited)', count: 0 }],
@@ -1996,7 +2049,7 @@ router.get('/daily-summary', async (req, res) => {
         totalIdleTime: `${Math.floor(metrics.totalIdleSeconds / 60)}m`,
         idleSeconds: metrics.totalIdleSeconds,
         productivityScore: dayProductivity.score,
-        legacyProductivityScore: metrics.avgProductivityScore,
+        legacyProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
         keystrokes: metrics.totalKeystrokes,
         mouseActivity: metrics.avgMouseActivity,
@@ -2102,7 +2155,7 @@ router.get('/monthly-summary', async (req, res) => {
         employee: { $in: activeEmpIds },
         timestamp: { $gte: startOfMonth, $lte: endOfMonth }
       })
-      .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application.name metadata')
+      .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application.name metadata')
       .sort({ timestamp: 1 })
       .lean()
       .limit(300000);
@@ -2177,7 +2230,7 @@ router.get('/monthly-summary', async (req, res) => {
           dayActiveSec += metrics.activeSeconds;
           dayIdleSec += metrics.totalIdleSeconds;
           dayKeystrokes += metrics.totalKeystrokes;
-          dayProdSum += metrics.avgProductivityScore;
+          dayProdSum += metrics.legacyAvgProductivityScore;
           dayProdDayScoreSum += dayScore;
           dayActiveEmpCount++;
         }
@@ -2221,7 +2274,7 @@ router.get('/monthly-summary', async (req, res) => {
           totalIdleHours: '0h 0m',
           idleSeconds: 0,
           avgProductivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           totalKeystrokes: 0,
           avgMouseActivity: 0,
           productivityEfficiency: 'Exited',
@@ -2246,7 +2299,7 @@ router.get('/monthly-summary', async (req, res) => {
           empActiveSec += metrics.activeSeconds;
           empIdleSec += metrics.totalIdleSeconds;
           empKeystrokes += metrics.totalKeystrokes;
-          empProdSum += metrics.avgProductivityScore;
+          empProdSum += metrics.legacyAvgProductivityScore;
           empDayProdSum += dayScore;
           empWorkedDays++;
           if (metrics.avgMouseActivity > 0) {
@@ -2368,7 +2421,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
       employee: employeeId,
       timestamp: { $gte: startOfMonth, $lte: endOfMonth }
     })
-    .select('timestamp idle_duration interval_seconds keystroke_count mouse_activity_score mouse_event_count app_category productivity_score active_application.name metadata')
+    .select('timestamp idle_duration aiEngaged interval_seconds keystroke_count mouse_activity_score mouse_event_count app_category productivity_score active_application.name metadata')
     .sort({ timestamp: 1 })
     .lean();
 
@@ -2424,7 +2477,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
           idleTime: '0m',
           idleSeconds: 0,
           productivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           keystrokes: 0,
           mouseActivity: 0,
           topApp: 'Account Inactive (Exited)',
@@ -2445,7 +2498,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
           idleTime: '0m',
           idleSeconds: 0,
           productivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           keystrokes: 0,
           mouseActivity: 0,
           topApp: 'Weekend Off',
@@ -2466,7 +2519,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
           idleTime: '0m',
           idleSeconds: 0,
           productivityScore: 0,
-          dayProductivity: { score: 0, zone: 'red' },
+          dayProductivity: { score: 0, zone: 'none' },
           keystrokes: 0,
           mouseActivity: 0,
           topApp: 'Shift Not Started',
@@ -2491,7 +2544,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         totalMonthlyActiveSec += metrics.activeSeconds;
         totalMonthlyIdleSec += metrics.totalIdleSeconds;
         totalMonthlyKeystrokes += metrics.totalKeystrokes;
-        totalMonthlyProdSum += metrics.avgProductivityScore;
+        totalMonthlyProdSum += metrics.legacyAvgProductivityScore;
         totalMonthlyDayProdSum += dayProductivity.score;
         workedDaysCount++;
         if (metrics.avgMouseActivity > 0) {
@@ -2511,7 +2564,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         idleTime: `${Math.floor(metrics.totalIdleSeconds / 60)}m`,
         idleSeconds: metrics.totalIdleSeconds,
         productivityScore: dayProductivity.score,
-        legacyProductivityScore: metrics.avgProductivityScore,
+        legacyProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
         keystrokes: metrics.totalKeystrokes,
         mouseActivity: metrics.avgMouseActivity,

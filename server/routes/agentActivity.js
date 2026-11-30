@@ -16,19 +16,6 @@ const {
 } = require('../utils/dayProductivity');
 
 /**
- * Human-readable host for a URL (e.g. "github.com"). Falls back to the raw
- * string when the URL cannot be parsed, and never throws.
- */
-function safeHost(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    return (u.hostname || rawUrl).replace(/^www\./, '');
-  } catch {
-    return String(rawUrl).replace(/^https?:\/\//, '').split('/')[0] || String(rawUrl);
-  }
-}
-
-/**
  * Strip the trailing " - Google Chrome" / " - Visual Studio Code" suffix from
  * a window title so the review shows the page/site name, not the app name
  * twice. Returns '' when nothing readable is left.
@@ -48,6 +35,27 @@ function cleanPageTitle(title, appName) {
     }
   }
   return t;
+}
+
+const BROWSER_APP_PATTERN = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i;
+
+/** Privacy-safe recent sample: never expose URLs or browser tab titles. */
+function safeRecentLog(act) {
+  const app = act?.active_application || {};
+  const name = typeof app.name === 'string' ? app.name.trim() : '';
+  const title = typeof app.title === 'string' ? app.title.trim() : '';
+  const displayTitle = BROWSER_APP_PATTERN.test(`${name} ${title}`)
+    ? (name || 'Browser')
+    : (cleanPageTitle(title, name) || name || 'Workspace');
+  return {
+    timestamp: act.timestamp,
+    keystroke_count: act.keystroke_count,
+    mouse_event_count: act.mouse_event_count,
+    mouse_activity_score: act.mouse_activity_score,
+    idle_duration: act.idle_duration,
+    aiEngaged: act.aiEngaged === true,
+    active_application: { name: name || 'Workspace', title: displayTitle },
+  };
 }
 
 /**
@@ -152,7 +160,8 @@ router.post('/activity/ingest', auth, async (req, res) => {
       appCategory,
       intervalDuration,
       source,
-      trackingMode
+      trackingMode,
+      aiEngaged
     } = req.body;
 
     const resolvedSource = source || (trackingMode === 'UIOHOOK_NAPI' ? 'desktop_agent' : 'browser');
@@ -235,6 +244,7 @@ router.post('/activity/ingest', auth, async (req, res) => {
       mouse_activity_score: isNaN(mouseActivityScore) ? 0 : mouseActivityScore,
       mouse_event_count: validMouseEvents,
       idle_duration: idleSeconds || 0,
+      aiEngaged: aiEngaged === true || aiEngaged === 'true' || aiEngaged === 1,
       interval_seconds: validIntervalDuration,
       active_application: {
         name: activeApp || 'Unknown',
@@ -449,33 +459,31 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
     }
 
     // Website/application timeline: merge consecutive samples on the same
-    // target into one visit {label, url, startedAt, endedAt, seconds}.
-    // Raw URLs are prohibited by the platform privacy boundary, so the
-    // page/site name is derived from the browser window title (e.g.
-    // "Infiverse - AI Workflow Management - Google Chrome" → the page name).
+    // target into one visit {label, application, startedAt, endedAt, seconds}.
+    // Raw URLs and browser tab titles are prohibited by the privacy boundary;
+    // browsers are represented by their app name only.
     const VISIT_GAP_MS = 5 * 60 * 1000; // a 5+ min gap ends the current visit
     const visits = [];
     let current = null;
     for (const act of activities) {
       const app = act.active_application || {};
-      const url = typeof app.url === 'string' ? app.url.trim() : '';
       const name = typeof app.name === 'string' && app.name.trim() ? app.name.trim() : null;
       const title = typeof app.title === 'string' ? app.title.trim() : '';
-      const page = cleanPageTitle(title, name);
-      const label = url ? safeHost(url) : (page || name);
+      const isBrowser = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i.test(`${name} ${title}`);
+      const label = isBrowser ? (name || 'Browser') : (cleanPageTitle(title, name) || name);
       if (!label || label === 'Unknown' || label === 'null') continue;
 
       const ts = new Date(act.timestamp).getTime();
       if (!Number.isFinite(ts)) continue;
       const sampleSec = normalizeIntervalSeconds(act);
-      const key = url || page || name;
+      const key = `${label}\u0000${name || ''}`;
 
       if (current && current.key === key && ts - current.lastMs <= VISIT_GAP_MS) {
         current.lastMs = ts;
         current.seconds += sampleSec;
         current.samples += 1;
       } else {
-        current = { key, label, url: url || null, app: name, startedMs: ts, lastMs: ts, seconds: sampleSec, samples: 1 };
+        current = { key, label, app: name, startedMs: ts, lastMs: ts, seconds: sampleSec, samples: 1 };
         visits.push(current);
       }
     }
@@ -485,7 +493,6 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       .reverse()  // most recent first
       .map((v) => ({
         label: v.label,
-        url: v.url,
         application: v.app,
         startedAt: new Date(v.startedMs).toISOString(),
         endedAt: new Date(v.lastMs + v.seconds * 1000).toISOString(),
@@ -551,7 +558,7 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       activeHours: unified.activeHours,
       idleTime: unified.idleTime,
       avgProductivityScore: dayProd.score,
-      legacyAvgProductivityScore: unified.avgProductivityScore,
+      legacyAvgProductivityScore: unified.legacyAvgProductivityScore,
       productivityEfficiency: efficiencyLabelForDay(dayProd.score, unified.hasActivity),
       efficiencyLabel: efficiencyLabelForDay(dayProd.score, unified.hasActivity),
       // New day-productivity engine. Legacy values stay additive under explicit
@@ -569,7 +576,7 @@ router.get('/activity/summary/:userId', auth, async (req, res) => {
       appDetails: unified.appDetails,
       websiteVisits,
       hourly,
-      recentLogs: activities.slice(-15).reverse() // Most recent 15 entries
+      recentLogs: activities.slice(-15).reverse().map(safeRecentLog) // Most recent 15 entries
     };
 
     res.json({ success: true, summary });

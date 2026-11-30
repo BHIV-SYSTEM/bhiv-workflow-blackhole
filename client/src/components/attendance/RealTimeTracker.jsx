@@ -25,7 +25,8 @@ import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { useAuth } from '../../context/auth-context';
 import { useSocketContext } from '../../context/socket-context';
 import { useToast } from '../../hooks/use-toast';
-import api from '../../lib/api';
+import api, { getAuthToken } from '../../lib/api';
+import { dayScore, dayZoneStyle } from '../../lib/dayProductivity';
 
 const RealTimeTracker = () => {
   const { user } = useAuth();
@@ -40,7 +41,8 @@ const RealTimeTracker = () => {
     startTime: null,
     endTime: null,
     breaks: [],
-    productivity: 0
+    productivity: 0,
+    productivityZone: 'none'
   });
   const [liveTime, setLiveTime] = useState(new Date());
   const [isTracking, setIsTracking] = useState(false);
@@ -82,7 +84,8 @@ const RealTimeTracker = () => {
           startTime: attendance.startTime,
           endTime: attendance.endTime,
           breaks: attendance.breaks || [],
-          productivity: attendance.productivityScore || Math.floor(Math.random() * 30) + 70
+          productivity: dayScore(attendance),
+          productivityZone: attendance.dayProductivity?.zone || null
         };
         
         setTodayStats(stats);
@@ -96,7 +99,8 @@ const RealTimeTracker = () => {
           startTime: null,
           endTime: null,
           breaks: [],
-          productivity: 0
+          productivity: 0,
+          productivityZone: 'none'
         });
         setIsTracking(false);
       }
@@ -110,7 +114,8 @@ const RealTimeTracker = () => {
         startTime: null,
         endTime: null,
         breaks: [],
-        productivity: 0
+        productivity: 0,
+        productivityZone: 'none'
       });
       setIsTracking(false);
     } finally {
@@ -395,7 +400,7 @@ const RealTimeTracker = () => {
       // Get address from coordinates using backend API
       let address = `${currentLocation.latitude.toFixed(6)}, ${currentLocation.longitude.toFixed(6)}`;
       try {
-        const token = localStorage.getItem("WorkflowToken");
+        const token = getAuthToken();
         const API_URL = import.meta.env.VITE_API_URL || 
           (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
             ? 'https://blackholeworkflow.onrender.com/api'
@@ -714,10 +719,13 @@ const RealTimeTracker = () => {
                   </div>
 
                   <div>
-                    <div className="text-2xl font-bold text-green-600">
+                    <div className={`text-2xl font-bold ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).text}`}>
                       {todayStats.productivity}%
+                      <span className={`ml-1.5 inline-block h-2 w-2 rounded-full ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).dot}`} />
                     </div>
-                    <div className="text-xs text-green-700">Productivity</div>
+                    <div className={`text-xs ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).text}`}>
+                      {dayZoneStyle(todayStats.productivity, todayStats.productivityZone).label}
+                    </div>
                   </div>
                 </div>
               </motion.div>
@@ -747,19 +755,12 @@ const RealTimeTracker = () => {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="text-center p-4 bg-blue-50 rounded-lg">
                 <div className="text-2xl font-bold text-blue-600">
                   {formatDuration(todayStats.hoursWorked)}
                 </div>
                 <div className="text-sm text-blue-700">Hours Worked</div>
-              </div>
-
-              <div className="text-center p-4 bg-green-50 rounded-lg">
-                <div className="text-2xl font-bold text-green-600">
-                  {Math.min(100, Math.round((todayStats.hoursWorked / todayStats.targetHours) * 100))}%
-                </div>
-                <div className="text-sm text-green-700">Target Progress</div>
               </div>
 
               <div className="text-center p-4 bg-purple-50 rounded-lg">
@@ -770,10 +771,13 @@ const RealTimeTracker = () => {
               </div>
 
               <div className="text-center p-4 bg-orange-50 rounded-lg">
-                <div className="text-2xl font-bold text-orange-600">
+                <div className={`text-2xl font-bold ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).text}`}>
                   {todayStats.productivity}%
+                  <span className={`ml-1.5 inline-block h-2 w-2 rounded-full ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).dot}`} />
                 </div>
-                <div className="text-sm text-orange-700">Productivity Score</div>
+                <div className={`text-sm ${dayZoneStyle(todayStats.productivity, todayStats.productivityZone).text}`}>
+                  {dayZoneStyle(todayStats.productivity, todayStats.productivityZone).label}
+                </div>
               </div>
             </div>
           </CardContent>

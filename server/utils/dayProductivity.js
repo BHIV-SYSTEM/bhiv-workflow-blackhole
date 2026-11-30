@@ -10,7 +10,10 @@
  *
  *   P(0) = 0
  *   if target > P:  P ← P + α · (target − P) · Δt     (rise, α = 0.008 /s)
- *   else:           P ← P + β · (target − P) · Δt     (decay, β = 0.0008 /s)
+ *   else:           P ← P + β · (target − P) · Δt     (decay, β = 2.8e-6 /s)
+ *
+ * The decay is deliberately gentle: idle an hour from ~44 loses about 1% of
+ * the current score (≈0.5 point), never a cliff.
  *
  * Δt is capped at 120 s so a telemetry gap never destroys the live score.
  * The per-tick `target` uses four criteria: input, mouse, keys and platform.
@@ -18,28 +21,38 @@
  * keystrokes they never produce, so they can still reach green.
  *
  * Day factor: active time / elapsed day. It is lenient — 70% active time earns
- * full credit — but a 1-hour burst after hours of idle stays red. The hourly
- * chart points use the same factor, so the last chart point always matches
- * the daily card.
+ * full credit and the worst case only costs 25% — but a 1-hour burst after
+ * hours of idle stays red. The hourly chart points use the same factor, so the
+ * last chart point always matches the daily card.
  *
- * Zones (employee-confirmed): red < 70, yellow 70-79, green ≥ 80.
+ * Zones (employee-confirmed): red < 70, yellow 70-79, green ≥ 80, plus the
+ * neutral `none` zone while a day has had no meaningful activity yet
+ * (engagedSeconds < 60).
  */
 
-const { evaluateSample, IST_OFFSET_MS } = require('./telemetryMetrics');
+const { evaluateSample, IST_OFFSET_MS, normalizeAiEngaged } = require('./telemetryMetrics');
 
-const ZONE = { RED: 'red', YELLOW: 'yellow', GREEN: 'green' };
+const ZONE = { NONE: 'none', RED: 'red', YELLOW: 'yellow', GREEN: 'green' };
 const ZONE_THRESHOLDS = { yellow: 70, green: 80 }; // red < 70, yellow 70-79, green >= 80
+
+// A day stays in the neutral 'none' zone until it has actually engaged for a
+// minute — a couple of stray samples must not paint an early red day.
+const MIN_ENGAGED_SEC_FOR_ZONE = 60;
+
+// Watching an AI tool work is engagement, not idleness: floor the per-tick
+// target so an aiEngaged tick lands in yellow+ territory instead of red.
+const AI_ENGAGED_TARGET_FLOOR = 70;
 
 // Asymmetric recurrence constants (per second).
 const RISE_RATE = 0.008;   // α — climb toward the tick target while working
-const DECAY_RATE = 0.0008; // β — gentle pull down while idle/distracted (a few points/minute)
+const DECAY_RATE = 2.8e-6; // β — gentle idle pull-down (~1% of score per idle hour)
 const MAX_TICK_GAP_SEC = 120;
 
 // Whole-day steadiness. Short breaks are forgiven; long idle time reduces the
 // displayed score so a final burst cannot outrank steady work all day.
 const FULL_CREDIT_COVERAGE = 0.70; // 70%+ of the elapsed day -> no reduction
 const MIN_CREDIT_COVERAGE = 0.20;  // below this -> strongest reduction
-const MIN_COVERAGE_FACTOR = 0.30;  // one good hour cannot become a green day
+const MIN_COVERAGE_FACTOR = 0.75;  // at most a 25% penalty; one good hour still shows
 const MAX_DAY_SPAN_SEC = 12 * 3600; // ignore absurd multi-day spans leniently
 
 // Unproductive platforms can never sustain a green target.
@@ -93,6 +106,7 @@ const ASSISTIVE_PATTERNS = [
   /\bai assistant\b/, /\bartificial intelligence\b/, /\bcursor\b/, /\bwindsurf\b/, /\bantigravity\b/,
   /\bcodeium\b/, /\btabnine\b/, /\bgrimoire\b/, /\bpoe\.com\b/, /\byou\.com\b/,
   /\bblackhole\s*agent\b/, /\bniyantran\b.*\bagent\b/,
+  /\bopencode\b/, /\bopen code\b/, /\bclaude code\b/, /\baider\b/, /\bqwen\b/,
 ];
 
 const PRODUCTIVE_PATTERNS = [
@@ -186,8 +200,13 @@ function keyFactor(ev) {
   return Math.min(1, cadencePerMin / 60);
 }
 
-function classifyZone(score, hasActivity) {
-  if (!hasActivity) return ZONE.RED;
+/**
+ * Zone for a day score. `hasActivity === false` (or, from the engine, fewer
+ * than MIN_ENGAGED_SEC_FOR_ZONE engaged seconds) means the day has not
+ * meaningfully started yet → neutral 'none', never an alarming red.
+ */
+function classifyZone(score, hasActivity = true) {
+  if (!hasActivity) return ZONE.NONE;
   if (score >= ZONE_THRESHOLDS.green) return ZONE.GREEN;
   if (score >= ZONE_THRESHOLDS.yellow) return ZONE.YELLOW;
   return ZONE.RED;
@@ -195,8 +214,8 @@ function classifyZone(score, hasActivity) {
 
 /**
  * Lenient day factor from active time / elapsed time.
- * Returns 1 once the day is at least 70% active, and never returns 0 while
- * there is real activity — a weak day should still be visible, just low.
+ * Returns 1 once the day is at least 70% active, and floors at 0.75 — at
+ * most a 25% penalty — so a weak day is visible but never erased.
  */
 function dayCoverageFactor(activeSec, elapsedSec) {
   if (!Number.isFinite(activeSec) || !Number.isFinite(elapsedSec) || elapsedSec <= 0) return 0;
@@ -213,11 +232,13 @@ const EFFICIENCY_BY_ZONE = {
   green: 'High Efficiency',
   yellow: 'Moderate Efficiency',
   red: 'Low Efficiency',
+  none: 'No Activity',
 };
 const EFFICIENCY_COLOR_BY_ZONE = {
   green: '#10b981',
   yellow: '#f59e0b',
   red: '#ef4444',
+  none: '#94a3b8',
 };
 
 function efficiencyLabelForDay(score, hasActivity = true) {
@@ -266,12 +287,19 @@ function voiceTarget(act, ev, platform, rawIdle) {
 
 // ── Engine ───────────────────────────────────────────────────────────────────
 
+/** Apply one recurrence step (exported for focused formula tests). */
+function applyDayRecurrence(score, target, dtSec) {
+  const rate = target > score ? RISE_RATE : DECAY_RATE;
+  const dt = Math.max(0, Math.min(MAX_TICK_GAP_SEC, Number(dtSec) || 0));
+  return Math.max(0, Math.min(100, score + rate * (target - score) * dt));
+}
+
 /**
  * Compute the day productivity score for an ordered (oldest-first) list of
  * EmployeeActivity samples.
  *
  * @returns {{
- *   score: number, zone: 'red'|'yellow'|'green', mode: 'standard'|'voice',
+ *   score: number, zone: 'none'|'red'|'yellow'|'green', mode: 'standard'|'voice',
  *   hasActivity: boolean, criteria: {actions:number, mouse:number, keys:number, platform:number},
  *   trend: 'rising'|'steady'|'falling'|'none', engagedSeconds: number,
  *   voiceShare: number, hourly: Array<{hour:number, score:number}>
@@ -287,7 +315,7 @@ function computeDayProductivity(activities = [], options = {}) {
 
   const base = {
     score: 0,
-    zone: ZONE.RED,
+    zone: ZONE.NONE,
     mode: 'standard',
     hasActivity: logs.length > 0,
     criteria: { actions: 0, mouse: 0, keys: 0, platform: 0 },
@@ -310,7 +338,7 @@ function computeDayProductivity(activities = [], options = {}) {
     if (rawIdle > 10000) rawIdle = Math.round(rawIdle / 1000);
     const ms = new Date(act.timestamp).getTime();
     if (Number.isFinite(ms) && (firstMs === null || ms < firstMs)) firstMs = ms;
-    return { act, ev, platform, rawIdle, ms };
+    return { act, ev, platform, rawIdle, ms, aiEngaged: normalizeAiEngaged(act?.aiEngaged) };
   });
 
   let engagedTicks = 0;
@@ -318,7 +346,8 @@ function computeDayProductivity(activities = [], options = {}) {
   let totalKeys = 0;
   let engagedSeconds = 0;
   for (const t of ticks) {
-    const engaged = t.ev.isIdleSample ? 0 : 1;
+    // aiEngaged samples are engagement even with zero keys/mouse (agent at work).
+    const engaged = (t.ev.isIdleSample && !t.aiEngaged) ? 0 : 1;
     if (engaged) {
       engagedTicks += 1;
       engagedSeconds += t.ev.sampleSec;
@@ -356,11 +385,18 @@ function computeDayProductivity(activities = [], options = {}) {
     const built = mode === 'voice'
       ? voiceTarget(t.act, t.ev, t.platform, t.rawIdle)
       : standardTarget(t.act, t.ev, t.platform, t.rawIdle);
-    const target = Math.max(0, Math.min(100, built.target));
+    let target = Math.max(0, Math.min(100, built.target));
+    // A genuinely idle interval (no input, system idle >= 5 min) must not earn
+    // progress merely because an app window happens to be open.
+    if (t.ev.isIdleSample && !t.aiEngaged) target = 0;
+    // Watching an AI assistant work is engagement: floor the target into the
+    // yellow+ band so it cannot be scored as idle. Distraction apps keep their
+    // cap even if an assistant process happens to be running.
+    if (t.aiEngaged && t.platform !== 'unproductive') {
+      target = Math.max(target, AI_ENGAGED_TARGET_FLOOR);
+    }
 
-    const rate = target > score ? RISE_RATE : DECAY_RATE;
-    score += rate * (target - score) * dt;
-    score = Math.max(0, Math.min(100, score));
+    score = applyDayRecurrence(score, target, dt);
 
     activeSecSoFar += t.ev.activeSec;
     const elapsedSpanSec = Number.isFinite(ms) && firstMs !== null
@@ -404,7 +440,7 @@ function computeDayProductivity(activities = [], options = {}) {
   const finalScore = displayedScore;
   return {
     score: finalScore,
-    zone: classifyZone(finalScore, true),
+    zone: classifyZone(finalScore, engagedSeconds >= MIN_ENGAGED_SEC_FOR_ZONE),
     mode,
     hasActivity: true,
     criteria,
@@ -420,6 +456,8 @@ module.exports = {
   ZONE_THRESHOLDS,
   classifyPlatform,
   classifyZone,
+  dayCoverageFactor,
+  applyDayRecurrence,
   computeDayProductivity,
   efficiencyLabelForDay,
   efficiencyColorForDay,

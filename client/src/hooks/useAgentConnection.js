@@ -5,6 +5,21 @@ const LOCAL_AGENT_STATUS_URL = 'http://127.0.0.1:48121/status';
 const POLL_INTERVAL_MS = 5000;
 const LOCAL_TIMEOUT_MS = 1500;
 
+/** Numeric version compare: 1.10.0 > 1.9.0; null/invalid compares equal. */
+function compareVersions(a, b) {
+  const left = String(a || '').split('.');
+  const right = String(b || '').split('.');
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i += 1) {
+    const l = parseInt(left[i] || '0', 10);
+    const r = parseInt(right[i] || '0', 10);
+    const ln = Number.isNaN(l) ? 0 : l;
+    const rn = Number.isNaN(r) ? 0 : r;
+    if (ln !== rn) return ln < rn ? -1 : 1;
+  }
+  return 0;
+}
+
 async function readLocalAgent() {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
@@ -52,6 +67,8 @@ export function useAgentConnection() {
     installed: false,
     online: false,
     version: null,
+    latestVersion: null,
+    updateAvailable: false,
     lastSeen: null,
     lastChecked: null,
   });
@@ -72,17 +89,34 @@ export function useAgentConnection() {
       // The server check may fail when the user is logged out of the web app.
     }
 
+    // The installer artifact is the source of truth for the latest release so
+    // the UI never promises an update that cannot actually be downloaded.
+    let installerInfo = null;
+    try {
+      installerInfo = await api.agent.installerInfo();
+    } catch {
+      // Offline/server error: keep the known version and suppress Update.
+    }
+
     const localConnected = Boolean(local && local.loggedIn);
     const remoteOnline = Boolean(remote && remote.online);
     const connected = localConnected || remoteOnline;
+    const installed = Boolean((remote && remote.installed) || local);
+    const version = (remote && remote.version) || (local && local.version) || null;
+    // Only advertise an update when the artifact is actually available to serve.
+    const latestVersion = installerInfo?.available === true
+      ? (installerInfo.version || null)
+      : null;
 
     const next = {
       isChecking: false,
       isAgentRunning: Boolean(local),
       isAgentConnected: connected,
-      installed: Boolean((remote && remote.installed) || local),
+      installed,
       online: connected,
-      version: (remote && remote.version) || (local && local.version) || null,
+      version,
+      latestVersion,
+      updateAvailable: Boolean(version && latestVersion && compareVersions(latestVersion, version) > 0),
       lastSeen: (remote && remote.lastSeen) || null,
       lastChecked: new Date(),
     };

@@ -83,6 +83,8 @@ function formatDurationHM(seconds) {
   return `${h}h ${m}m`;
 }
 
+// Legacy per-sample quality label only. Canonical day efficiency labels come
+// from efficiencyLabelForDay() in utils/dayProductivity.js.
 function getEfficiencyLabel(score, hasActivity = true) {
   if (!hasActivity) return 'No Activity';
   if (score >= 50) return 'High Efficiency';
@@ -106,6 +108,20 @@ function normalizeRawIdleSeconds(act) {
 }
 
 /**
+ * The desktop agent flags ticks where an AI assistant (ChatGPT, Claude,
+ * Cursor, OpenCode, Copilot, ...) is in use. Watching a tool work is real
+ * engagement even without mouse/keyboard input, so it must not be treated as
+ * idle. Legacy rows simply omit the flag -> false.
+ */
+function normalizeAiEngaged(value) {
+  if (value === true) return true;
+  if (value === false || value === null || value === undefined) return false;
+  if (typeof value === 'number') return value > 0;
+  if (typeof value === 'string') return /^(true|1|yes)$/i.test(value.trim());
+  return Boolean(value);
+}
+
+/**
  * Compute per-sample active/idle seconds and normalized productivity score (0-100)
  * scaled by the sample's actual interval_seconds (5s agent cadence vs 30s legacy).
  * Uses graded pause credit (<30s, <120s, <300s) instead of a 30s 0-score cliff.
@@ -116,6 +132,7 @@ function evaluateSample(act) {
   const mouseScore = Number(act?.mouse_activity_score || 0);
   const mouseEvents = Number(act?.mouse_event_count || 0);
   const rawIdle = normalizeRawIdleSeconds(act);
+  const aiEngaged = normalizeAiEngaged(act?.aiEngaged);
   const hasInput = keys > 0 || mouseScore > 0 || mouseEvents > 0;
   const appName = act?.active_application?.name;
   const source = String(act?.metadata?.source || '').toLowerCase();
@@ -124,9 +141,10 @@ function evaluateSample(act) {
   const isBgBrowserPoll = !hasInput && (isBrowserSource || isBrowserPortalTitle || (sampleSec >= 25 && (!appName || appName === 'Unknown' || appName === 'null')));
   const isDesktopSample = !isBrowserSource && !isBrowserPortalTitle && (sampleSec <= 15 || (Boolean(appName) && appName !== 'Other' && appName !== 'Unknown' && appName !== 'null'));
 
-  // An interval is truly idle only when there is no input AND system idle >= 300s (5 minutes).
+  // An interval is truly idle only when there is no input AND system idle >= 300s (5 minutes),
+  // unless the agent flagged AI-assistant work: watching an AI tool run is engagement.
   // Reading/thinking/call pauses under 5 minutes receive graded focus credit instead of 0.
-  const isIdleSample = !hasInput && rawIdle >= 300;
+  const isIdleSample = !aiEngaged && !hasInput && rawIdle >= 300;
   const idleSec = isIdleSample ? sampleSec : 0;
   const activeSec = Math.max(0, sampleSec - idleSec);
 
@@ -134,7 +152,10 @@ function evaluateSample(act) {
   if (!isIdleSample) {
     const isDistraction = String(act?.app_category || '').toUpperCase() === 'DISTRACTION';
 
-    if (hasInput) {
+    if (aiEngaged && !hasInput) {
+      // No keystrokes are expected while the assistant works on screen.
+      qualityScore = isDistraction ? 20 : 70;
+    } else if (hasInput) {
       const baseCredit = isDistraction ? 20 : 75;
       const keyCadencePerMin = (keys / sampleSec) * 60;
       const keyBonus = Math.min(1, keyCadencePerMin / 30) * 15;
@@ -163,6 +184,7 @@ function evaluateSample(act) {
     mouseEvents,
     qualityScore,
     hasInput,
+    aiEngaged,
     isIdleSample,
     isBgBrowserPoll,
     isDesktopSample
@@ -285,14 +307,16 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
     const numer = useNonBg ? nonBgWeightedSum : weightedScoreSum;
     avgProductivityScore = Math.min(100, Math.round(numer / denom));
   } else if (sessionSec > 0) {
-    avgProductivityScore = 50;
+    avgProductivityScore = 0;
   }
 
   const avgMouseActivity = activeMouseSamples > 0
     ? Math.round(totalMouseScore / activeMouseSamples)
     : 0;
 
-  const productivityEfficiency = getEfficiencyLabel(avgProductivityScore, hasActivity);
+  // Explicit legacy names: these are per-sample quality metrics, never the
+  // canonical day progress returned by computeDayProductivity().
+  const legacyProductivityEfficiency = getEfficiencyLabel(avgProductivityScore, hasActivity);
 
   const appDetails = skipAppDetails ? [] : Object.entries(appUsageMap)
     .sort((a, b) => b[1] - a[1])
@@ -315,9 +339,9 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
     activeHours,
     telemetryActiveSeconds,
     sessionSeconds: sessionSec,
-    avgProductivityScore,
-    productivityScore: avgProductivityScore,
-    productivityEfficiency,
+    legacyAvgProductivityScore: avgProductivityScore,
+    legacyProductivityScore: avgProductivityScore,
+    legacyProductivityEfficiency,
     hasActivity,
     hasStartedDay: Boolean(hasSession || hasTelemetry || activeSeconds > 0),
     startDayTime: sessionInfo?.startTime || null,
@@ -486,6 +510,8 @@ module.exports = {
   formatDurationHM,
   getEfficiencyLabel,
   normalizeIntervalSeconds,
+  normalizeRawIdleSeconds,
+  normalizeAiEngaged,
   evaluateSample,
   summarizeActivitiesWithSession,
   resolveSessionsMap

@@ -33,7 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { CompletedTasksStats } from "../components/dashboard/CompletedTasksStats"
 import ParikshakReviewCard from "../components/submissions/ParikshakReviewCard"
 import ParikshakModal from "../components/submissions/ParikshakModal"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { formatDate, formatDateTime } from "@/lib/dateFormat"
 import { useAuth } from "../context/auth-context"
 import { useTheme } from "../components/theme-provider"
@@ -79,7 +79,7 @@ const CompletedTasks = () => {
 
   const checkParikshakStatus = useCallback(async () => {
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const res = await axios.get(`${API_URL}/submissions/parikshak-status`, {
         headers: { "x-auth-token": token }
       })
@@ -105,7 +105,7 @@ const CompletedTasks = () => {
     setParikshakData(null)
 
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const res = await axios.post(
         `${API_URL}/submissions/${submission._id}/evaluate-parikshak`,
         {},
@@ -126,7 +126,7 @@ const CompletedTasks = () => {
 
   const handleApproveAndAssignNext = async ({ evaluationData, customNextTask }) => {
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const subId = evaluationData?.submissionId || evaluatingSubmission?._id
       if (!subId) return
 
@@ -166,7 +166,7 @@ const CompletedTasks = () => {
 
   // Fetch departments once on mount only
   useEffect(() => {
-    const token = localStorage.getItem("WorkflowToken")
+    const token = getAuthToken()
     axios.get(`${API_URL}/departments`, { headers: { "x-auth-token": token } })
       .then((res) => {
         if (res.data.success && res.data.data) setDepartments(res.data.data)
@@ -193,7 +193,7 @@ const CompletedTasks = () => {
     else setIsPageLoading(true)
 
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const headers = { "x-auth-token": token }
       const signal = controller.signal
 
@@ -237,7 +237,7 @@ const [isReviewing, setIsReviewing] = useState(false)
 
     try {
       setIsReviewing(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const reviewerId = JSON.parse(localStorage.getItem("WorkflowUser")).id
 
       if (!reviewerId) throw new Error("Reviewer ID not found")

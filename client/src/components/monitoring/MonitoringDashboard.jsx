@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
-import { dayScore, dayScoreStyle, getIstHour } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle, getIstHour, displayWindowTitle } from '@/lib/dayProductivity';
 import {
   Activity,
   Clock,
@@ -254,13 +254,16 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
                 {monitoringStatus.activity?.currentApplication?.name || 'No application detected'}
               </p>
               <p className="text-xs text-muted-foreground">
-                {monitoringStatus.activity?.currentApplication?.title || 'No window title'}
+                {displayWindowTitle(
+                  monitoringStatus.activity?.currentApplication?.name,
+                  monitoringStatus.activity?.currentApplication?.title
+                )}
               </p>
             </div>
             <div className="space-y-2">
-              <p className="text-sm font-medium text-muted-foreground">Current Website/URL</p>
+              <p className="text-sm font-medium text-muted-foreground">Current Application</p>
               <p className="text-sm text-foreground truncate">
-                {monitoringStatus.activity?.currentApplication?.url || 'No URL detected'}
+                {monitoringStatus.activity?.currentApplication?.name || 'No application detected'}
               </p>
               <div className="flex items-center gap-2">
                 <div className={`w-2 h-2 rounded-full ${
@@ -367,8 +370,6 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
               </div>
               <Keyboard className="h-8 w-8 text-primary" />
             </div>
-            <Progress value={Math.min((dailyMetrics?.totalKeystroke || 0) / 5000 * 100, 100)} className="h-2" />
-            <p className="text-xs text-muted-foreground mt-2">Target: 5,000 keystrokes</p>
           </CardContent>
         </Card>
 
@@ -399,24 +400,25 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
               </div>
               <Globe className="h-8 w-8 text-primary" />
             </div>
-            {monitoringStatus.activity?.currentApplication?.url && (
-              <div className="space-y-1">
-                <p className="text-xs text-muted-foreground truncate">
-                  {monitoringStatus.activity.currentApplication.url}
-                </p>
-                <div className="flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${
-                    monitoringStatus.activity?.isIdle ? 'bg-orange-500' : 'bg-green-500'
-                  }`} />
-                  <span className="text-xs text-muted-foreground">
-                    {monitoringStatus.activity?.isIdle ? 'Idle' : 'Active'}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    • Last activity: {monitoringStatus.activity?.timeSinceLastActivity || 0}s ago
-                  </span>
-                </div>
+            <div className="space-y-1">
+              <p className="text-xs text-muted-foreground truncate">
+                {displayWindowTitle(
+                  monitoringStatus.activity?.currentApplication?.name,
+                  monitoringStatus.activity?.currentApplication?.title
+                )}
+              </p>
+              <div className="flex items-center gap-2">
+                <div className={`w-2 h-2 rounded-full ${
+                  monitoringStatus.activity?.isIdle ? 'bg-orange-500' : 'bg-green-500'
+                }`} />
+                <span className="text-xs text-muted-foreground">
+                  {monitoringStatus.activity?.isIdle ? 'Idle' : 'Active'}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  • Last activity: {monitoringStatus.activity?.timeSinceLastActivity || 0}s ago
+                </span>
               </div>
-            )}
+            </div>
           </CardContent>
         </Card>
       </div>

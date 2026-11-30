@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
-import { dayZoneStyle, getIstHour } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle, getIstHour } from '@/lib/dayProductivity';
 import {
   LineChart,
   Line,
@@ -80,13 +80,9 @@ export function ActivityChart({ employee }) {
       );
       setActivityData(processedData);
       
-      const rangeScores = Object.values(response.data.dayScoresByDate || {});
-      const canonicalSummary = rangeScores.length > 0
-        ? { score: Math.round(rangeScores.reduce((sum, s) => sum + s, 0) / rangeScores.length) }
-        : response.data.summary?.dayProductivity;
       const summaryData = calculateSummary(
         response.data.activities,
-        canonicalSummary,
+        response.data.summary?.dayProductivity,
         response.data.summary?.dayProductivity?.hourly
       );
       setSummary(summaryData);
@@ -187,10 +183,14 @@ export function ActivityChart({ employee }) {
   };
 
   const calculateSummary = (activities, dayProductivity = null, canonicalHourly = null) => {
+    // The only progress score shown is the server's canonical dayProductivity.score.
+    const canonicalScore = dayScore({ dayProductivity });
+    const canonicalZone = dayProductivity?.zone || (canonicalScore === 0 ? 'none' : null);
+
     if (!activities || activities.length === 0) {
       return {
         totalKeystroke: 0,
-        avgProductivity: 0,
+        dayProductivity: { score: canonicalScore, zone: canonicalZone },
         avgMouseActivity: 0,
         totalIdleTime: 0,
         peakHour: 'N/A',
@@ -199,7 +199,6 @@ export function ActivityChart({ employee }) {
     }
 
     const totalKeystroke = activities.reduce((sum, a) => sum + (a.keystroke_count || 0), 0);
-    const avgProductivity = activities.reduce((sum, a) => sum + (a.productivity_score || 0), 0) / activities.length;
     const activeMouseEntries = activities.filter(a => (a.mouse_activity_score || 0) > 0);
     const avgMouseActivity = activeMouseEntries.length > 0
       ? activeMouseEntries.reduce((sum, a) => sum + (a.mouse_activity_score || 0), 0) / activeMouseEntries.length
@@ -237,9 +236,7 @@ export function ActivityChart({ employee }) {
 
     return {
       totalKeystroke,
-      avgProductivity: dayProductivity?.score !== undefined && dayProductivity?.score !== null
-        ? dayProductivity.score
-        : Math.round(avgProductivity),
+      dayProductivity: { score: canonicalScore, zone: canonicalZone },
       avgMouseActivity: Math.round(avgMouseActivity),
       totalIdleTime: Math.round(totalIdleTime / 60), // Convert to minutes
       peakHour,
@@ -423,11 +420,11 @@ export function ActivityChart({ employee }) {
           <Card className="neo-card border-accent/20">
             <CardContent className="p-4 text-center">
               <TrendingUp className="h-6 w-6 text-accent mx-auto mb-2" />
-              <p className={`text-2xl font-bold flex items-center justify-center gap-1.5 ${dayZoneStyle(summary.avgProductivity).text}`}>
-                {summary.avgProductivity}%
-                <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(summary.avgProductivity).dot}`} />
+              <p className={`text-2xl font-bold flex items-center justify-center gap-1.5 ${dayScoreStyle(summary).text}`}>
+                {dayScore(summary)}%
+                <span className={`h-2.5 w-2.5 rounded-full ${dayScoreStyle(summary).dot}`} />
               </p>
-              <p className="text-xs text-muted-foreground">Avg Productivity · {dayZoneStyle(summary.avgProductivity).label}</p>
+              <p className="text-xs text-muted-foreground">Day progress · {dayScoreStyle(summary).label}</p>
             </CardContent>
           </Card>
 

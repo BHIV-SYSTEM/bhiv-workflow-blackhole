@@ -5,7 +5,7 @@ import { toast } from "react-toastify";
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
 import axios from "axios"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog"
 import { Button } from "../ui/button"
 import { Input } from "../ui/input"
@@ -51,7 +51,7 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
     if (!open) return
     setValidatingContext(true)
     try {
-      const token = localStorage.getItem("WorkflowToken") || localStorage.getItem("token")
+      const token = getAuthToken()
       const headers = {}
       if (token) {
         headers["x-auth-token"] = token

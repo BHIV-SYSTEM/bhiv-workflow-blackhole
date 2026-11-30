@@ -49,8 +49,18 @@ function dayProductivityFor(activities) {
     const result = computeDayProductivity(chronological);
     return { score: result.score, zone: result.zone };
   } catch (error) {
-    return { score: 0, zone: 'red' };
+    return { score: 0, zone: 'none' };
   }
+}
+
+// Browser tab titles and URLs are never written into reports. Browsers are
+// represented by the application name only; other apps keep their window title.
+const BROWSER_APP_PATTERN = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i;
+function safeActivityLabel(activity) {
+  const name = String(activity?.active_application?.name || '').trim();
+  const title = String(activity?.active_application?.title || '').trim();
+  if (BROWSER_APP_PATTERN.test(`${name} ${title}`)) return name || 'Browser';
+  return title && title !== name ? `${name || 'Workspace'} — ${title}` : (name || title || 'Workspace');
 }
 
 function formatActiveTime(seconds) {
@@ -218,7 +228,7 @@ class ReportGenerator {
       EmployeeActivity.find({
         employee: employeeId,
         timestamp: { $gte: start, $lte: end }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score active_application metadata').sort({ timestamp: -1 }).lean(),
+      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score aiEngaged active_application metadata').sort({ timestamp: -1 }).lean(),
 
       MonitoringAlert.find({
         employee: employeeId,
@@ -501,7 +511,7 @@ class ReportGenerator {
         activitiesCount: summary.logCount,
         avgProd: dayProductivity.score,
         dayProductivity,
-        legacyAvgProd: summary.avgProductivityScore,
+        legacyAvgProd: summary.legacyAvgProductivityScore,
         rating,
         performanceTier: summary.hasActivity ? perf.tier : 'inactive',
         performanceGroup: summary.hasActivity ? perf.label : 'No Activity',
@@ -966,7 +976,7 @@ class ReportGenerator {
       totalIdleSec += summary.totalIdleSeconds;
       if (summary.hasActivity) {
         prodDaySum += dayProductivityFor(dayLogs).score;
-        legacyProdDaySum += summary.avgProductivityScore;
+        legacyProdDaySum += summary.legacyAvgProductivityScore;
         prodDayCount++;
       }
     });
@@ -1016,13 +1026,13 @@ class ReportGenerator {
         const isActive = (act.keystroke_count || 0) > 0 || (act.mouse_activity_score || 0) >= 15;
         appName = isActive ? 'Active Desktop Workspace' : 'System Background';
       }
-      const title = act.active_application?.title ? ` - ${act.active_application.title}` : '';
+      const label = safeActivityLabel({ ...act, active_application: { ...(act.active_application || {}), name: appName } });
       const canonicalScore = dayScoreByDate.get(getLocalDateKey(act.timestamp));
-      const prod = Number.isFinite(canonicalScore) ? ` (Day Score: ${canonicalScore}%)` : '';
+      const prod = Number.isFinite(canonicalScore) ? ` (Day Score: ${canonicalScore}%, ${classifyZone(canonicalScore, canonicalScore > 0)})` : '';
       const timeStr = new Date(act.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       return {
         time: timeStr,
-        activity: `${appName}${title}${prod}`
+        activity: `${label}${prod}`
       };
     });
   }
@@ -1258,7 +1268,7 @@ class ReportGenerator {
         employee: { $in: empIds },
         timestamp: { $gte: start, $lte: end }
       })
-      .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category active_application metadata')
+      .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category aiEngaged active_application metadata')
       .sort({ timestamp: 1 })
       .lean(),
 
@@ -1393,7 +1403,7 @@ class ReportGenerator {
         totalIdleSec += dayMetrics.totalIdleSeconds;
         effectiveActiveSec += dayMetrics.activeSeconds;
         prodDaySum += dayProductivity.score;
-        legacyProdDaySum += dayMetrics.avgProductivityScore;
+        legacyProdDaySum += dayMetrics.legacyAvgProductivityScore;
         if (dayMetrics.avgMouseActivity > 0) {
           mouseDaySum += dayMetrics.avgMouseActivity;
           mouseDayCount++;

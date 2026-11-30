@@ -1,9 +1,10 @@
 import axios from 'axios';
+import { getAuthToken } from '@/lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
 
 const getAuthHeader = () => {
-  const token = localStorage.getItem('token');
+  const token = getAuthToken();
   return { 'x-auth-token': token };
 };
 

@@ -25,7 +25,7 @@ import { Badge } from '../ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Textarea } from '../ui/textarea';
 import { useAuth } from '../../context/auth-context';
-import api from '../../lib/api';
+import api, { getAuthToken } from '../../lib/api';
 import { formatDate } from '../../lib/dateFormat';
 import { toast } from 'react-hot-toast';
 
@@ -153,7 +153,7 @@ const EnhancedStartEndDay = () => {
         getLocationFromIP()
           .then(async (ipLocation) => {
             // Get address for IP location
-            const token = localStorage.getItem("WorkflowToken");
+            const token = getAuthToken();
             const API_URL = import.meta.env.VITE_API_URL || 
               (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                 ? 'https://blackholeworkflow.onrender.com/api'
@@ -212,7 +212,7 @@ const EnhancedStartEndDay = () => {
             console.log('📍 Invalid GPS data, trying IP-based location...');
             try {
               const ipLocation = await getLocationFromIP();
-              const token = localStorage.getItem("WorkflowToken");
+              const token = getAuthToken();
               const API_URL = import.meta.env.VITE_API_URL || 
                 (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                   ? 'https://blackholeworkflow.onrender.com/api'
@@ -264,7 +264,7 @@ const EnhancedStartEndDay = () => {
           
           try {
             // Get address from coordinates using backend API
-            const token = localStorage.getItem("WorkflowToken");
+            const token = getAuthToken();
             const API_URL = import.meta.env.VITE_API_URL || 
               (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                 ? 'https://blackholeworkflow.onrender.com/api'
@@ -322,7 +322,7 @@ const EnhancedStartEndDay = () => {
                 console.log('📍 Lower accuracy GPS failed, trying IP-based location...');
                 try {
                   const ipLocation = await getLocationFromIP();
-                  const token = localStorage.getItem("WorkflowToken");
+                  const token = getAuthToken();
                   const API_URL = import.meta.env.VITE_API_URL || 
                     (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                       ? 'https://blackholeworkflow.onrender.com/api'
@@ -372,7 +372,7 @@ const EnhancedStartEndDay = () => {
               
               const { latitude, longitude, accuracy } = position.coords;
               
-              const token = localStorage.getItem("WorkflowToken");
+              const token = getAuthToken();
               const API_URL = import.meta.env.VITE_API_URL || 
                 (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                   ? 'https://blackholeworkflow.onrender.com/api'
@@ -420,7 +420,7 @@ const EnhancedStartEndDay = () => {
               console.warn('📍 GPS location failed, trying IP-based location as fallback (NO SOFTWARE NEEDED!)...', retryError);
               getLocationFromIP()
                 .then(async (ipLocation) => {
-                  const token = localStorage.getItem("WorkflowToken");
+                  const token = getAuthToken();
                   const API_URL = import.meta.env.VITE_API_URL || 
                     (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
                       ? 'https://blackholeworkflow.onrender.com/api'

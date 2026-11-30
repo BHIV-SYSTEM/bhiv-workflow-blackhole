@@ -691,7 +691,13 @@ class ApiService {
    */
   async sendHeartbeat() {
     try {
-      const version = (typeof process !== 'undefined' && process.env && process.env.npm_package_version) ? process.env.npm_package_version : '1.0.0';
+      // Real version from employee-agent/package.json (src/services → ../../).
+      // npm_package_version only exists under `npm start`; the packaged agent
+      // must not fall back to a stale hard-coded literal.
+      let version = '';
+      try {
+        version = (typeof process !== 'undefined' && process.env && process.env.npm_package_version) || require('../../package.json').version || '0.0.0';
+      } catch (e) { version = '0.0.0'; }
       const response = await this.client.post('/api/agent/heartbeat', { version });
       return response.data || { success: true };
     } catch (error) {

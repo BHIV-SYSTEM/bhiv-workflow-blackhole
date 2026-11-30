@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getAuthToken } from '@/lib/api';
 import {
   Card,
   CardContent,
@@ -93,7 +94,7 @@ const BiometricAttendanceDashboard = () => {
   const API_BASE = import.meta.env.VITE_API_URL 
     ? `${import.meta.env.VITE_API_URL}/biometric`
     : 'http://localhost:5001/api/biometric';
-  const token = localStorage.getItem('WorkflowToken');
+  const token = getAuthToken();
 
   const axiosConfig = {
     headers: {
@@ -395,7 +396,7 @@ const BiometricAttendanceDashboard = () => {
       // UPDATED: Use new /api/biometric/upload endpoint
       const response = await axios.post(`${API_BASE}/upload`, formData, {
         headers: {
-          'x-auth-token': localStorage.getItem('WorkflowToken'),
+          'x-auth-token': getAuthToken(),
           'Content-Type': 'multipart/form-data'
         }
       });

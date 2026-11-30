@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useAuth } from '@/context/auth-context';
 import { useSocket } from '@/context/socket-context';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -34,7 +34,7 @@ const AllMembersDirectory = () => {
   const [saving, setSaving] = useState(false);
 
   const getAuthHeaders = () => {
-    const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+    const token = getAuthToken();
     return { 'Content-Type': 'application/json', 'x-auth-token': token, Authorization: `Bearer ${token}` };
   };
 

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { AlertTriangle, ArrowRight, CheckCircle2, Download, Monitor, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ArrowUpCircle, CheckCircle2, Download, Monitor, RefreshCw } from 'lucide-react'
 import { useAgentConnection } from '@/hooks/useAgentConnection'
 import { downloadAgentInstaller } from '@/services/agentInstallerDownload'
 import { useToast } from '@/hooks/use-toast'
@@ -23,6 +23,8 @@ export default function AgentStatusCard({ className = '' }) {
     isAgentRunning,
     installed,
     version,
+    latestVersion,
+    updateAvailable,
     isChecking,
     lastSeen,
     lastChecked,
@@ -57,6 +59,11 @@ export default function AgentStatusCard({ className = '' }) {
       : installed
         ? 'Installed · Offline'
         : 'Not installed'
+
+  const ready = !(isChecking && !lastChecked)
+  const showDownload = ready && !installed
+  const showUpdate = ready && installed && updateAvailable
+  const showUpToDate = ready && installed && !updateAvailable
 
   return (
     <Card className={`flex flex-col neo-card shadow-lg border-l-4 border-l-purple-500 ${className}`}>
@@ -119,7 +126,7 @@ export default function AgentStatusCard({ className = '' }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {!isAgentConnected && !(isChecking && !lastChecked) && (
+            {showDownload && (
               <Button
                 onClick={handleDownload}
                 disabled={isDownloading}
@@ -128,6 +135,22 @@ export default function AgentStatusCard({ className = '' }) {
                 <Download className="h-4 w-4 shrink-0" />
                 <span>{isDownloading ? 'Downloading…' : 'Download Agent (.exe)'}</span>
               </Button>
+            )}
+            {showUpdate && (
+              <Button
+                onClick={handleDownload}
+                disabled={isDownloading}
+                className="bg-purple-600 hover:bg-purple-500 text-white px-4 h-10"
+              >
+                <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                <span>{isDownloading ? 'Updating…' : `Update Agent${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
+              </Button>
+            )}
+            {showUpToDate && (
+              <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-3 h-10">
+                <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                Up to date
+              </Badge>
             )}
             <Button variant="outline" onClick={openAgent} className="px-4 h-10">
               <span>Open Agent</span>

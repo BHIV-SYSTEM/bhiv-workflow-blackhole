@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { dayScore, dayScoreStyle, dayZoneStyle, dayEfficiencyLabel, getIstHour } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle, dayZoneStyle, dayEfficiencyLabel, displayWindowTitle, getIstHour } from '@/lib/dayProductivity';
 import {
   X,
   User,
@@ -24,7 +24,7 @@ import {
   Clock3
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
 export function EmployeeDetailModal({ employee, onClose }) {
@@ -38,7 +38,12 @@ export function EmployeeDetailModal({ employee, onClose }) {
     mouseActivity: employee?.mouseActivity || 0,
     productivityScore: employee?.productivityScore || 0,
     productivityEfficiency: employee?.productivityEfficiency || 'No Logs Today',
-    currentActivity: employee?.currentActivity || { appName: 'Workspace', windowTitle: 'Active Session' }
+    currentActivity: employee?.currentActivity
+      ? {
+          appName: employee.currentActivity.appName || 'Workspace',
+          windowTitle: displayWindowTitle(employee.currentActivity.appName, employee.currentActivity.windowTitle)
+        }
+      : { appName: 'Workspace', windowTitle: 'Active Session' }
   });
   const [timelineData, setTimelineData] = useState([]);
   const [dayProductivity, setDayProductivity] = useState(employee?.dayProductivity || null);
@@ -63,7 +68,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
     const empId = employee._id || employee.employeeId;
     if (!silent) setLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       
       // Target date for activity telemetry (defaults to today's IST calendar date)
       const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -93,7 +98,6 @@ export function EmployeeDetailModal({ employee, onClose }) {
       let totalMouseScore = 0;
       let activeMouseCount = 0;
       let totalIdleSec = 0;
-      let totalProdScore = 0;
       let totalSpanSec = 0;
       const hourlyMap = {};
 
@@ -115,32 +119,35 @@ export function EmployeeDetailModal({ employee, onClose }) {
           idleVal = Math.min(intervalSec, Math.max(0, raw));
         }
         totalIdleSec += idleVal;
-        totalProdScore += Number(log.productivity_score || 0);
 
         const hour = getIstHour(log.timestamp);
         const hourLabel = `${hour}:00`;
         if (!hourlyMap[hourLabel]) {
-          hourlyMap[hourLabel] = { hour: hourLabel, keystrokes: 0, productivity: 0, count: 0 };
+          hourlyMap[hourLabel] = { hour: hourLabel, keystrokes: 0, count: 0 };
         }
         hourlyMap[hourLabel].keystrokes += keys;
-        hourlyMap[hourLabel].productivity += Number(log.productivity_score || 0);
         hourlyMap[hourLabel].count++;
       });
 
-      // Plot the canonical red/yellow/green day score so the chart ends on the
-      // exact same percentage as the KPI card. Legacy per-sample averages are
-      // kept only as a fallback for payloads that predate the day score.
+      // Plot only canonical server day scores; hours without a canonical score
+      // stay neutral (0 / No Activity) instead of using per-sample averages.
       const backendHourly = backendSummary?.dayProductivity?.hourly;
+      const canonicalZone = backendSummary?.dayProductivity?.zone
+        || employee?.dayProductivity?.zone
+        || employee?.zone
+        || null;
       const processedTimeline = Array.isArray(backendHourly) && backendHourly.length > 0
         ? backendHourly.map((h) => ({
             hour: `${h.hour}:00`,
             keystrokes: hourlyMap[`${h.hour}:00`]?.keystrokes || 0,
-            productivity: h.score
+            productivity: h.score,
+            zone: h.zone || canonicalZone
           }))
         : Object.values(hourlyMap).map((h) => ({
             hour: h.hour,
             keystrokes: h.keystrokes,
-            productivity: Math.round(h.productivity / (h.count || 1))
+            productivity: 0,
+            zone: 'none'
           }));
       setTimelineData(processedTimeline);
 
@@ -150,9 +157,6 @@ export function EmployeeDetailModal({ employee, onClose }) {
       if (hasEmployeeSession) {
         calculatedActiveSec = employee.activeSeconds;
       }
-      const avgProd = logCount > 0
-        ? Math.round(totalProdScore / logCount)
-        : (hasEmployeeSession ? (employee?.productivityScore || 50) : 0);
       const avgMouse = activeMouseCount > 0 ? Math.round(totalMouseScore / activeMouseCount) : 0;
 
       const calculatedActiveHours = (hasEmployeeSession && employee?.totalActiveHours)
@@ -181,10 +185,14 @@ export function EmployeeDetailModal({ employee, onClose }) {
       const canonicalScoreSource = backendSummary
         ? backendSummary
         : (employee?.dayProductivity ? employee : null);
-      const finalProd = canonicalScoreSource ? dayScore(canonicalScoreSource) : avgProd;
+      const finalProd = dayScore(canonicalScoreSource);
+      const finalZone = canonicalScoreSource?.dayProductivity?.zone
+        || canonicalScoreSource?.zone
+        || (finalProd === 0 ? 'none' : null);
       let finalEfficiency = 'No Telemetry Today';
       if (employee.stillExist === 0) finalEfficiency = 'Exited';
-      else if (canonicalScoreSource) finalEfficiency = dayEfficiencyLabel(finalProd);
+      else if (finalZone === 'none' || finalProd === 0) finalEfficiency = 'No Activity';
+      else finalEfficiency = dayEfficiencyLabel(finalProd, finalZone);
 
       const latest = dayLogs[0];
       const lastActiveDate = response.data.lastActiveTimestamp
@@ -193,14 +201,15 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
       let currentActivity = {
         appName: employee.stillExist === 0 ? 'Account Inactive (Exited)' : 'No Active Session',
-        windowTitle: employee.stillExist === 0 ? 'Exited' : 'Away / Offline',
-        url: ''
+        windowTitle: employee.stillExist === 0 ? 'Exited' : 'Away / Offline'
       };
       if (logCount > 0 && latest?.active_application) {
         currentActivity = {
           appName: latest.active_application.name || 'Desktop Workspace',
-          windowTitle: latest.active_application.title || 'Session active',
-          url: latest.active_application.url || ''
+          windowTitle: displayWindowTitle(
+            latest.active_application.name,
+            latest.active_application.title || 'Session active'
+          )
         };
       }
 
@@ -239,6 +248,9 @@ export function EmployeeDetailModal({ employee, onClose }) {
   const dayScoreSource = dayProductivity ? { dayProductivity } : null;
   const currentDayScore = dayScore(dayScoreSource);
   const currentDayStyle = dayScoreStyle(dayScoreSource);
+  const currentDayZone = dayScoreSource?.dayProductivity?.zone
+    || dayScoreSource?.zone
+    || (currentDayScore === 0 ? 'none' : null);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
@@ -303,7 +315,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
             <CardContent className="pb-4">
               <div>
                 <p className="text-xs text-zinc-400">Application Name</p>
-                <p className="font-bold text-lg text-white mt-0.5">{metrics.currentActivity.appName}</p>
+                <p className="font-bold text-lg text-white mt-0.5">{metrics.currentActivity.windowTitle || metrics.currentActivity.appName}</p>
               </div>
             </CardContent>
           </Card>
@@ -350,7 +362,9 @@ export function EmployeeDetailModal({ employee, onClose }) {
                 {getEfficiencyBadge(
                   employee.stillExist === 0
                     ? 'Exited'
-                    : (currentDayScore > 0 ? dayEfficiencyLabel(currentDayScore) : 'No Activity')
+                    : (currentDayZone === 'none' || currentDayScore === 0
+                      ? 'No Activity'
+                      : dayEfficiencyLabel(currentDayScore, currentDayZone))
                 )}
               </div>
             </Card>
@@ -418,8 +432,10 @@ export function EmployeeDetailModal({ employee, onClose }) {
                     {activityLogs.length > 0 ? (
                       activityLogs.slice(0, 15).map((log, i) => {
                         const hourKey = `${getIstHour(log.timestamp)}:00`;
+                        const hourData = timelineData.find((h) => h.hour === hourKey);
                         const hourStyle = dayZoneStyle(
-                          timelineData.find((h) => h.hour === hourKey)?.productivity ?? currentDayScore
+                          hourData?.productivity ?? currentDayScore,
+                          hourData?.zone || currentDayZone
                         );
                         return (
                         <div key={i} className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">

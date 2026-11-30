@@ -37,6 +37,13 @@ const employeeActivitySchema = new mongoose.Schema({
     type: Number, // in seconds
     default: 0
   },
+  // Set by the desktop agent when an AI assistant (ChatGPT/Claude/Cursor/OpenCode/...)
+  // is in use. Watching an assistant work counts as engagement, not idle time.
+  // Legacy rows without the field are treated as false.
+  aiEngaged: {
+    type: Boolean,
+    default: false
+  },
   // Duration this sample represents. Without it, "time per app" cannot be derived
   // from 30s telemetry, so TRINETRA reads it (falls back to 30 when absent).
   interval_seconds: {

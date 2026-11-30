@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
-import { dayScore, dayScoreStyle, dayZoneStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
 import {
   Select,
   SelectContent,
@@ -46,7 +46,7 @@ import {
   Laptop
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -136,7 +136,7 @@ export function MonthlyMonitoringView({
 
   const fetchDirectEmployees = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${departmentFilter}`,
         { headers: { Authorization: `Bearer ${token}` } }
@@ -164,7 +164,7 @@ export function MonthlyMonitoringView({
   const fetchTeamMonthlySummary = async () => {
     setLoadingTeam(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-summary?month=${selectedMonth}&department=${departmentFilter}&statusTab=${statusTab}`,
         { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
@@ -212,7 +212,7 @@ export function MonthlyMonitoringView({
     }
     setLoadingEmpBreakdown(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-employee-breakdown?employeeId=${empId}&month=${selectedMonth}`,
         { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
@@ -336,7 +336,10 @@ export function MonthlyMonitoringView({
       return <Badge className="bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs px-2.5 py-0.5">Account Exited</Badge>;
     }
     const score = emp ? dayScore(emp) : 0;
-    const label = emp && score > 0 ? dayEfficiencyLabel(score) : efficiency;
+    const serverZone = emp?.dayProductivity?.zone || emp?.zone || null;
+    const label = emp && score > 0 && serverZone !== 'none'
+      ? dayEfficiencyLabel(score, serverZone)
+      : efficiency;
     if (emp && score === 0) {
       return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 font-medium text-xs px-2.5 py-0.5">💤 No Activity</Badge>;
     }
@@ -416,10 +419,14 @@ export function MonthlyMonitoringView({
 
     const sumProd = workedDays.reduce((acc, d) => acc + dayScore(d), 0);
     const avgProd = Math.round(sumProd / workedDays.length);
-
-    let efficiency = 'Low Efficiency';
-    if (avgProd >= 80) efficiency = 'High Efficiency';
-    else if (avgProd >= 70) efficiency = 'Moderate Efficiency';
+    const serverZone = empMonthlyData.employee?.dayProductivity?.zone
+      || empMonthlyData.employee?.zone
+      || selectedEmp?.dayProductivity?.zone
+      || selectedEmp?.zone
+      || null;
+    const efficiency = serverZone === 'none' || avgProd === 0
+      ? 'No Activity'
+      : dayEfficiencyLabel(avgProd, serverZone);
 
     return {
       avgProductivityScore: avgProd,
@@ -436,14 +443,20 @@ export function MonthlyMonitoringView({
   const verifiedWorkedDays = calculatedMonthlyMetrics
     ? calculatedMonthlyMetrics.workedDaysCount
     : (empMonthlyData.employee?.workedDaysCount ?? 0);
-  const verifiedDayScore = dayScore({
-    dayProductivity: activeEmployeeObj?.dayProductivity,
-  });
-  const verifiedDayStyle = dayZoneStyle(verifiedDayScore);
-  const teamDayScore = dayScore({
-    dayProductivity: { score: teamMonthlyData.overallSummary?.avgDayProductivity },
-  });
-  const teamDayStyle = dayZoneStyle(teamDayScore);
+  const verifiedDaySource = { dayProductivity: activeEmployeeObj?.dayProductivity };
+  const verifiedDayScore = dayScore(verifiedDaySource);
+  const verifiedDayStyle = dayScoreStyle(verifiedDaySource);
+  const teamAvgRaw = teamMonthlyData.overallSummary?.avgDayProductivity;
+  const teamDaySource = {
+    dayProductivity: {
+      score: teamAvgRaw,
+      zone: teamMonthlyData.overallSummary?.dayProductivityZone
+        || teamMonthlyData.overallSummary?.zone
+        || (Number(teamAvgRaw) === 0 ? 'none' : null),
+    },
+  };
+  const teamDayScore = dayScore(teamDaySource);
+  const teamDayStyle = dayScoreStyle(teamDaySource);
 
   return (
     <div className="space-y-6">

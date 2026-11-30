@@ -166,7 +166,7 @@ router.post('/signals', async (req, res) => {
       {
         user_id: String(employeeId),
         session_id: String(sessionId || 'ems-session'),
-        focus_score: currentState?.statistics?.productivityScore ?? 85,
+        focus_score: currentState?.statistics?.productivityScore ?? 0,
         cognitive_state: currentState?.currentState || 'ACTIVE',
         raw_signals: req.body.raw_signals || {
           signals_count: signals.length,

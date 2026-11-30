@@ -1,6 +1,6 @@
 import { toast } from "react-toastify";
 import { useState, useEffect } from "react";
-import api, { API_URL } from "@/lib/api";
+import api, { API_URL, getAuthToken } from "@/lib/api";
 import { cn } from "../../lib/utils";
 import {
   Dialog,
@@ -353,7 +353,7 @@ export function CreateTaskDialog({ open, onOpenChange, defaultAssignee = null, o
     setIsLoading(true);
 
     try {
-      const token = localStorage.getItem("WorkflowToken");
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem("selectedBranch");
 
       // ⚡ OPTION 2: AUTOMATED DOCUMENT INGESTION MODE (/api/tasks/ingest)

@@ -34,7 +34,7 @@ import {
 } from "lucide-react"
 import { useToast } from "../hooks/use-toast"
 import { useAuth } from "../context/auth-context"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { formatDate } from "@/lib/dateFormat"
 import axios from "axios"
 import { TaskSubmissionDialog } from "../components/tasks/task-submission-dialog"
@@ -78,7 +78,7 @@ function MyTasks() {
 
     try {
       setIsLoading(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
 
       // Fetch user's tasks
       const tasksResponse = await axios.get(`${API_URL}/users/${storedUser.id}/tasks`, {
@@ -143,7 +143,7 @@ function MyTasks() {
   const handleStartExecution = async (task) => {
     try {
       setActionLoadingId(task._id)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       await axios.put(
         `${API_URL}/tasks/${task._id}`,
         { status: "In Progress" },
@@ -170,7 +170,7 @@ function MyTasks() {
   const handleMarkComplete = async (task) => {
     try {
       setActionLoadingId(task._id)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       await axios.put(
         `${API_URL}/tasks/${task._id}`,
         { status: "Completed", progress: 100 },
@@ -196,7 +196,7 @@ function MyTasks() {
 
   const handleSubmitTask = async (submissionData) => {
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const config = {
         headers: {
           "x-auth-token": token,

@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui
 import { Progress } from "../ui/progress"
 import { CheckCircle2, Clock, AlertTriangle } from "lucide-react"
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from "recharts"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { getDeptColor } from "@/lib/departmentUtils"
 
 export function CompletedTasksStats({ departments = [] }) {
@@ -14,7 +14,7 @@ export function CompletedTasksStats({ departments = [] }) {
   const [error, setError] = useState(false)
 
   useEffect(() => {
-    const token = localStorage.getItem("WorkflowToken")
+    const token = getAuthToken()
     const branch = localStorage.getItem("selectedBranch")
     const headers = { "x-auth-token": token }
     if (branch && branch !== "all") headers["x-branch"] = branch

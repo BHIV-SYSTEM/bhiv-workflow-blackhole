@@ -8,11 +8,9 @@
 
 import axios from 'axios';
 import { isMonitoringV2Enabled } from '../config/flags.js';
+import { getAuthToken } from '../../../lib/api';
 
-export const getAuthToken = () => {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
-};
+export { getAuthToken };
 
 const api = axios.create({
   baseURL: '/api/monitoring-v2',

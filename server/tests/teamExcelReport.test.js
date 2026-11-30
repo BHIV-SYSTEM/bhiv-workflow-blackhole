@@ -248,7 +248,7 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
     expect(res.totalIdleSeconds).toBe(120);
     expect(res.idleTimeFormatted).toBe('0h 2m');
     expect(res.activeSeconds).toBe(60);
-    expect(res.productivityEfficiency).toBe('Moderate Efficiency');
+    expect(res.legacyProductivityEfficiency).toBe('Moderate Efficiency');
   });
 
   test('deduplicates overlapping idle intervals and ignores background browser idle polls alongside desktop agent', () => {

@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Input } from '@/components/ui/input';
-import { dayScore, dayScoreStyle, dayZoneStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
+import { dayScore, dayScoreStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
 import {
   FileText,
   Download,
@@ -35,7 +35,7 @@ import {
 import { format, subDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth } from 'date-fns';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { formatEmployeeId } from '@/lib/employeeId';
 
@@ -109,7 +109,7 @@ export function ReportsGenerator({
   // Fallback fetch if employees prop was not provided (strictly active users)
   const fetchFallbackEmployees = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const response = await axios.get(`${API_URL}/monitoring/team-summary?statusTab=active`, {
         headers: {
@@ -155,7 +155,7 @@ export function ReportsGenerator({
     if (!empId) return;
     setLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const startStr = format(startDate, 'yyyy-MM-dd');
       const endStr = format(endDate, 'yyyy-MM-dd');
@@ -189,7 +189,7 @@ export function ReportsGenerator({
   const fetchTeamReport = async () => {
     setTeamLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const startStr = format(startDate, 'yyyy-MM-dd');
       const endStr = format(endDate, 'yyyy-MM-dd');
@@ -331,9 +331,36 @@ export function ReportsGenerator({
     return Math.round(sum / workedDaysList.length);
   }, [workedDaysList]);
 
-  const teamAvgDayScore = dayScore({
-    dayProductivity: { score: teamReportData?.teamSummary?.teamAvgDayProductivity },
-  });
+  // Prefer the server's overall/summary canonical average; the local average is
+  // only shown when the server did not provide one, and then labelled as derived.
+  const serverAvgScore = reportData?.summary?.dayProductivity?.score
+    ?? reportData?.overallSummary?.dayProductivity?.score
+    ?? reportData?.summary?.avgProductivityScore;
+  const hasServerAvg = serverAvgScore !== undefined && serverAvgScore !== null && !Number.isNaN(Number(serverAvgScore));
+  const avgProductivityScore = hasServerAvg ? Number(serverAvgScore) : avgProductivityWorkedDays;
+  const avgProductivityLabel = hasServerAvg ? 'Day progress' : 'Derived team average';
+  const avgProductivitySource = {
+    dayProductivity: hasServerAvg
+      ? {
+          score: avgProductivityScore,
+          zone: reportData?.summary?.dayProductivity?.zone
+            || reportData?.summary?.dayProductivityZone
+            || reportData?.overallSummary?.dayProductivity?.zone
+            || null,
+        }
+      : {
+          score: avgProductivityWorkedDays,
+          zone: workedDaysList.length > 0 ? undefined : 'none',
+        },
+  };
+
+  const teamAvgProductivitySource = {
+    dayProductivity: {
+      score: teamReportData?.teamSummary?.teamAvgDayProductivity,
+      zone: teamReportData?.teamSummary?.teamAvgDayProductivityZone,
+    },
+  };
+  const teamAvgDayScore = dayScore(teamAvgProductivitySource);
 
   // ==================== INDIVIDUAL EXPORTS ====================
   const exportToExcelCSV = async () => {
@@ -360,7 +387,7 @@ export function ReportsGenerator({
       csv += `Generated On,${format(new Date(), 'yyyy-MM-dd HH:mm:ss')}\n\n`;
 
       const totalActivities = reportData?.dailyMetrics?.reduce((sum, d) => sum + (d.totalActivities || 0), 0) || 0;
-      const avgScore = avgProductivityWorkedDays;
+      const avgScore = avgProductivityScore;
       const totalScreenshots = reportData?.screenshots?.total || 0;
       const flaggedScreenshots = reportData?.screenshots?.flagged || 0;
       const totalAlerts = reportData?.alertStats?.reduce((sum, s) => sum + (s.totalCount || 0), 0) || 0;
@@ -382,7 +409,7 @@ export function ReportsGenerator({
       if (reportData?.dailyMetrics && reportData.dailyMetrics.length > 0) {
         reportData.dailyMetrics.forEach(day => {
           const score = dayScore(day);
-          const eff = dayEfficiencyLabel(score);
+          const eff = dayEfficiencyLabel(score, day?.dayProductivity?.zone || day?.zone);
 
           const activeText = (day.totalActivities > 0 || day.activeSeconds > 0 || day.activeHours > 0)
             ? (day.activeHoursFormatted || `${day.activeHours}h`)
@@ -429,7 +456,7 @@ export function ReportsGenerator({
 
       // Also trigger backend CSV export in background
       try {
-        const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+        const token = getAuthToken();
         axios.post(`${API_URL}/monitoring/export/csv/${empId}`, {
           startDate: startStr,
           endDate: endStr
@@ -453,7 +480,7 @@ export function ReportsGenerator({
     }
     setGenerating(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const startStr = format(startDate, 'yyyy-MM-dd');
       const endStr = format(endDate, 'yyyy-MM-dd');
 
@@ -512,7 +539,7 @@ export function ReportsGenerator({
   const exportTeamToPDF = async () => {
     setGenerating(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const startStr = format(startDate, 'yyyy-MM-dd');
       const endStr = format(endDate, 'yyyy-MM-dd');
 
@@ -571,7 +598,7 @@ export function ReportsGenerator({
       const startStr = format(sDate, 'yyyy-MM-dd');
       const endStr = format(eDate, 'yyyy-MM-dd');
       const isSame = sDate.toDateString() === eDate.toDateString();
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
 
       const res = await axios.post(
         `${API_URL}/monitoring/export/xlsx/team`,
@@ -637,7 +664,7 @@ export function ReportsGenerator({
       const eDay = String(eDate.getDate()).padStart(2, '0');
       const eMonth = String(eDate.getMonth() + 1).padStart(2, '0');
       const dateDisplay = isSame ? `${sDay}/${sMonth}` : `${sDay}/${sMonth} - ${eDay}/${eMonth}`;
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
 
       const res = await axios.post(
         `${API_URL}/monitoring/export/csv/team`,
@@ -701,7 +728,9 @@ export function ReportsGenerator({
         const idle = (m.idleSeconds > 0 || m.totalActivities > 0 || m.activeSeconds > 0) ? (m.idleTimeFormatted || '0h 0m') : '-';
         const keys = m.totalKeystrokes > 0 ? m.totalKeystrokes : '-';
         const mouse = m.totalActivities > 0 ? `${m.avgMouse}%` : '-';
-        const eff = m.totalActivities > 0 ? dayEfficiencyLabel(scorePct) : '-';
+        const eff = m.totalActivities > 0
+          ? dayEfficiencyLabel(scorePct, m.dayProductivity?.zone || m.zone)
+          : '-';
         const group = cleanTeamField(m.performanceGroup);
         csv += `"${empId}","${name}","${dateDisplay}","${aim}","${blocker}","${achievement}",${acts},"${prod}",${rating},"${hours}","${idle}","${keys}","${mouse}","${eff}","${group}"\n`;
       });
@@ -730,7 +759,7 @@ export function ReportsGenerator({
     }
   };
 
-  const getProductivityColor = (score) => dayZoneStyle(score).text;
+  const getProductivityColor = (source) => dayScoreStyle(source).text;
 
   return (
     <div className="space-y-6">
@@ -1253,11 +1282,11 @@ export function ReportsGenerator({
 
                   <div className="text-center p-3 rounded-2xl bg-accent/5 border border-accent/10">
                     <TrendingUp className="h-7 w-7 text-accent mx-auto mb-1.5" />
-                    <p className={`text-2xl font-black flex items-center justify-center gap-1.5 ${getProductivityColor(avgProductivityWorkedDays)}`}>
-                      {avgProductivityWorkedDays}%
-                      <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(avgProductivityWorkedDays).dot}`} />
+                    <p className={`text-2xl font-black flex items-center justify-center gap-1.5 ${getProductivityColor(avgProductivitySource)}`}>
+                      {avgProductivityScore}%
+                      <span className={`h-2.5 w-2.5 rounded-full ${dayScoreStyle(avgProductivitySource).dot}`} />
                     </p>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">Avg Productivity · {dayZoneStyle(avgProductivityWorkedDays).label}</p>
+                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">{avgProductivityLabel} · {dayScoreStyle(avgProductivitySource).label}</p>
                   </div>
 
                   <div className="text-center p-3 rounded-2xl bg-emerald-500/5 border border-emerald-500/10">
@@ -1307,8 +1336,8 @@ export function ReportsGenerator({
                     <tbody className="divide-y divide-border">
                       {reportData.dailyMetrics.map((day) => {
                         const dayProgress = dayScore(day);
-                        const eff = dayEfficiencyLabel(dayProgress);
-                        const effColor = dayZoneStyle(dayProgress).badge;
+                        const eff = dayEfficiencyLabel(dayProgress, day.dayProductivity?.zone || day.zone);
+                        const effColor = dayScoreStyle(day).badge;
 
                         return (
                           <tr key={day.date} className="hover:bg-muted/30 transition-colors">
@@ -1385,12 +1414,12 @@ export function ReportsGenerator({
 
                   <div className="text-center p-3 rounded-2xl bg-primary/5 border border-primary/10">
                     <TrendingUp className="h-6 w-6 text-primary mx-auto mb-1.5" />
-                    <p className={`text-2xl font-black flex items-center justify-center gap-1.5 ${getProductivityColor(teamAvgDayScore)}`}>
+                    <p className={`text-2xl font-black flex items-center justify-center gap-1.5 ${getProductivityColor(teamAvgProductivitySource)}`}>
                       {teamAvgDayScore}%
-                      <span className={`h-2.5 w-2.5 rounded-full ${dayZoneStyle(teamAvgDayScore).dot}`} />
+                      <span className={`h-2.5 w-2.5 rounded-full ${dayScoreStyle(teamAvgProductivitySource).dot}`} />
                     </p>
                     <p className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">
-                      Team Avg Productivity · {dayZoneStyle(teamAvgDayScore).label}
+                      Team Avg Productivity · {dayScoreStyle(teamAvgProductivitySource).label}
                     </p>
                   </div>
 
@@ -1497,7 +1526,7 @@ export function ReportsGenerator({
                         const eMonth = String(eDate.getMonth() + 1).padStart(2, '0');
                         const dateText = isSame ? `${sDay}/${sMonth}` : `${sDay}/${sMonth} - ${eDay}/${eMonth}`;
                         const empIdText = m.employeeId || formatEmployeeId(m.email);
-                        const teamEffLabel = dayEfficiencyLabel(dayScore(m));
+                        const teamEffLabel = dayEfficiencyLabel(dayScore(m), m.dayProductivity?.zone || m.zone);
 
                         return (
                           <tr key={m.id} className="hover:bg-muted/30 transition-colors">
@@ -1580,7 +1609,7 @@ export function ReportsGenerator({
                               {m.totalActivities > 0 ? (
                                 <Badge
                                   variant="outline"
-                                  className={`text-[10px] font-bold ${dayZoneStyle(dayScore(m)).badge}`}
+                                  className={`text-[10px] font-bold ${dayScoreStyle(m).badge}`}
                                 >
                                   {teamEffLabel}
                                 </Badge>

@@ -7,6 +7,7 @@ import { Button } from '../../../../components/ui/button';
 import { Progress } from '../../../../components/ui/progress';
 import AgentStatusCard from '../../../../components/attendance/AgentStatusCard';
 import DeviceSwitchCard from '../../../../components/attendance/DeviceSwitchCard';
+import { dayScore, dayZoneStyle, displayWindowTitle } from '../../../../lib/dayProductivity';
 import {
   Activity,
   CalendarClock,
@@ -48,37 +49,6 @@ const fmtTime = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
-
-const productivityTone = (score) =>
-  ZONE_META[zoneOf(score)].tone;
-
-/**
- * Day-productivity zones: red, yellow, green. No explanation or coaching text
- * is shown to employees — only the colored zone and the percentage.
- */
-const ZONE_META = {
-  green: {
-    label: 'Green',
-    tone: 'text-emerald-600 dark:text-emerald-400',
-    bar: 'bg-emerald-500',
-    badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
-  },
-  yellow: {
-    label: 'Yellow',
-    tone: 'text-amber-600 dark:text-amber-400',
-    bar: 'bg-amber-500',
-    badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30',
-  },
-  red: {
-    label: 'Red',
-    tone: 'text-rose-600 dark:text-rose-400',
-    bar: 'bg-rose-500',
-    badge: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30',
-  },
-};
-
-const zoneOf = (score) =>
-  score >= 80 ? 'green' : score >= 70 ? 'yellow' : 'red';
 
 
 export const WorkSessionPage = () => {
@@ -176,14 +146,11 @@ export const WorkSessionPage = () => {
   const websiteVisits = summary?.websiteVisits || [];
   const recentLogs = summary?.recentLogs || [];
   const hasData = Boolean(summary && (summary.totalLogs > 0 || websiteVisits.length > 0));
-  const productivityScore = Math.min(100, Math.max(0, Number(summary?.avgProductivityScore || 0)));
 
-  const dayProd = summary?.dayProductivity || null;
-  const dayZone = dayProd
-    ? (dayProd.zone || zoneOf(dayProd.score || 0))
-    : zoneOf(summary?.avgProductivityScore || 0);
-  const dayScore = dayProd ? (dayProd.score || 0) : productivityScore;
-  const zoneMeta = ZONE_META[dayZone] || ZONE_META.red;
+  // The canonical server day score is the only progress number on this page.
+  const progress = dayScore(summary);
+  const zoneStyle = dayZoneStyle(progress, summary?.dayProductivity?.zone);
+  const zoneLabel = zoneStyle.label;
 
   return (
     <div className="space-y-6 pb-8">
@@ -388,23 +355,23 @@ export const WorkSessionPage = () => {
                 </p>
               </CardContent>
             </Card>
-            <Card className={`neo-card shadow-lg border-l-4 ${dayZone === 'green' ? 'border-l-emerald-500' : dayZone === 'yellow' ? 'border-l-amber-500' : 'border-l-rose-500'}`}>
+            <Card className={`neo-card shadow-lg border-l-4 ${zoneStyle.dot.replace('bg-', 'border-l-')}`}>
               <CardContent className="pt-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span className="font-medium">Productivity</span>
                   <div className="flex items-center gap-2">
-                    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${zoneMeta.badge}`}>
-                      {zoneMeta.label}
+                    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${zoneStyle.badge}`}>
+                      {zoneLabel}
                     </span>
-                    <div className="h-8 w-8 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-500">
+                    <div className={`h-8 w-8 rounded-lg flex items-center justify-center ${zoneStyle.badge}`}>
                       <TrendingUp className="h-4 w-4" />
                     </div>
                   </div>
                 </div>
-                <div className={`text-2xl font-bold tabular-nums ${zoneMeta.tone}`}>
-                  {dayScore}%
+                <div className={`text-2xl font-bold tabular-nums ${zoneStyle.text}`}>
+                  {progress}%
                 </div>
-                <Progress value={dayScore} className="h-1.5" />
+                <Progress value={progress} className={`h-1.5 ${zoneStyle.bar}`} />
               </CardContent>
             </Card>
 
@@ -441,34 +408,24 @@ export const WorkSessionPage = () => {
                     {hourly.map((h) => {
                       const activity = (h.keystrokes || 0) + (h.mouseEvents || 0);
                       const heightPct = Math.max(6, Math.round((activity / peakActivity) * 100));
-                      const hScore = h.dayScore ?? h.avgProductivity ?? 0;
-                      const hZone = zoneOf(hScore);
-                      const tone = hZone === 'green'
-                        ? 'bg-emerald-500 hover:bg-emerald-400'
-                        : hZone === 'yellow'
-                          ? 'bg-amber-500 hover:bg-amber-400'
-                          : 'bg-rose-400 hover:bg-rose-300';
+                      const hScore = Number(h.dayScore ?? 0);
+                      const hStyle = dayZoneStyle(hScore, hScore > 0 ? null : 'none');
                       return (
                         <div
                           key={h.hour}
                           className="flex-1 min-w-[24px] flex flex-col items-center justify-end h-full gap-1.5 group"
-                          title={`${h.label} — ${fmtInt(h.keystrokes)} keys, ${fmtInt(h.mouseEvents)} mouse, day score ${hScore}% (${hZone})`}
+                          title={`${h.label} — ${fmtInt(h.keystrokes)} keys, ${fmtInt(h.mouseEvents)} mouse, ${hScore}% (${hStyle.label})`}
                         >
-                          <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
+                          <span className={`text-[10px] font-mono tabular-nums ${hStyle.text}`}>
                             {activity > 0 ? `${hScore}%` : ''}
                           </span>
-                          <div className={`w-full max-w-[32px] rounded-t-md transition-colors ${tone}`} style={{ height: `${heightPct}%` }} />
+                          <div className={`w-full max-w-[32px] rounded-t-md transition-colors ${hStyle.dot}`} style={{ height: `${heightPct}%` }} />
                           <span className="text-[10px] text-muted-foreground font-mono">{h.label}</span>
                         </div>
                       );
                     })}
                   </div>
                 )}
-                <div className="flex flex-wrap items-center gap-4 pt-3 text-[11px] text-muted-foreground">
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Green</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Yellow</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-rose-400" /> Red</span>
-                </div>
               </CardContent>
             </Card>
 
@@ -498,7 +455,6 @@ export const WorkSessionPage = () => {
                       >
                         <div className="min-w-0">
                           <p className="font-medium truncate">{v.label}</p>
-                          {v.url && <p className="text-[11px] text-muted-foreground truncate">{v.url}</p>}
                         </div>
                         <div className="text-right shrink-0">
                           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -544,19 +500,14 @@ export const WorkSessionPage = () => {
                         {fmtTime(log.timestamp)}
                       </span>
                       <span className="flex-1 min-w-0 truncate font-medium">
-                        {log.active_application?.name || 'Workspace'}
-                        {log.active_application?.title && (
-                          <span className="text-muted-foreground font-normal"> — {log.active_application.title}</span>
+                        {displayWindowTitle(
+                          log.active_application?.name || 'Workspace',
+                          log.active_application?.title
                         )}
                       </span>
                       <span className="flex items-center gap-3 text-muted-foreground shrink-0 tabular-nums">
                         <span className="flex items-center gap-1"><Keyboard className="h-3 w-3" /> {fmtInt(log.keystroke_count)}</span>
                         <span className="flex items-center gap-1"><MousePointer className="h-3 w-3" /> {fmtInt(log.mouse_event_count)}</span>
-                        {Number(log.productivity_score) > 0 && (
-                          <Badge variant="outline" className={`text-[10px] font-mono ${productivityTone(log.productivity_score)}`}>
-                            {log.productivity_score}%
-                          </Badge>
-                        )}
                       </span>
                     </li>
                   ))}

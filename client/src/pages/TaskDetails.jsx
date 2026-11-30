@@ -602,7 +602,7 @@ import { TaskSubmissionDialog } from "../components/tasks/task-submission-dialog
 import { TaskProgressDialog } from "../components/tasks/TaskProgressDialog"
 import { Skeleton } from "../components/ui/skeleton"
 import { Textarea } from "../components/ui/textarea"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import { formatDate } from "@/lib/dateFormat"
 import { getTaskStatusLabel } from "../lib/taskStatus"
 import ParikshakReviewCard from "../components/submissions/ParikshakReviewCard"
@@ -623,7 +623,7 @@ function TaskDetails() {
   const handleAuthorize = async (action) => {
     try {
       setIsAuthorizing(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       const response = await axios.post(
         `${API_URL}/tasks/${id}/authorize`,
         { action, notes: authNotes },
@@ -653,7 +653,7 @@ function TaskDetails() {
   const handleStartExecution = async () => {
     try {
       setIsAuthorizing(true)
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       await axios.put(
         `${API_URL}/tasks/${id}`,
         { status: "In Progress" },
@@ -683,7 +683,7 @@ function TaskDetails() {
     const fetchTaskDetails = async () => {
       try {
         setIsLoading(true)
-        const token = localStorage.getItem("WorkflowToken")
+        const token = getAuthToken()
         const taskResponse = await axios.get(`${API_URL}/tasks/${id}`, {
           headers: { "x-auth-token": token },
         })
@@ -814,7 +814,7 @@ function TaskDetails() {
 
   const handleSubmitTask = async (submissionData) => {
     try {
-      const token = localStorage.getItem("WorkflowToken")
+      const token = getAuthToken()
       if (!token) {
         toast({
           title: "Authentication Error",

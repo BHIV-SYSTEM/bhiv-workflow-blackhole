@@ -205,7 +205,7 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
       EmployeeActivity.find({
         employee: userId,
         timestamp: { $gte: today, $lt: tomorrow }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count mouse_cadence keystroke_cadence idle_duration productivity_score active_application interval_seconds app_category metadata').lean(),
+      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count mouse_cadence keystroke_cadence idle_duration productivity_score active_application interval_seconds app_category aiEngaged metadata').lean(),
 
       Attendance.find({
         user: userId,
@@ -301,7 +301,7 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const sessionM = Math.floor((resolvedSessionSec % 3600) / 60);
     const sessionHoursFormatted = `${sessionH}h ${sessionM}m`;
 
-    const avgProductivity = unified.avgProductivityScore;
+    const avgProductivity = unified.legacyAvgProductivityScore;
     const avgMouse = unified.avgMouseActivity;
     let efficiencyScore = 0;
     let efficiencyLabel = efficiencyLabelForDay(0, false);
@@ -310,14 +310,15 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     // Canonical red/yellow/green day score — the same value shown in the
     // employee's live progress and the admin daily view. Legacy fields above
     // stay intact for existing consumers.
-    let dayProductivity = { score: 0, zone: 'red' };
+    let dayProductivity = { score: 0, zone: 'none' };
     if (scopedActivities.length > 0) {
       const dayResult = computeDayProductivity(
         [...scopedActivities].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
       );
+      const hasMeaningfulActivity = dayResult.zone !== 'none';
       dayProductivity = { score: dayResult.score, zone: dayResult.zone };
       efficiencyScore = dayResult.score;
-      efficiencyLabel = efficiencyLabelForDay(dayResult.score, true);
+      efficiencyLabel = efficiencyLabelForDay(dayResult.score, hasMeaningfulActivity);
     }
 
     // Task counts

@@ -359,7 +359,7 @@ import { Slider } from "../components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Loader2, Calendar, CheckCircle2, AlertCircle, Upload, X, Image as ImageIcon, MessageSquare, PlusCircle } from 'lucide-react';
-import { api, API_URL } from "../lib/api";
+import { api, API_URL, getAuthToken } from "../lib/api";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { useAuth } from "../context/auth-context";
@@ -399,7 +399,7 @@ function Progress() {
           return;
         }
 
-        const token = localStorage.getItem("WorkflowToken");
+        const token = getAuthToken();
         const headers = token ? { "x-auth-token": token } : {};
   
         // Axios request to get tasks by user ID
@@ -560,7 +560,7 @@ function Progress() {
 
     try {
       setIsSubmitting(true);
-      const token = localStorage.getItem('WorkflowToken');
+      const token = getAuthToken();
       const storedUser = JSON.parse(localStorage.getItem("WorkflowUser") || "null");
       const userId = user?.id || user?._id || storedUser?.id || storedUser?._id;
 

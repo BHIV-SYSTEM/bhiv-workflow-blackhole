@@ -8,6 +8,16 @@ const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
 
+// Real agent version from package.json (bumped with each agent release) so the
+// loopback /status endpoint and heartbeats never report a stale hard-coded value.
+const AGENT_VERSION = (() => {
+  try {
+    return require('../package.json').version || '0.0.0';
+  } catch (e) {
+    return '0.0.0';
+  }
+})();
+
 // Initialize store for persistent data
 const store = new Store();
 
@@ -763,7 +773,7 @@ function startLocalStatusServer() {
         res.end(JSON.stringify({
           status: 'ok',
           loggedIn: !!appState.isLoggedIn,
-          version: '1.0.0',
+          version: AGENT_VERSION,
           // Which backend/database this agent is signed into, so the web app
           // can surface a mismatch instead of silently showing no records.
           backend: apiService ? apiService.getBaseUrl() : null

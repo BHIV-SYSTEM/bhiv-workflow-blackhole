@@ -1,4 +1,4 @@
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 
 // OR use environment variable:
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY
@@ -86,7 +86,7 @@ export async function sendSubscriptionToServer(subscription, userId) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-auth-token": localStorage.getItem("WorkflowToken"),
+        "x-auth-token": getAuthToken(),
       },
       body: JSON.stringify({
         subscription,

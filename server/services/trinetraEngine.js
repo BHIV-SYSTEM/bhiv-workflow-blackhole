@@ -132,11 +132,15 @@ function categorizeActivity(activity, rules) {
 }
 
 function isIdleInterval(activity, idleThresholdSeconds) {
+  // AI-assisted work often produces no keystrokes while the assistant runs.
+  // The agent flags those samples explicitly; they are working time here too.
+  if (activity?.aiEngaged === true) return false;
   return num(activity.idle_duration) >= idleThresholdSeconds;
 }
 
 function hasInput(activity) {
   return (
+    activity?.aiEngaged === true ||
     num(activity.keystroke_count) > 0 ||
     num(activity.mouse_activity_score) >= 10
   );

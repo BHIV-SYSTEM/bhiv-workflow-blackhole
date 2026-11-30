@@ -44,6 +44,8 @@ const engine = require('../services/trinetraEngine');
 // by hand below (see attachDepartments).
 const Department = require('../models/Department');
 const { formatEmployeeId } = require('../utils/employeeId');
+const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
+const { getIstDayBounds } = require('../utils/telemetryMetrics');
 
 const router = express.Router();
 
@@ -290,7 +292,7 @@ async function loadActivities(employeeIds, start, end) {
     timestamp: { $gte: start, $lte: end }
   })
     .select(
-      'employee timestamp keystroke_count mouse_activity_score idle_duration productivity_score ' +
+      'employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration productivity_score aiEngaged ' +
         'active_application app_category task_id interval_seconds'
     )
     .sort({ timestamp: 1 })
@@ -540,7 +542,7 @@ router.get('/telemetry/live', auth, async (req, res) => {
         employee: { $in: employeeIds },
         timestamp: { $gte: rollingCutoff, $lte: end }
       })
-        .select('employee timestamp keystroke_count mouse_event_count mouse_activity_score interval_seconds session_id metadata.source')
+        .select('employee timestamp keystroke_count mouse_event_count mouse_activity_score idle_duration aiEngaged interval_seconds session_id metadata.source')
         .sort({ timestamp: -1 })
         .lean(),
       Attendance.find({
@@ -798,6 +800,54 @@ router.get('/productivity/summary', auth, async (req, res) => {
       ? engine.round(scored.reduce((sum, row) => sum + row.score.score, 0) / scored.length, 1)
       : null;
 
+    // Canonical day progress (same engine as monitoring/reports/work session),
+    // scoped to today in IST regardless of the selected trinetra range.
+    let dayProgress = 0;
+    let dayProductivity = { score: 0, zone: 'none' };
+    try {
+      const { start: todayStart, end: todayEnd } = getIstDayBounds();
+      const scoresByEmployee = new Map();
+      for (let i = 0; i < users.length; i += 10) {
+        const batch = users.slice(i, i + 10);
+        const batchScores = await Promise.all(batch.map(async (employee) => {
+          const logs = await EmployeeActivity.find({
+            employee: employee._id,
+            timestamp: { $gte: todayStart, $lte: todayEnd }
+          })
+            .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+            .sort({ timestamp: 1 })
+            .limit(20000)
+            .lean();
+          const result = computeDayProductivity(logs, { details: false });
+          return {
+            id: String(employee._id),
+            progress: result.score,
+            zone: result.zone
+          };
+        }));
+        batchScores.forEach(({ id, progress, zone }) => scoresByEmployee.set(id, { score: progress, zone }));
+      }
+      const results = [...scoresByEmployee.values()];
+      dayProgress = results.length
+        ? Math.round(results.reduce((sum, item) => sum + item.score, 0) / results.length)
+        : 0;
+      const hasActivity = results.some((item) => item.zone !== 'none');
+      const dayZone = classifyZone(dayProgress, hasActivity);
+      dayProductivity = { score: dayProgress, zone: dayZone };
+      // Keep the canonical number on each row too, so every Trinetra view can
+      // show the same progress as monitoring without a second calculation.
+      rows.forEach((row) => {
+        const id = String(row.employee?._id || row.employee_id || row.employee || '');
+        if (scoresByEmployee.has(id)) {
+          const item = scoresByEmployee.get(id);
+          row.dayProgress = item.score;
+          row.dayProductivity = { score: item.score, zone: item.zone };
+        }
+      });
+    } catch (error) {
+      console.error('[trinetra] canonical day progress failed:', error.message);
+    }
+
     res.json({
       success: true,
       range,
@@ -813,6 +863,8 @@ router.get('/productivity/summary', auth, async (req, res) => {
         scored: scored.length,
         insufficient_data: rows.length - scored.length,
         average_score: teamScore,
+        dayProgress,
+        dayProductivity,
         active_minutes: engine.round(
           rows.reduce((sum, row) => sum + (row.activity.active_minutes || 0), 0),
           1
@@ -860,6 +912,26 @@ router.get('/productivity/employee/:employeeId', auth, async (req, res) => {
 
     const [row] = await buildProductivityRows(settings, users, start, end);
     const activities = await loadActivities([scope.employeeId], start, end);
+
+    // Same canonical day progress used by monitoring and the work session.
+    let dayProgress = { score: 0, zone: 'none' };
+    try {
+      const { start: todayStart, end: todayEnd } = getIstDayBounds();
+      const logs = await EmployeeActivity.find({
+        employee: scope.employeeId,
+        timestamp: { $gte: todayStart, $lte: todayEnd }
+      })
+        .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+        .sort({ timestamp: 1 })
+        .limit(20000)
+        .lean();
+      const result = computeDayProductivity(logs, { details: false });
+      dayProgress = { score: result.score, zone: result.zone };
+    } catch (error) {
+      console.error('[trinetra] employee canonical day progress failed:', error.message);
+    }
+    row.dayProgress = dayProgress.score;
+    row.dayProductivity = dayProgress;
 
     res.json({
       success: true,
@@ -1109,7 +1181,7 @@ async function runAlertEvaluation(options = {}) {
     timestamp: { $gte: start, $lte: end }
   })
     .select(
-      'employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration active_application app_category interval_seconds'
+      'employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged active_application app_category interval_seconds'
     )
     .lean();
   const dayActivitiesByEmployee = new Map();

@@ -21,7 +21,7 @@ import {
   Monitor
 } from 'lucide-react';
 import axios from 'axios';
-import { API_URL } from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 
 export function DailyMonitoringView({
   onSelectEmployee,
@@ -67,7 +67,7 @@ export function DailyMonitoringView({
       setLoading(true);
       setLoadError(null);
       try {
-        const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+        const token = getAuthToken();
         const response = await axios.get(
           `${API_URL}/monitoring/daily-summary?date=${selectedDate}&department=${departmentFilter}&statusTab=${statusTab}`,
           {
@@ -129,7 +129,9 @@ export function DailyMonitoringView({
     if (emp && emp.stillExist === 0) {
       return <Badge variant="outline" className="text-rose-400 border-rose-500/30 bg-rose-500/10 font-semibold text-[11px]">Exited</Badge>;
     }
-    const label = emp ? dayEfficiencyLabel(dayScore(emp)) : efficiency;
+    const label = emp
+      ? dayEfficiencyLabel(dayScore(emp), emp?.dayProductivity?.zone || emp?.zone)
+      : efficiency;
     if (
       label === 'No Activity' ||
       efficiency === 'No Activity' ||
@@ -163,7 +165,12 @@ export function DailyMonitoringView({
   const teamDayScore = dayScore({
     dayProductivity: { score: dailyData.teamMetrics.avgDayProductivity },
   });
-  const teamDayStyle = dayZoneStyle(teamDayScore);
+  const teamDayStyle = dayZoneStyle(
+    teamDayScore,
+    dailyData?.teamMetrics?.dayProductivity?.zone
+      || dailyData?.teamMetrics?.zone
+      || (teamDayScore === 0 ? 'none' : null)
+  );
 
   return (
     <div className="space-y-6">

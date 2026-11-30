@@ -26,6 +26,7 @@ import { Button } from '../ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { Input } from '../ui/input';
 import { formatDate } from '../../lib/dateFormat';
+import { getAuthToken } from '@/lib/api';
 // Fix for default markers in react-leaflet
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -121,7 +122,7 @@ function MapController({ onMapReady, targetLocation }) {
 // Uses backend API to avoid CORS issues in production
 const getDetailedAddress = async (lat, lng) => {
   try {
-    const token = localStorage.getItem("WorkflowToken");
+    const token = getAuthToken();
     const API_URL = import.meta.env.VITE_API_URL || 
       (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
         ? 'https://blackholeworkflow.onrender.com/api'
@@ -241,7 +242,7 @@ const LiveAttendanceMap = ({ attendance }) => {
   useEffect(() => {
     const fetchDiscrepancies = async () => {
       try {
-        const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+        const token = getAuthToken();
         const API_URL = import.meta.env.VITE_API_URL || 
           (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
             ? 'https://blackholeworkflow.onrender.com/api'

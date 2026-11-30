@@ -75,6 +75,9 @@ async function init() {
 
   setupEventListeners();
   updateTodayDateBadge();
+
+  // Prime the stats panel immediately (idle shows 0m until tracking starts).
+  updateStats();
 }
 
 /**
@@ -821,12 +824,13 @@ async function updateStats() {
     }
 
     if (idleTimeEl) {
-      const idle = stats.idleSeconds || 0;
-      if (idle < 60) {
-        idleTimeEl.textContent = `${idle}s`;
-      } else {
-        idleTimeEl.textContent = `${Math.floor(idle / 60)}m ${idle % 60}s`;
-      }
+      // Never show a stale/arbitrary value: floor at 0, force 0 while an AI
+      // assistant is engaged (that counts as work, not idle), and format the
+      // current idle bout as minutes (>=60s) or seconds (<60s).
+      const engaged = !!stats.aiEngaged;
+      let idle = engaged ? 0 : Math.floor(Number(stats.idleSeconds) || 0);
+      if (!Number.isFinite(idle) || idle < 0) idle = 0;
+      idleTimeEl.textContent = idle <= 0 ? '0m' : (idle < 60 ? `${idle}s` : `${Math.floor(idle / 60)}m`);
     }
 
     if (window.electronAPI.getScreenshotStatus) {

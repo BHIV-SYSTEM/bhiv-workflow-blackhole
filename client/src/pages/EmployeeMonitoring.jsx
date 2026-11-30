@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 import axios from 'axios';
-import { api, API_URL } from '@/lib/api';
+import { api, API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { Toaster } from '@/components/ui/toaster';
 
@@ -154,7 +154,7 @@ export function EmployeeMonitoring() {
 
   const fetchEmployeeList = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await axios.get(`${API_URL}/monitoring/employee-list`, {
         headers: {
           'x-auth-token': token,
@@ -188,7 +188,7 @@ export function EmployeeMonitoring() {
     summaryInFlightRef.current = true;
 
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const requestConfig = {
         headers: {
@@ -277,7 +277,7 @@ export function EmployeeMonitoring() {
 
   const fetchDepartments = async () => {
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       const selectedBranch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
       const response = await axios.get(`${API_URL}/departments`, {
         headers: {
@@ -301,7 +301,7 @@ export function EmployeeMonitoring() {
     if (!selectedEmployee) return;
     setActionLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       await axios.post(
         `${API_URL}/monitoring/start/${selectedEmployee._id || selectedEmployee.employeeId}`,
         { intelligentMode },
@@ -327,7 +327,7 @@ export function EmployeeMonitoring() {
     if (!selectedEmployee) return;
     setActionLoading(true);
     try {
-      const token = localStorage.getItem('WorkflowToken') || localStorage.getItem('token');
+      const token = getAuthToken();
       await axios.post(
         `${API_URL}/monitoring/stop/${selectedEmployee._id || selectedEmployee.employeeId}`,
         {},

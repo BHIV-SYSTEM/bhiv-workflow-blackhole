@@ -7,9 +7,8 @@ import { Input } from "../ui/input"
 import { ScrollArea } from "../ui/scroll-area"
 import { Brain, Send, X, Minimize2, Maximize2, Trash2, Bot, User, Loader2, Sparkles, Zap, Maximize, RefreshCw } from "lucide-react"
 import { useToast } from "../../hooks/use-toast"
-import { API_URL } from "@/lib/api"
+import { API_URL, getAuthToken } from "@/lib/api"
 import axios from "axios"
-import { useAuth } from "@/context/auth-context"
 
 const AdminChatbot = () => {
   const [isOpen, setIsOpen] = useState(false)
@@ -27,10 +26,8 @@ const AdminChatbot = () => {
   const [sessionId, setSessionId] = useState(null)
   const messagesEndRef = useRef(null)
   const { toast } = useToast()
-  const { getToken } = useAuth()
-
-  // Get token from localStorage
-  const token = getToken() || localStorage.getItem("WorkflowToken")
+  // Token is read through the single getAuthToken() source
+  const token = getAuthToken()
 
   // Configure axios with auth token - recreate on token change
   const api = axios.create({
