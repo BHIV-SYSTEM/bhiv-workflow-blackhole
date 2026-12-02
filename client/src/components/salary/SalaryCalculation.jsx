@@ -95,20 +95,16 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userRates, holidayHours]);
 
-  const usersWithWorkingHours = useMemo(
-    () => usersData.filter(u => Number.isFinite(u.cumulativeHours) && u.cumulativeHours > 0),
-    [usersData]
-  );
-  const activeUsersCount = usersWithWorkingHours.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
-  const exitedUsersCount = usersWithWorkingHours.filter(u => u.stillExist === 0).length;
+  const activeUsersCount = usersData.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
+  const exitedUsersCount = usersData.filter(u => u.stillExist === 0).length;
   const filteredUsersData = useMemo(() => {
-    const filtered = usersWithWorkingHours.filter(u => {
+    const filtered = usersData.filter(u => {
       if (statusTab === 'active') return u.stillExist === undefined || u.stillExist === 1;
       if (statusTab === 'exited') return u.stillExist === 0;
       return true;
     });
     return sortBySurname(filtered);
-  }, [usersWithWorkingHours, statusTab]);
+  }, [usersData, statusTab]);
 
   const fetchAllUsersHours = async () => {
     if (!startDate || !endDate) return;
@@ -176,7 +172,7 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     }
 
     // Validate that all users with hours have rates
-    const usersWithHours = usersWithWorkingHours;
+    const usersWithHours = usersData.filter(u => u.cumulativeHours > 0);
     const usersWithoutRates = usersWithHours.filter(u => !userRates[u.userId] || parseFloat(userRates[u.userId]) <= 0);
 
     if (usersWithoutRates.length > 0) {
@@ -383,7 +379,7 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     }
 
     // Get users who have rates entered and have working hours
-    const usersToConfirm = usersWithWorkingHours.filter(u => {
+    const usersToConfirm = usersData.filter(u => {
       const rate = parseFloat(userRates[u.userId] || 0);
       return rate > 0 && u.cumulativeHours > 0;
     });
@@ -468,7 +464,7 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
   };
 
   // Get count of users ready to confirm (have rate entered)
-  const usersReadyToConfirm = usersWithWorkingHours.filter(u => {
+  const usersReadyToConfirm = usersData.filter(u => {
     const rate = parseFloat(userRates[u.userId] || 0);
     return rate > 0 && u.cumulativeHours > 0;
   });
@@ -627,7 +623,7 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
                     value="all"
                     className="px-2 py-1 text-xs data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:bg-blue-500 dark:data-[state=active]:text-zinc-950 font-semibold transition-colors"
                   >
-                    All ({usersWithWorkingHours.length})
+                    All ({usersData.length})
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
@@ -736,16 +732,16 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
             )}
 
         {/* Action Buttons */}
-        {usersWithWorkingHours.length > 0 && (
+        {usersData.length > 0 && (
           <div className="flex flex-col sm:flex-row gap-3">
             <Button
               onClick={handleCalculateAllSalaries}
-              disabled={calculating || confirmingAll || !startDate || !endDate || usersWithWorkingHours.length === 0}
+              disabled={calculating || confirmingAll || !startDate || !endDate || usersData.filter(u => u.cumulativeHours > 0).length === 0}
               className="flex-1"
               size="lg"
             >
               <Calculator className="h-4 w-4 mr-2" />
-              {calculating ? 'Calculating & Saving...' : `Calculate & Save All (${usersWithWorkingHours.length})`}
+              {calculating ? 'Calculating & Saving...' : `Calculate & Save All (${usersData.filter(u => u.cumulativeHours > 0).length})`}
             </Button>
             
             {/* Confirm All Button */}
