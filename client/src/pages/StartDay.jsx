@@ -44,6 +44,7 @@ import { useAuth } from '../context/auth-context';
 import EnhancedStartDayDialog from '../components/attendance/EnhancedStartDayDialog';
 import EnhancedAimCompletionDialog from '../components/attendance/EnhancedAimCompletionDialog';
 import api from '../lib/api';
+import { getFreshLocation } from '../lib/geolocation';
 import { formatDate } from '../lib/dateFormat';
 import { toast } from 'react-hot-toast';
 
@@ -52,6 +53,7 @@ const StartDay = () => {
   const [todayStatus, setTodayStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [locationRetryLoading, setLocationRetryLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [location, setLocation] = useState(null);
   const [locationLoading, setLocationLoading] = useState(false);
@@ -152,6 +154,7 @@ const StartDay = () => {
           startTime,
           endTime,
           workLocation: res.workLocation || res.data?.workLocation || 'Office',
+          locationVerificationStatus: res.locationVerificationStatus || res.data?.locationVerificationStatus || null,
           monitoringStatus,
           monitoringConsent,
           activeSessionId,
@@ -273,47 +276,7 @@ const StartDay = () => {
   };
 
   const getCurrentLocation = () => {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error('Geolocation is not supported'));
-        return;
-      }
-
-      setLocationLoading(true);
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const { latitude, longitude, accuracy } = position.coords;
-          
-          try {
-            // Get address from coordinates (you can use a geocoding service)
-            const address = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
-            
-            const locationData = {
-              latitude,
-              longitude,
-              accuracy,
-              address
-            };
-            
-            setLocation(locationData);
-            setLocationLoading(false);
-            resolve(locationData);
-          } catch (error) {
-            setLocationLoading(false);
-            reject(error);
-          }
-        },
-        (error) => {
-          setLocationLoading(false);
-          reject(error);
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 60000
-        }
-      );
-    });
+    return getFreshLocation({ maxAttempts: 1, timeout: 3000 });
   };
 
   const handleStartDay = async () => {
@@ -331,7 +294,8 @@ const StartDay = () => {
       startTime: new Date(),
       message: 'Day started successfully! You are now working.',
       currentHours: 0,
-      workLocation: data.workLocation || 'Office'
+      workLocation: data.workLocationType || data.workLocation || 'Pending',
+      locationVerificationStatus: data.locationVerificationStatus || 'Pending'
     });
 
     // Refresh data
@@ -346,6 +310,28 @@ const StartDay = () => {
       setTimeout(() => {
         window.location.reload();
       }, 2000);
+    }
+  };
+
+  const retryPendingLocationVerification = async () => {
+    if (!user?.id) return;
+    setLocationRetryLoading(true);
+    try {
+      const currentLocation = await getFreshLocation();
+      const response = await api.attendance.retryLocation(user.id, currentLocation);
+      if (response.locationVerificationStatus === 'Pending') {
+        toast(response.message || 'Location accuracy is insufficient. Retrying...', { duration: 5000 });
+      } else {
+        toast.success(response.message || 'Location verified.');
+      }
+      await fetchTodayStatus();
+    } catch (error) {
+      const message = error.code === 1
+        ? 'Location permission is required for verification.'
+        : error.response?.data?.error || error.message || 'Location verification could not be completed.';
+      toast.error(message);
+    } finally {
+      setLocationRetryLoading(false);
     }
   };
 
@@ -388,14 +374,16 @@ const StartDay = () => {
           latitude: locationData.latitude,
           longitude: locationData.longitude,
           address: locationData.address,
-          accuracy: locationData.accuracy
+          accuracy: locationData.accuracy,
+          timestamp: locationData.timestamp
         });
       } catch (attErr) {
         response = await api.post('/enhanced-attendance/end-day', {
           latitude: locationData.latitude,
           longitude: locationData.longitude,
           address: locationData.address,
-          accuracy: locationData.accuracy
+          accuracy: locationData.accuracy,
+          timestamp: locationData.timestamp
         });
       }
 
@@ -658,6 +646,34 @@ const StartDay = () => {
               </CardHeader>
 
               <CardContent className="space-y-6">
+                {todayStatus?.hasStarted && (
+                  <div className={`p-3.5 rounded-xl border text-sm flex items-center justify-between gap-3 ${
+                    todayStatus.locationVerificationStatus === 'Pending'
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                  }`}>
+                    <span>
+                      {todayStatus.locationVerificationStatus === 'Pending'
+                        ? 'Attendance recorded. Location verification pending.'
+                        : todayStatus.locationVerificationStatus === 'Verified' && todayStatus.workLocation === 'Office'
+                          ? 'Office location verified — Blackhole Infiverse LLP.'
+                          : todayStatus.locationVerificationStatus === 'Verified'
+                            ? 'Remote location verified.'
+                            : 'Location verification status unavailable.'}
+                    </span>
+                    {todayStatus.locationVerificationStatus === 'Pending' && !todayStatus.hasEnded && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={retryPendingLocationVerification}
+                        disabled={locationRetryLoading}
+                      >
+                        {locationRetryLoading ? 'Detecting your current location...' : 'Retry verification'}
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {/* Decoupled Monitoring Notice (Milestone 3 - F11) */}
                 {todayStatus?.hasStarted && !todayStatus?.hasEnded && todayStatus?.monitoringStatus === 'Disconnected / Not Monitored' && (
                   <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex items-start gap-3">

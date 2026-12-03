@@ -1,57 +1,19 @@
-const geolib = require('geolib');
-
 class GeolocationService {
   constructor() {
-    // Office coordinates (should be in environment variables) - Blackhole Infiverse LLP Mumbai
     this.officeCoordinates = {
-      latitude: parseFloat(process.env.OFFICE_LAT) || 19.1628987,
-      longitude: parseFloat(process.env.OFFICE_LNG) || 72.8355871
+      latitude: 19.158751,
+      longitude: 72.838696
     };
-    
-    // Default office radius in meters
-    this.officeRadius = parseInt(process.env.OFFICE_RADIUS) || 100;
-    
-    // Multiple office locations support
-    this.officeLocations = this.parseOfficeLocations();
-  }
-
-  /**
-   * Parse multiple office locations from environment variables
-   */
-  parseOfficeLocations() {
-    const locations = [];
-    
-    // Add main office
-    locations.push({
+    this.officeRadius = 1500;
+    this.officeName = 'Blackhole Infiverse LLP';
+    this.officeLocations = [{
       id: 'main',
-      name: 'Main Office',
+      name: this.officeName,
       latitude: this.officeCoordinates.latitude,
       longitude: this.officeCoordinates.longitude,
       radius: this.officeRadius,
-      address: process.env.OFFICE_ADDRESS || 'Main Office Location'
-    });
-
-    // Parse additional office locations
-    const additionalOffices = process.env.ADDITIONAL_OFFICES;
-    if (additionalOffices) {
-      try {
-        const offices = JSON.parse(additionalOffices);
-        offices.forEach((office, index) => {
-          locations.push({
-            id: office.id || `office_${index + 1}`,
-            name: office.name || `Office ${index + 1}`,
-            latitude: parseFloat(office.latitude),
-            longitude: parseFloat(office.longitude),
-            radius: parseInt(office.radius) || this.officeRadius,
-            address: office.address || `Office ${index + 1} Location`
-          });
-        });
-      } catch (error) {
-        console.warn('Failed to parse additional office locations:', error.message);
-      }
-    }
-
-    return locations;
+      address: this.officeName
+    }];
   }
 
   /**
@@ -75,9 +37,11 @@ class GeolocationService {
 
       // Check against all office locations
       const results = this.officeLocations.map(office => {
-        const distance = geolib.getDistance(
-          { latitude: office.latitude, longitude: office.longitude },
-          userCoordinates
+        const distance = this.calculateDistance(
+          office.latitude,
+          office.longitude,
+          userCoordinates.latitude,
+          userCoordinates.longitude
         );
 
         const isWithinRadius = distance <= office.radius;
@@ -135,10 +99,74 @@ class GeolocationService {
    * Calculate distance between two points
    */
   calculateDistance(lat1, lng1, lat2, lng2) {
-    return geolib.getDistance(
-      { latitude: lat1, longitude: lng1 },
-      { latitude: lat2, longitude: lng2 }
+    const radians = (degrees) => degrees * Math.PI / 180;
+    const latitudeDelta = radians(lat2 - lat1);
+    const longitudeDelta = radians(lng2 - lng1);
+    const a = Math.sin(latitudeDelta / 2) ** 2 +
+      Math.cos(radians(lat1)) * Math.cos(radians(lat2)) *
+      Math.sin(longitudeDelta / 2) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  classifyLocation(reading, options = {}) {
+    const pending = (reason, distance = null) => ({
+      classification: 'Pending',
+      verificationStatus: 'Pending',
+      reason,
+      distance,
+      officeName: null
+    });
+
+    if (!reading || typeof reading !== 'object') {
+      return pending('LOCATION_UNAVAILABLE');
+    }
+
+    const latitude = Number(reading.latitude);
+    const longitude = Number(reading.longitude);
+    const accuracy = Number(reading.accuracy);
+    const timestamp = new Date(reading.timestamp).getTime();
+    const now = options.now === undefined ? Date.now() : new Date(options.now).getTime();
+
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return pending('INVALID_COORDINATES');
+    }
+    if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100) {
+      return pending('INSUFFICIENT_ACCURACY');
+    }
+    if (!Number.isFinite(timestamp) || !Number.isFinite(now) ||
+        timestamp < now - 2 * 60 * 1000 || timestamp > now + 30 * 1000) {
+      return pending('STALE_LOCATION');
+    }
+
+    const distance = this.calculateDistance(
+      this.officeCoordinates.latitude,
+      this.officeCoordinates.longitude,
+      latitude,
+      longitude
     );
+    const closestDistance = Math.max(0, distance - accuracy);
+    const furthestDistance = distance + accuracy;
+
+    if (furthestDistance <= this.officeRadius + 0.01) {
+      return {
+        classification: 'Office',
+        verificationStatus: 'Verified',
+        reason: null,
+        distance,
+        officeName: this.officeName
+      };
+    }
+    if (closestDistance > this.officeRadius + 0.01) {
+      return {
+        classification: 'Remote',
+        verificationStatus: 'Verified',
+        reason: null,
+        distance,
+        officeName: null
+      };
+    }
+    return pending('GEOFENCE_BOUNDARY_UNCERTAIN', distance);
   }
 
   /**
@@ -176,6 +204,15 @@ class GeolocationService {
       // Don't expose exact coordinates for security
       hasLocation: true
     }));
+  }
+
+  getOfficeConfiguration() {
+    return {
+      name: this.officeName,
+      latitude: this.officeCoordinates.latitude,
+      longitude: this.officeCoordinates.longitude,
+      radius: this.officeRadius
+    };
   }
 
   /**

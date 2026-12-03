@@ -576,6 +576,14 @@ const procurement = {
 // Attendance API
 //-----------------------------------------------------
 const attendance = {
+  getOfficeGeofence: () => fetchAPI("/attendance/office-geofence"),
+  getPendingLocationReviews: () => fetchAPI("/attendance/location-verification/pending"),
+  correctLocationClassification: (recordId, data) =>
+    fetchAPI(`/attendance/${recordId}/location-classification`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+
   // Start day
   startDay: (userId, attendanceData) =>
     fetchAPI(`/attendance/start-day/${userId}`, {
@@ -588,6 +596,12 @@ const attendance = {
     fetchAPI(`/attendance/end-day/${userId}`, {
       method: "POST",
       body: JSON.stringify(attendanceData),
+    }),
+
+  retryLocation: (userId, locationData) =>
+    fetchAPI(`/attendance/retry-location/${userId}`, {
+      method: "POST",
+      body: JSON.stringify(locationData),
     }),
 
   // Get today's attendance

@@ -210,6 +210,7 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
         endTime: attendance?.endDayTime,
         hoursWorked: attendance?.totalHoursWorked || 0,
         workLocationType: attendance?.workLocationType || 'Office',
+        locationVerificationStatus: attendance?.locationVerificationStatus || null,
         location: attendance?.startDayLocation ? {
           latitude: attendance.startDayLocation.latitude,
           longitude: attendance.startDayLocation.longitude,
@@ -414,6 +415,7 @@ router.get('/start-time-summary', auth, adminAuth, async (req, res) => {
       departmentColor: record.user?.department?.color || 'bg-gray-500',
       startTime: record.startDayTime,
       workLocationType: record.workLocationType || 'Office',
+      locationVerificationStatus: record.locationVerificationStatus || null,
       location: record.startDayLocation?.address || 'N/A',
       source: record.fromAims ? 'AIMS' : 'Start Day'
     }));
@@ -718,6 +720,7 @@ router.get('/dashboard-data', auth, adminAuth, async (req, res) => {
         endTime: attendance?.endDayTime,
         hoursWorked: attendance?.totalHoursWorked || 0,
         workLocationType: attendance?.workLocationType || 'Office',
+        locationVerificationStatus: attendance?.locationVerificationStatus || null,
         workStatus: attendance?.endDayTime ? 'Offline' : (isPresent ? 'Working' : 'Offline'),
         location: attendance?.startDayLocation ? {
           latitude: attendance.startDayLocation.latitude,

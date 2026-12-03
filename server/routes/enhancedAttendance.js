@@ -5,7 +5,8 @@ const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
-const geolib = require('geolib');
+const geolocationService = require('../services/geolocationService');
+const { reverseGeocode } = require('../utils/reverseGeocode');
 const enhancedSalaryCalculator = require('../services/enhancedSalaryCalculator');
 const {
   findDailyProgressStatus,
@@ -13,114 +14,29 @@ const {
   checkTodayAimStatus,
 } = require('../utils/progressValidation');
 
-// Office coordinates from environment variables - Blackhole Infiverse LLP Mumbai
-const OFFICE_COORDINATES = {
-  latitude: parseFloat(process.env.OFFICE_LAT) || 19.1628987,
-  longitude: parseFloat(process.env.OFFICE_LNG) || 72.8355871
-};
-const OFFICE_RADIUS = parseInt(process.env.OFFICE_RADIUS) || 2000; // meters (default 2km)
 const MAX_WORKING_HOURS = parseInt(process.env.MAX_WORKING_HOURS) || 10;
-
-// Helper: Extract client IP address handling reverse proxies and IPv6 mapping
-const getClientIp = (req) => {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    const list = forwarded.split(',');
-    return list[0].trim().replace(/^::ffff:/, '');
-  }
-  return (req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
-};
-
-// Helper: Check if IP is in configured office network or local development
-const isOfficeIp = (ip) => {
-  if (!ip) return false;
-  if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
-  const configured = process.env.OFFICE_IPS || '';
-  if (!configured.trim()) return false;
-  const list = configured.split(',').map(s => s.trim().replace(/^::ffff:/, '')).filter(Boolean);
-  return list.includes(ip);
-};
 
 // Start day with enhanced validation and status tracking
 router.post('/start-day', auth, async (req, res) => {
   try {
-    let { latitude, longitude, address, accuracy, deviceInfo, workFromHome, previousDayProgressReason } = req.body;
+    const {
+      latitude,
+      longitude,
+      accuracy,
+      timestamp,
+      deviceInfo,
+      workFromHome,
+      previousDayProgressReason
+    } = req.body;
     const userId = req.user.id;
-
-    // Detect client device type and IP
-    const clientIp = getClientIp(req);
-    const clientDeviceType = (deviceInfo?.deviceType || '').toLowerCase();
-    const isDesktop = clientDeviceType === 'desktop' || (!/mobile|android|iphone|ipad/i.test(req.headers['user-agent'] || ''));
-    const onOfficeNetwork = isOfficeIp(clientIp);
-
-    // Get user's location restrictions
-    const userTag = await UserTag.findOne({ user: userId });
-    let allowedRadius = OFFICE_RADIUS;
-    let allowRemote = false;
-    let strictLocationCheck = true;
-
-    if (userTag?.locationRestrictions) {
-      allowedRadius = userTag.locationRestrictions.officeRadius || OFFICE_RADIUS;
-      allowRemote = userTag.locationRestrictions.allowRemote || false;
-      strictLocationCheck = userTag.locationRestrictions.strictLocationCheck !== false;
-    }
-
-    let workLocationType = 'Office';
-    let locationValidated = false;
-
-    // Location validation: Desktop Office Network Fast-Path vs Mobile/Laptop GPS
-    if (workFromHome) {
-      if (!allowRemote) {
-        return res.status(400).json({
-          success: false,
-          error: 'Work from home is not allowed for your account'
-        });
-      }
-      workLocationType = 'Home';
-      locationValidated = true;
-    } else if (isDesktop && onOfficeNetwork) {
-      // ✅ DESKTOP FAST-PATH: Verified via Office IP/LAN (no physical GPS required)
-      workLocationType = 'Office';
-      locationValidated = true;
-      if (!latitude || !longitude) {
-        latitude = OFFICE_COORDINATES.latitude;
-        longitude = OFFICE_COORDINATES.longitude;
-      }
-      if (!address) {
-        address = 'Blackhole Infiverse LLP Office (Desktop LAN/Wi-Fi)';
-      }
-      console.log(`🖥️ Desktop user ${userId} verified via Office Network IP (${clientIp})`);
-    } else {
-      // Mobile, Laptop, or Non-office Desktop: MUST pass GPS Location check
-      if (!latitude || !longitude) {
-        return res.status(400).json({ 
-          success: false,
-          error: isDesktop
-            ? 'Desktop not on office network. Connect to Office Wi-Fi/LAN, allow location, or select Work From Home.'
-            : 'Geolocation data required. Please allow location access on your mobile device/laptop.',
-          code: 'LOCATION_REQUIRED'
-        });
-      }
-
-      const distanceFromOffice = geolib.getDistance(
-        { latitude: OFFICE_COORDINATES.latitude, longitude: OFFICE_COORDINATES.longitude },
-        { latitude, longitude }
-      );
-
-      if (distanceFromOffice > allowedRadius) {
-        return res.status(400).json({
-          success: false,
-          error: `You must be within ${allowedRadius}m of office to start your day`,
-          distance: distanceFromOffice,
-          allowedRadius,
-          officeAddress: "Blackhole Infiverse LLP, Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra 400104",
-          userLocation: { latitude, longitude, address },
-          showWorkFromHomeOption: allowRemote
-        });
-      }
-
-      workLocationType = 'Office';
-      locationValidated = true;
+    const reading = { latitude, longitude, accuracy, timestamp };
+    const locationResult = geolocationService.classifyLocation(reading);
+    if (workFromHome === true && locationResult.classification === 'Office') {
+      return res.status(400).json({
+        success: false,
+        error: 'Your verified location is inside the office geofence and cannot be changed to remote.',
+        code: 'LOCATION_CLASSIFICATION_OVERRIDE'
+      });
     }
 
     const today = new Date();
@@ -162,22 +78,49 @@ router.post('/start-day', auth, async (req, res) => {
     }
 
     const startTime = new Date();
+    const rejectedLocationReasons = [
+      'LOCATION_UNAVAILABLE',
+      'INVALID_COORDINATES',
+      'INSUFFICIENT_ACCURACY',
+      'STALE_LOCATION'
+    ];
+    const hasUsableCoordinates = !rejectedLocationReasons.includes(locationResult.reason);
+    const startDayLocation = {
+      address: locationResult.classification === 'Office'
+        ? geolocationService.officeName
+        : locationResult.classification === 'Pending'
+          ? 'Location verification pending'
+          : 'Remote location'
+    };
+    if (hasUsableCoordinates) {
+      startDayLocation.latitude = Number(latitude);
+      startDayLocation.longitude = Number(longitude);
+      startDayLocation.accuracy = Number(accuracy);
+      startDayLocation.timestamp = new Date(timestamp);
+    }
+    if (locationResult.classification === 'Remote' && hasUsableCoordinates) {
+      try {
+        const geocode = await reverseGeocode(startDayLocation.latitude, startDayLocation.longitude);
+        startDayLocation.address = geocode?.city || geocode?.area || geocode?.state || 'Remote location';
+      } catch (geocodeError) {
+        console.warn('Remote locality lookup failed:', geocodeError.message);
+      }
+    }
+    const workLocationType = locationResult.classification;
     const startDayData = {
       user: userId,
       date: today,
       startDayTime: startTime,
-      startDayLocation: {
-        latitude,
-        longitude,
-        address,
-        accuracy
-      },
+      startDayLocation,
+      workLocationType,
+      locationVerificationStatus: locationResult.verificationStatus,
+      locationVerificationReason: locationResult.reason,
+      locationDistanceFromOffice: locationResult.distance,
       startDayDevice: {
         userAgent: req.headers['user-agent'],
         ipAddress: req.ip,
         deviceType: deviceInfo?.deviceType || 'Unknown'
       },
-      workLocationType: workLocationType, // Office or Home
       source: 'StartDay',
       status: 'Present',
       isPresent: true,
@@ -201,7 +144,9 @@ router.post('/start-day', auth, async (req, res) => {
         userId,
         userName: req.user.name,
         startTime,
-        location: { latitude, longitude, address }
+        location: { address: startDayLocation.address },
+        workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus
       });
     }
 
@@ -213,7 +158,13 @@ router.post('/start-day', auth, async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Day started successfully!',
+      message: locationResult.verificationStatus === 'Pending'
+        ? 'Attendance recorded. Location verification pending.'
+        : locationResult.classification === 'Office'
+          ? 'Office location verified — Blackhole Infiverse LLP.'
+          : 'Remote location verified.',
+      workLocationType,
+      locationVerificationStatus: locationResult.verificationStatus,
       hasAimToday: aimStatus.hasAimToday,
       aimReminder: aimStatus.aimReminder,
       aimReminderMessage: aimStatus.aimReminder ? aimStatus.aimReminderMessage : null,
@@ -221,7 +172,9 @@ router.post('/start-day', auth, async (req, res) => {
       data: {
         attendanceId: attendanceRecord._id,
         startTime,
-        location: { latitude, longitude, address },
+        location: startDayLocation,
+        workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus,
         status: attendanceRecord.status,
         canEndDay: true,
         hasAimToday: aimStatus.hasAimToday,

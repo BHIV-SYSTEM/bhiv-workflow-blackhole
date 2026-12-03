@@ -22,7 +22,8 @@ const dailyAttendanceSchema = new mongoose.Schema({
     latitude: Number,
     longitude: Number,
     address: String,
-    accuracy: Number
+    accuracy: Number,
+    timestamp: Date
   },
   startDayDevice: {
     userAgent: String,
@@ -38,7 +39,8 @@ const dailyAttendanceSchema = new mongoose.Schema({
     latitude: Number,
     longitude: Number,
     address: String,
-    accuracy: Number
+    accuracy: Number,
+    timestamp: Date
   },
   endDayDevice: {
     userAgent: String,
@@ -252,10 +254,23 @@ const dailyAttendanceSchema = new mongoose.Schema({
   // Work Location Type
   workLocationType: {
     type: String,
-    enum: ['Office', 'Home', 'Remote', 'Hybrid'],
+    enum: ['Office', 'Home', 'Remote', 'Hybrid', 'Pending'],
     default: 'Office',
     index: true
   },
+  locationVerificationStatus: {
+    type: String,
+    enum: ['Verified', 'Pending']
+  },
+  locationVerificationReason: String,
+  locationDistanceFromOffice: Number,
+  locationClassificationAudit: [{
+    previousClassification: String,
+    classification: { type: String, enum: ['Office', 'Remote'] },
+    reason: { type: String, required: true, maxlength: 500 },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    updatedAt: { type: Date, default: Date.now }
+  }],
   
   // Separate hours tracking for office and remote work
   officeHours: {

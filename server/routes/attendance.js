@@ -5,7 +5,6 @@ const multer = require('multer');
 const ExcelJS = require('exceljs');
 const XLSX = require('xlsx');
 const fs = require('fs');
-const geolib = require('geolib');
 const Attendance = require('../models/Attendance');
 const User = require('../models/User');
 const UserTag = require('../models/UserTag');
@@ -14,6 +13,7 @@ const adminAuth = require('../middleware/adminAuth');
 const DailyAttendance = require('../models/DailyAttendance');
 const DeviceSession = require('../models/DeviceSession');
 const { reverseGeocode } = require('../utils/reverseGeocode');
+const geolocationService = require('../services/geolocationService');
 const {
   findDailyProgressStatus,
   validateAndRecordMissedProgressReason,
@@ -62,48 +62,76 @@ const upload = multer({
   }
 });
 
-// Office coordinates - Blackhole Infiverse LLP Mumbai
-// Address: Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra
-const OFFICE_COORDINATES = {
-  latitude: parseFloat(process.env.OFFICE_LAT) || 19.158900,
-  longitude: parseFloat(process.env.OFFICE_LNG) || 72.838645
-};
-const OFFICE_RADIUS = parseInt(process.env.OFFICE_RADIUS) || 2000; // meters
 const MAX_WORKING_HOURS = parseInt(process.env.MAX_WORKING_HOURS) || 10;
 const AUTO_END_DAY_ENABLED = process.env.AUTO_END_DAY_ENABLED === 'true';
-const OFFICE_ADDRESS = 'Blackhole Infiverse LLP, Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra';
 
-// Helper: Extract client IP address handling reverse proxies and IPv6 mapping
-const getClientIp = (req) => {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
-    const list = forwarded.split(',');
-    return list[0].trim().replace(/^::ffff:/, '');
+router.get('/office-geofence', auth, (req, res) => {
+  res.json(geolocationService.getOfficeConfiguration());
+});
+
+const getStartLocationDetails = async (reading, result) => {
+  const unusableReasons = new Set([
+    'LOCATION_UNAVAILABLE',
+    'INVALID_COORDINATES',
+    'INSUFFICIENT_ACCURACY',
+    'STALE_LOCATION'
+  ]);
+  const hasUsableCoordinates = Boolean(reading) && !unusableReasons.has(result.reason);
+  const location = {
+    address: result.classification === 'Office'
+      ? geolocationService.officeName
+      : result.classification === 'Pending'
+        ? 'Location verification pending'
+        : 'Remote location'
+  };
+
+  if (hasUsableCoordinates) {
+    location.latitude = Number(reading.latitude);
+    location.longitude = Number(reading.longitude);
+    location.accuracy = Number(reading.accuracy);
+    location.timestamp = new Date(reading.timestamp);
   }
-  return (req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+
+  if (result.classification === 'Remote' && hasUsableCoordinates) {
+    try {
+      const geocode = await reverseGeocode(location.latitude, location.longitude);
+      location.address = geocode?.city || geocode?.area || geocode?.state || 'Remote location';
+    } catch (error) {
+      console.warn('Remote locality lookup failed:', error.message);
+    }
+  }
+  return location;
 };
 
-// Helper: Check if IP is in configured office network or local development
-const isOfficeIp = (ip) => {
-  if (!ip) return false;
-  if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') return true;
-  const configured = process.env.OFFICE_IPS || '';
-  if (!configured.trim()) return false;
-  const list = configured.split(',').map(s => s.trim().replace(/^::ffff:/, '')).filter(Boolean);
-  return list.includes(ip);
+const canAccessEmployeeAttendance = async (req, userId) => {
+  if (String(req.user.id) === String(userId)) return true;
+  if (!['Admin', 'Manager'].includes(req.user.role)) return false;
+
+  const [actor, employee] = await Promise.all([
+    User.findById(req.user.id).select('tenantId').lean(),
+    User.findById(userId).select('tenantId').lean()
+  ]);
+  return Boolean(actor && employee && actor.tenantId === employee.tenantId);
 };
 
 // Simple start day route for backward compatibility (used by test and simple clients)
 router.post('/start', auth, async (req, res) => {
   try {
     const userId = req.user.id; // Get userId from auth token
-    const { location, notes, latitude, longitude, address, accuracy, workFromHome, homeLocation } = req.body;
-    
-    // Extract coordinates - support both direct and nested location formats
-    const finalLatitude = latitude || (location && location.latitude);
-    const finalLongitude = longitude || (location && location.longitude);
-    const finalAddress = address || (location && location.address) || 'Location not specified';
-    const isWorkFromHome = workFromHome || (location && location.type === 'home');
+    const { location, notes, latitude, longitude, accuracy, timestamp, workFromHome } = req.body;
+    const reading = {
+      latitude: latitude ?? location?.latitude,
+      longitude: longitude ?? location?.longitude,
+      accuracy: accuracy ?? location?.accuracy,
+      timestamp: timestamp ?? location?.timestamp
+    };
+    const locationResult = geolocationService.classifyLocation(reading);
+    if (workFromHome && locationResult.classification === 'Office') {
+      return res.status(400).json({
+        error: 'Your verified location is inside the office geofence and cannot be changed to remote.',
+        code: 'LOCATION_CLASSIFICATION_OVERRIDE'
+      });
+    }
     
     // Get today's date range
     const today = new Date();
@@ -127,19 +155,18 @@ router.post('/start', auth, async (req, res) => {
     }
 
     const startTime = new Date();
-    const workLocation = isWorkFromHome ? 'Home' : 'Office';
+    const startLocation = await getStartLocationDetails(reading, locationResult);
+    const workLocationType = locationResult.classification;
 
     if (existingRecord) {
       // Update existing record (restart after end-day)
       existingRecord.startDayTime = startTime;
       existingRecord.endDayTime = null;
-      existingRecord.startDayLocation = { 
-        latitude: finalLatitude, 
-        longitude: finalLongitude, 
-        address: finalAddress, 
-        accuracy 
-      };
-      existingRecord.workLocation = workLocation;
+      existingRecord.startDayLocation = startLocation;
+      existingRecord.workLocationType = workLocationType;
+      existingRecord.locationVerificationStatus = locationResult.verificationStatus;
+      existingRecord.locationVerificationReason = locationResult.reason;
+      existingRecord.locationDistanceFromOffice = locationResult.distance;
       existingRecord.notes = notes || existingRecord.notes;
       await existingRecord.save();
     } else {
@@ -149,13 +176,11 @@ router.post('/start', auth, async (req, res) => {
         user: userId,
         date: today,
         startDayTime: startTime,
-        startDayLocation: {
-          latitude: finalLatitude,
-          longitude: finalLongitude, 
-          address: finalAddress,
-          accuracy
-        },
-        workLocation,
+        startDayLocation: startLocation,
+        workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus,
+        locationVerificationReason: locationResult.reason,
+        locationDistanceFromOffice: locationResult.distance,
         notes,
         officeHours: 0,
         remoteHours: 0,
@@ -164,18 +189,24 @@ router.post('/start', auth, async (req, res) => {
         activities: [{
           type: 'StartDay',
           timestamp: startTime,
-          location: { latitude: finalLatitude, longitude: finalLongitude, address: finalAddress },
+          location: startLocation,
           source: 'StartDay'
         }]
       });
       await existingRecord.save();
     }
 
-    console.log(`✅ User ${userId} started work day at ${startTime} (${workLocation})`);
+    console.log(`User ${userId} started work day (${workLocationType}; ${locationResult.verificationStatus})`);
     
     return res.status(200).json({
       success: true,
-      message: 'Work day started successfully',
+      message: locationResult.verificationStatus === 'Pending'
+        ? 'Attendance recorded. Location verification pending.'
+        : locationResult.classification === 'Office'
+          ? 'Office location verified — Blackhole Infiverse LLP.'
+          : 'Remote location verified.',
+      workLocationType,
+      locationVerificationStatus: locationResult.verificationStatus,
       attendance: existingRecord,
       startTime: existingRecord.startDayTime
     });
@@ -188,22 +219,31 @@ router.post('/start', auth, async (req, res) => {
   }
 });
 
-// Enhanced start day with geolocation validation and work from home option
+// Enhanced Start Day; the backend owns location classification.
 router.post('/start-day/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
-    let { latitude, longitude, address, accuracy, workFromHome, homeLocation, deviceInfo, monitoringConsent = false, deviceId: explicitDeviceId, previousDayProgressReason } = req.body;
+    const {
+      latitude,
+      longitude,
+      accuracy,
+      timestamp,
+      workFromHome,
+      deviceInfo,
+      monitoringConsent = false,
+      deviceId: explicitDeviceId,
+      previousDayProgressReason
+    } = req.body;
+    const reading = { latitude, longitude, accuracy, timestamp };
+    const locationResult = geolocationService.classifyLocation(reading);
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (!await canAccessEmployeeAttendance(req, userId)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
-    // Detect client device type and office network IP
-    const clientIp = getClientIp(req);
     const clientDeviceType = (deviceInfo?.deviceType || '').toLowerCase();
     const isDesktop = clientDeviceType === 'desktop' || (!/mobile|android|iphone|ipad/i.test(req.headers['user-agent'] || ''));
-    const onOfficeNetwork = isOfficeIp(clientIp);
 
     // A laptop/PC workday requires a signed-in V1 desktop agent with a fresh
     // heartbeat. Phone workdays can start without an agent.
@@ -227,42 +267,12 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       }
     }
 
-    // If Desktop on Office Network, physical GPS is not required
-    if (isDesktop && onOfficeNetwork && !workFromHome) {
-      if (latitude === undefined || latitude === null || longitude === undefined || longitude === null) {
-        latitude = OFFICE_COORDINATES.latitude;
-        longitude = OFFICE_COORDINATES.longitude;
-      }
-      if (!address) {
-        address = 'Blackhole Infiverse LLP Office (Desktop LAN/Wi-Fi)';
-      }
-    } else if (!workFromHome) {
-      // Validate geolocation for mobile, laptop, or non-office devices
-      if (latitude === undefined || latitude === null || longitude === undefined || longitude === null) {
-        return res.status(400).json({ 
-          error: isDesktop 
-            ? 'Desktop not on office network. Connect to Office Wi-Fi/LAN, allow location, or select Work From Home.'
-            : 'Geolocation data required. Please allow location access on your mobile device/laptop.',
-          code: 'LOCATION_REQUIRED'
-        });
-      }
-    }
-    
-    let latNum = parseFloat(latitude);
-    let lngNum = parseFloat(longitude);
-    if (!isNaN(latNum) && !isNaN(lngNum)) {
-      latitude = latNum;
-      longitude = lngNum;
-    } else if (!workFromHome && !(isDesktop && onOfficeNetwork)) {
-      return res.status(400).json({ 
-        error: 'Invalid geolocation coordinates',
-        code: 'LOCATION_REQUIRED'
+    if (workFromHome === true && locationResult.classification === 'Office') {
+      return res.status(400).json({
+        error: 'Your verified location is inside the office geofence and cannot be changed to remote.',
+        code: 'LOCATION_CLASSIFICATION_OVERRIDE'
       });
     }
-
-    const formattedCoords = (latitude !== undefined && longitude !== undefined) 
-      ? `${Number(latitude).toFixed(6)}, ${Number(longitude).toFixed(6)}` 
-      : 'Office Coordinates';
     
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -298,82 +308,9 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       });
     }
     
-    let workLocationType = 'Office';
-    let locationValidated = false;
-    
-    if (workFromHome) {
-      // Work from home - lock the location and get exact address
-      workLocationType = 'Home';
-      locationValidated = true;
-      
-      // If address is not provided or is generic, reverse geocode to get exact address
-      let wfhAddress = address;
-      if (!wfhAddress || wfhAddress === 'Work From Home' || wfhAddress.toLowerCase().includes('work from home')) {
-        try {
-          const geocodeResult = await reverseGeocode(latitude, longitude);
-          // Always use the full address from geocoding result
-          wfhAddress = (geocodeResult && (geocodeResult.fullAddress || geocodeResult.displayName)) || formattedCoords;
-          console.log(`📍 User ${userId} starting work from home at: ${wfhAddress} (${latitude}, ${longitude})`);
-        } catch (error) {
-          console.warn(`⚠️ Reverse geocoding failed for WFH location: ${error.message}`);
-          // Always provide coordinates as fallback address
-          wfhAddress = formattedCoords;
-          console.log(`📍 User ${userId} starting work from home at coordinates: ${wfhAddress}`);
-        }
-      } else {
-        console.log(`📍 User ${userId} starting work from home at: ${wfhAddress} (${latitude}, ${longitude})`);
-      }
-      // Update address variable for later use
-      address = wfhAddress;
-    } else if (isDesktop && onOfficeNetwork) {
-      // ✅ DESKTOP FAST-PATH: Verified via Office IP/LAN
-      workLocationType = 'Office';
-      locationValidated = true;
-      console.log(`🖥️ Desktop user ${userId} verified via Office Network IP (${clientIp})`);
-    } else {
-      // Check if user is within office radius (Mobile, Laptop, or remote desktop)
-      const distance = geolib.getDistance(
-        { latitude: OFFICE_COORDINATES.latitude, longitude: OFFICE_COORDINATES.longitude },
-        { latitude, longitude }
-      );
-      
-      if (distance > OFFICE_RADIUS) {
-        return res.status(400).json({
-          error: `You must be within ${OFFICE_RADIUS}m of office premises to start your day (current distance: ${distance}m).`,
-          distance: distance,
-          allowedRadius: OFFICE_RADIUS,
-          officeAddress: OFFICE_ADDRESS,
-          officeCoordinates: OFFICE_COORDINATES,
-          code: 'LOCATION_TOO_FAR',
-          suggestion: 'Either go to office or select "Work From Home" option'
-        });
-      }
-      
-      workLocationType = 'Office';
-      locationValidated = true;
-      
-      console.log(`🏢 User ${userId} starting work from office at distance: ${distance}m`);
-    }
-    
     const startTime = new Date();
-    
-    // Always reverse geocode to get detailed address (for both office and WFH)
-    let finalAddress = address;
-    if (!finalAddress || finalAddress === 'Work From Home' || finalAddress === 'Office Location' || finalAddress.toLowerCase().includes('work from home')) {
-      try {
-        const geocodeResult = await reverseGeocode(latitude, longitude);
-        finalAddress = (geocodeResult && (geocodeResult.fullAddress || geocodeResult.displayName)) || formattedCoords;
-        console.log(`📍 User ${userId} location geocoded: ${finalAddress} (${latitude}, ${longitude})`);
-      } catch (error) {
-        console.warn(`⚠️ Reverse geocoding failed: ${error.message}`);
-        // Fallback to coordinates if geocoding fails
-        finalAddress = formattedCoords;
-        console.log(`📍 User ${userId} using coordinates as address fallback: ${finalAddress}`);
-      }
-    } else {
-      // Use provided address as-is
-      console.log(`📍 User ${userId} using provided address: ${finalAddress}`);
-    }
+    const startLocation = await getStartLocationDetails(reading, locationResult);
+    const workLocationType = locationResult.classification;
     
     // Create or update attendance record
     let attendanceRecord;
@@ -385,13 +322,17 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       existingRecord.hoursWorked = 0;
       existingRecord.overtimeHours = 0;
       existingRecord.breakTime = 0;
-      existingRecord.startDayLocation = { latitude, longitude, address: finalAddress, accuracy };
+      existingRecord.startDayLocation = startLocation;
+      existingRecord.workLocationType = workLocationType;
+      existingRecord.locationVerificationStatus = locationResult.verificationStatus;
+      existingRecord.locationVerificationReason = locationResult.reason;
+      existingRecord.locationDistanceFromOffice = locationResult.distance;
       existingRecord.isPresent = true;
       existingRecord.source = 'StartDay';
       existingRecord.spamStatus = 'Valid';
       existingRecord.autoEnded = false;
       attendanceRecord = existingRecord;
-      try { await attendanceRecord.save(); } catch (e) { console.warn('attendanceRecord.save failed:', e.message); }
+      await attendanceRecord.save();
     } else {
       // Create new Attendance with branch
       const selectedBranch = req.headers['x-branch'] || req.query.branch || req.user?.branch || 'blackhole_mumbai';
@@ -399,7 +340,11 @@ router.post('/start-day/:userId', auth, async (req, res) => {
         user: userId,
         date: today,
         startDayTime: startTime,
-        startDayLocation: { latitude, longitude, address: finalAddress, accuracy },
+        startDayLocation: startLocation,
+        workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus,
+        locationVerificationReason: locationResult.reason,
+        locationDistanceFromOffice: locationResult.distance,
         isPresent: true,
         source: 'StartDay',
         spamStatus: 'Valid',
@@ -418,8 +363,11 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     let dailyRecord;
     if (existingDailyRecord) {
       existingDailyRecord.startDayTime = startTime;
-      existingDailyRecord.startDayLocation = { latitude, longitude, address: finalAddress, accuracy };
+      existingDailyRecord.startDayLocation = startLocation;
       existingDailyRecord.workLocationType = workLocationType;
+      existingDailyRecord.locationVerificationStatus = locationResult.verificationStatus;
+      existingDailyRecord.locationVerificationReason = locationResult.reason;
+      existingDailyRecord.locationDistanceFromOffice = locationResult.distance;
       existingDailyRecord.isPresent = true;
       existingDailyRecord.status = 'Present';
       existingDailyRecord.source = 'StartDay';
@@ -432,13 +380,11 @@ router.post('/start-day/:userId', auth, async (req, res) => {
         user: userId,
         date: today,
         startDayTime: startTime,
-        startDayLocation: {
-          latitude,
-          longitude,
-          address: finalAddress || (workFromHome ? 'Work From Home' : 'Office Location'),
-          accuracy
-        },
+        startDayLocation: startLocation,
         workLocationType: workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus,
+        locationVerificationReason: locationResult.reason,
+        locationDistanceFromOffice: locationResult.distance,
         isPresent: true,
         status: 'Present',
         source: 'StartDay',
@@ -536,7 +482,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
         workSession.totalBreakTime = 0;
         workSession.status = 'active';
         workSession.workLocation = workLocationType;
-        workSession.startLocation = { latitude, longitude, address: finalAddress, accuracy };
+        workSession.startLocation = startLocation;
       } else {
         workSession = new WorkSession({
           employee: userId,
@@ -547,7 +493,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
           status: 'active',
           totalBreakTime: 0,
           workLocation: workLocationType,
-          startLocation: { latitude, longitude, address: finalAddress, accuracy }
+          startLocation
         });
       }
       await workSession.save();
@@ -583,8 +529,9 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       req.io.emit('attendance:day-started', {
         userId,
         startTime,
-        location: { latitude, longitude, address: finalAddress },
+        location: { address: startLocation.address },
         workLocationType,
+        locationVerificationStatus: locationResult.verificationStatus,
         monitoringStatus,
         monitoringConsent: Boolean(monitoringConsent),
         activeSessionId: attendanceRecord.activeSessionId || null
@@ -602,11 +549,17 @@ router.post('/start-day/:userId', auth, async (req, res) => {
 
     res.json({
       success: true,
-      message: `Day started successfully${workFromHome ? ' from home' : ' from office'}!`,
+      message: locationResult.verificationStatus === 'Pending'
+        ? 'Attendance recorded. Location verification pending.'
+        : locationResult.classification === 'Office'
+          ? 'Office location verified — Blackhole Infiverse LLP.'
+          : 'Remote location verified.',
       startTime,
       attendanceId: attendanceRecord._id,
-      location: { latitude, longitude, address: finalAddress },
+      location: startLocation,
       workLocationType,
+      locationVerificationStatus: locationResult.verificationStatus,
+      locationVerificationReason: locationResult.reason,
       attendance: attendanceRecord,
       workday: dailyRecord,
       monitoringConsent: Boolean(monitoringConsent),
@@ -616,10 +569,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       aimReminder: aimStatus.aimReminder,
       aimReminderMessage: aimStatus.aimReminder ? aimStatus.aimReminderMessage : null,
       previousDayReasonRecorded: Boolean(prevProgressCheck.recordedReason),
-      distanceFromOffice: workFromHome ? null : geolib.getDistance(
-        { latitude: OFFICE_COORDINATES.latitude, longitude: OFFICE_COORDINATES.longitude },
-        { latitude, longitude }
-      )
+      distanceFromOffice: locationResult.distance
     });
     
   } catch (error) {
@@ -633,14 +583,207 @@ router.post('/start-day/:userId', auth, async (req, res) => {
   }
 });
 
+router.post('/retry-location/:userId', auth, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    if (!await canAccessEmployeeAttendance(req, userId)) {
+      return res.status(403).json({ error: 'Not authorized for this employee attendance record' });
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const record = await Attendance.findOne({
+      user: userId,
+      date: { $gte: today, $lt: tomorrow },
+      startDayTime: { $ne: null },
+      endDayTime: null,
+      locationVerificationStatus: 'Pending'
+    }).sort({ startDayTime: -1 });
+
+    if (!record) {
+      return res.status(404).json({ error: 'No open attendance record is pending location verification' });
+    }
+
+    const reading = {
+      latitude: req.body.latitude,
+      longitude: req.body.longitude,
+      accuracy: req.body.accuracy,
+      timestamp: req.body.timestamp
+    };
+    const result = geolocationService.classifyLocation(reading);
+    const startLocation = await getStartLocationDetails(reading, result);
+    record.startDayLocation = startLocation;
+    record.workLocationType = result.classification;
+    record.locationVerificationStatus = result.verificationStatus;
+    record.locationVerificationReason = result.reason;
+    record.locationDistanceFromOffice = result.distance;
+    await record.save();
+
+    const dailyRecord = await DailyAttendance.findOne({ user: userId, date: record.date });
+    if (dailyRecord) {
+      dailyRecord.startDayLocation = startLocation;
+      dailyRecord.workLocationType = result.classification;
+      dailyRecord.locationVerificationStatus = result.verificationStatus;
+      dailyRecord.locationVerificationReason = result.reason;
+      dailyRecord.locationDistanceFromOffice = result.distance;
+      await dailyRecord.save();
+    }
+
+    if (result.verificationStatus === 'Verified') {
+      const WorkSession = require('../models/WorkSession');
+      await WorkSession.updateOne(
+        { employee: userId, startDayTime: record.startDayTime },
+        { $set: { workLocation: result.classification, startLocation } }
+      );
+      await require('../models/Aim').updateOne(
+        { user: userId, date: { $gte: today, $lt: tomorrow } },
+        { $set: { workLocation: result.classification } }
+      );
+    }
+
+    return res.status(result.verificationStatus === 'Pending' ? 202 : 200).json({
+      success: true,
+      workLocationType: result.classification,
+      locationVerificationStatus: result.verificationStatus,
+      locationVerificationReason: result.reason,
+      message: result.verificationStatus === 'Pending'
+        ? 'Location accuracy is insufficient. Retrying or review is required.'
+        : result.classification === 'Office'
+          ? 'Office location verified — Blackhole Infiverse LLP.'
+          : 'Remote location verified.'
+    });
+  } catch (error) {
+    console.error('Location verification retry failed:', error);
+    return res.status(500).json({ error: 'Failed to retry location verification' });
+  }
+});
+
+router.get('/location-verification/pending', auth, adminAuth, async (req, res) => {
+  try {
+    const actor = await User.findById(req.user.id).select('tenantId').lean();
+    if (!actor?.tenantId) {
+      return res.status(403).json({ error: 'Tenant scope is required to review attendance locations' });
+    }
+
+    const employees = await User.find({ tenantId: actor.tenantId }).select('_id').lean();
+    const records = await Attendance.find({
+      user: { $in: employees.map((employee) => employee._id) },
+      locationVerificationStatus: 'Pending'
+    })
+      .select('_id user date startDayTime workLocationType locationVerificationReason startDayLocation.address')
+      .populate('user', 'name employeeId')
+      .sort({ date: -1, startDayTime: -1 })
+      .lean();
+
+    return res.json({
+      success: true,
+      records: records.map((record) => ({
+        id: record._id,
+        user: record.user,
+        date: record.date,
+        startDayTime: record.startDayTime,
+        workLocationType: record.workLocationType,
+        locationVerificationStatus: 'Pending',
+        locationVerificationReason: record.locationVerificationReason,
+        location: record.startDayLocation?.address || 'Location verification pending'
+      }))
+    });
+  } catch (error) {
+    console.error('Pending location review query failed:', error);
+    return res.status(500).json({ error: 'Failed to load pending location reviews' });
+  }
+});
+
+router.patch('/:recordId/location-classification', auth, adminAuth, async (req, res) => {
+  try {
+    const { recordId } = req.params;
+    const { classification, reason } = req.body;
+    if (!['Office', 'Remote'].includes(classification) ||
+        typeof reason !== 'string' || reason.trim().length < 10 || reason.trim().length > 500) {
+      return res.status(400).json({
+        error: 'Classification must be Office or Remote and the reason must be 10-500 characters'
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(recordId)) {
+      return res.status(400).json({ error: 'Invalid attendance record ID' });
+    }
+    const record = await Attendance.findById(recordId);
+    if (!record) return res.status(404).json({ error: 'Attendance record not found' });
+    if (!await canAccessEmployeeAttendance(req, record.user)) {
+      return res.status(403).json({ error: 'Not authorized for this employee attendance record' });
+    }
+
+    const auditEntry = {
+      previousClassification: record.workLocationType || 'Pending',
+      classification,
+      reason: reason.trim(),
+      updatedBy: req.user.id,
+      updatedAt: new Date()
+    };
+    record.workLocationType = classification;
+    record.locationVerificationStatus = 'Verified';
+    record.locationVerificationReason = 'ADMIN_CORRECTED';
+    record.locationClassificationAudit.push(auditEntry);
+    await record.save();
+
+    const dailyRecord = await DailyAttendance.findOne({ user: record.user, date: record.date });
+    if (dailyRecord) {
+      dailyRecord.workLocationType = classification;
+      dailyRecord.locationVerificationStatus = 'Verified';
+      dailyRecord.locationVerificationReason = 'ADMIN_CORRECTED';
+      dailyRecord.locationClassificationAudit.push(auditEntry);
+      await dailyRecord.save();
+    }
+
+    const WorkSession = require('../models/WorkSession');
+    await WorkSession.updateOne(
+      { employee: record.user, startDayTime: record.startDayTime },
+      { $set: { workLocation: classification } }
+    );
+    await require('../models/Aim').updateOne(
+      { user: record.user, date: record.date },
+      { $set: { workLocation: classification } }
+    );
+
+    return res.json({
+      success: true,
+      workLocationType: classification,
+      locationVerificationStatus: 'Verified',
+      message: 'Location classification corrected and audited.'
+    });
+  } catch (error) {
+    console.error('Admin location classification correction failed:', error);
+    return res.status(500).json({ error: 'Failed to correct location classification' });
+  }
+});
+
 // 🔧 FIXED: Enhanced end day with ONLY progress validation (aim validation removed)
 router.post('/end-day/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
-    const { latitude, longitude, address, accuracy, notes } = req.body;
+    const { latitude, longitude, address, accuracy, timestamp, notes } = req.body;
+    const endReading = { latitude, longitude, accuracy, timestamp };
+    const endLocationResult = geolocationService.classifyLocation(endReading);
+    const unusableEndReasons = new Set([
+      'LOCATION_UNAVAILABLE',
+      'INVALID_COORDINATES',
+      'INSUFFICIENT_ACCURACY',
+      'STALE_LOCATION'
+    ]);
+    const hasUsableEndLocation = !unusableEndReasons.has(endLocationResult.reason);
+    const endLocation = hasUsableEndLocation ? {
+      latitude: Number(latitude),
+      longitude: Number(longitude),
+      accuracy: Number(accuracy),
+      timestamp: new Date(timestamp),
+      ...(typeof address === 'string' ? { address: address.slice(0, 300) } : {})
+    } : null;
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (!await canAccessEmployeeAttendance(req, userId)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
     
@@ -720,13 +863,8 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     const endTime = new Date();
     
     attendanceRecord.endDayTime = endTime;
-    if (latitude && longitude) {
-      attendanceRecord.endDayLocation = {
-        latitude,
-        longitude,
-        address,
-        accuracy
-      };
+    if (endLocation) {
+      attendanceRecord.endDayLocation = endLocation;
     }
     
     if (notes) {
@@ -757,8 +895,8 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       workSession.endTime = endTime;
       workSession.endDayTime = endTime;
       workSession.pausedAt = null;
-      if (latitude && longitude) {
-        workSession.endLocation = { latitude, longitude, address, accuracy };
+      if (endLocation) {
+        workSession.endLocation = endLocation;
       }
       await workSession.save().catch((err) => {
         console.warn(`⚠️ Non-fatal: Failed to complete WorkSession on end-day for ${userId}:`, err.message);
@@ -804,13 +942,8 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     
     if (dailyRecord) {
       dailyRecord.endDayTime = endTime;
-      if (latitude && longitude) {
-        dailyRecord.endDayLocation = {
-          latitude,
-          longitude,
-          address,
-          accuracy
-        };
+      if (endLocation) {
+        dailyRecord.endDayLocation = endLocation;
       }
       dailyRecord.totalHoursWorked = Math.round(hoursWorked * 100) / 100;
       dailyRecord.regularHours = Math.min(hoursWorked, standardHours);
@@ -1241,7 +1374,7 @@ router.get('/user/:userId', auth, async (req, res) => {
     const { startDate, endDate, page = 1, limit = 30 } = req.query;
 
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (!await canAccessEmployeeAttendance(req, userId)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -1292,6 +1425,9 @@ router.get('/verify/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     const { date } = req.query;
+    if (!await canAccessEmployeeAttendance(req, userId)) {
+      return res.status(403).json({ error: 'Not authorized' });
+    }
 
     const targetDate = date ? new Date(date) : new Date();
     targetDate.setHours(0, 0, 0, 0);
