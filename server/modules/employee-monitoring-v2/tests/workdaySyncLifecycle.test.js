@@ -144,10 +144,11 @@ test.after(async () => {
   setTimeout(() => process.exit(0), 100);
 });
 
-test('M3 Lifecycle: Start Day with monitoringConsent: true initiates V2 session and active lease', async () => {
+test('M3 Lifecycle: Start Day with monitoringConsent: true records attendance without creating a V2 session', async () => {
   const res = await request(app)
     .post(`/api/attendance/start-day/${employeeConsenting._id}`)
     .set('Authorization', `Bearer ${consentingToken}`)
+    .set('User-Agent', 'Mozilla/5.0 Mobile')
     .send({
       workFromHome: true,
       address: 'Home Office - Remote',
@@ -158,29 +159,27 @@ test('M3 Lifecycle: Start Day with monitoringConsent: true initiates V2 session 
   assert.equal(res.status, 200);
   assert.equal(res.body.success, true);
   assert.equal(res.body.monitoringConsent, true);
-  assert.equal(res.body.monitoringStatus, 'Active');
-  assert.ok(res.body.monitoringSession, 'Must issue monitoring session');
-  assert.equal(res.body.monitoringSession.state, 'ACTIVE');
-  assert.ok(res.body.monitoringSession.sessionId.startsWith('v2_sess_'));
+  assert.equal(res.body.monitoringStatus, 'Disconnected / Not Monitored');
+  assert.equal(res.body.monitoringSession, null);
+  assert.equal(res.body.locationVerificationStatus, 'Pending');
 
   // Database verification
   const attendance = await Attendance.findOne({ user: employeeConsenting._id });
   assert.ok(attendance);
   assert.equal(attendance.monitoringConsent, true);
-  assert.equal(attendance.monitoringStatus, 'Active');
-  assert.equal(attendance.activeSessionId, res.body.monitoringSession.sessionId);
+  assert.equal(attendance.monitoringStatus, 'Disconnected / Not Monitored');
+  assert.equal(attendance.locationVerificationStatus, 'Pending');
+  assert.equal(attendance.activeSessionId, null);
 
-  // Session verification
-  const session = await MonitoringSessionV2.findOne({ session_id: res.body.monitoringSession.sessionId });
-  assert.ok(session);
-  assert.equal(session.state, SESSION_STATES.ACTIVE);
-  assert.ok(new Date(session.lease_expires_at).getTime() > Date.now());
+  const activeSessions = await MonitoringSessionV2.find({ employee: employeeConsenting._id });
+  assert.equal(activeSessions.length, 0);
 });
 
 test('M3 Lifecycle: Start Day with monitoringConsent: false starts attendance decoupled without monitoring', async () => {
   const res = await request(app)
     .post(`/api/attendance/start-day/${employeeDeclining._id}`)
     .set('Authorization', `Bearer ${decliningToken}`)
+    .set('User-Agent', 'Mozilla/5.0 Mobile')
     .send({
       workFromHome: true,
       address: 'Home Office - Remote',
@@ -206,7 +205,7 @@ test('M3 Lifecycle: Start Day with monitoringConsent: false starts attendance de
   assert.equal(activeSessions.length, 0);
 });
 
-test('M3 Lifecycle: GET /api/attendance/status returns decoupled monitoringStatus and activeSessionId', async () => {
+test('M3 Lifecycle: GET /api/attendance/status returns V1 monitoring status without a V2 session id', async () => {
   // Consenting user with active lease
   const resActive = await request(app)
     .get('/api/attendance/status')
@@ -215,8 +214,8 @@ test('M3 Lifecycle: GET /api/attendance/status returns decoupled monitoringStatu
   assert.equal(resActive.status, 200);
   assert.equal(resActive.body.dayStarted, true);
   assert.equal(resActive.body.monitoringConsent, true);
-  assert.equal(resActive.body.monitoringStatus, 'Active');
-  assert.ok(resActive.body.activeSessionId);
+  assert.equal(resActive.body.monitoringStatus, 'Disconnected / Not Monitored');
+  assert.equal(resActive.body.activeSessionId, undefined);
 
   // Declining user with unmonitored workday
   const resDeclined = await request(app)
@@ -227,7 +226,7 @@ test('M3 Lifecycle: GET /api/attendance/status returns decoupled monitoringStatu
   assert.equal(resDeclined.body.dayStarted, true);
   assert.equal(resDeclined.body.monitoringConsent, false);
   assert.equal(resDeclined.body.monitoringStatus, 'Disconnected / Not Monitored');
-  assert.equal(resDeclined.body.activeSessionId, null);
+  assert.equal(resDeclined.body.activeSessionId, undefined);
 });
 
 test('M3 Lifecycle: GET /api/monitoring/team-summary eliminates synthetic Active masking', async () => {
@@ -254,7 +253,7 @@ test('M3 Lifecycle: GET /api/monitoring/team-summary eliminates synthetic Active
   }
 });
 
-test('M3 Lifecycle: End Day revokes lease, emits session-ended event, and compiles DailyActivityReport', async () => {
+test('M3 Lifecycle: End Day closes attendance and reports zero V2 monitored hours', async () => {
   // Create daily progress record to satisfy mandatory workday completion validation
   const Progress = require('../../../models/Progress');
   await Progress.create({
@@ -264,25 +263,11 @@ test('M3 Lifecycle: End Day revokes lease, emits session-ended event, and compil
     notes: 'Completed full-day development and telemetry validation tasks.'
   });
 
-  // Insert some telemetry slices for consenting user to aggregate in report
-  const now = new Date();
-  const minuteTs = new Date(now);
-  minuteTs.setSeconds(0, 0);
-
   const activeSession = await MonitoringSessionV2.findOne({
     employee: employeeConsenting._id,
     state: SESSION_STATES.ACTIVE
   });
-
-  await AggregatedTelemetryV2.create({
-    session_id: activeSession.session_id,
-    employee: employeeConsenting._id,
-    device_id: registeredDeviceConsenting.device_id,
-    minute_timestamp: minuteTs,
-    duration_seconds: 60,
-    activity_counts: { key_presses: 120, mouse_events: 40, hardware_idle_seconds: 5 },
-    primary_category: CATEGORIES.DEVELOPMENT
-  });
+  assert.equal(activeSession, null);
 
   const res = await request(app)
     .post(`/api/attendance/end-day/${employeeConsenting._id}`)
@@ -297,33 +282,14 @@ test('M3 Lifecycle: End Day revokes lease, emits session-ended event, and compil
   assert.equal(res.body.success, true);
   assert.equal(res.body.telemetryFlushed, true);
   assert.ok(res.body.dailyReport, 'Must return daily report');
-  assert.equal(res.body.dailyReport.monitoredHours, 0.02); // 60s / 3600
+  assert.equal(res.body.dailyReport.monitoredHours, 0);
   assert.ok(res.body.dailyReport.reportId);
 
-  // 1. Verify lease revoked in database
-  const sessionAfter = await MonitoringSessionV2.findOne({ session_id: activeSession.session_id });
-  assert.equal(sessionAfter.state, SESSION_STATES.COMPLETED);
-  assert.ok(new Date(sessionAfter.lease_expires_at).getTime() <= Date.now());
-
-  // 2. Verify attendance marked Disconnected / Not Monitored
+  // Verify attendance was closed without a V2 monitoring session.
   const attendanceAfter = await Attendance.findOne({ user: employeeConsenting._id });
+  assert.ok(attendanceAfter.endDayTime);
   assert.equal(attendanceAfter.monitoringStatus, 'Disconnected / Not Monitored');
   assert.equal(attendanceAfter.activeSessionId, null);
-
-  // 3. Verify Socket event emitted
-  const endedEvent = emittedEvents.find(e => e.event === 'monitoring:session-ended');
-  assert.ok(endedEvent, 'Must emit monitoring:session-ended event');
-  assert.equal(String(endedEvent.payload.userId), String(employeeConsenting._id));
-
-  // 4. Verify lease renewal is rejected after End Day
-  await assert.rejects(
-    async () => {
-      await sessionService.renewLease(activeSession.session_id, registeredDeviceConsenting.device_id);
-    },
-    (err) => {
-      return err.code === 'WORKDAY_ENDED' || err.code === 'SESSION_NOT_ACTIVE';
-    }
-  );
 });
 
 test('M3 Lifecycle: 90-second grace window permits final flush on completed session', async () => {

@@ -1622,13 +1622,11 @@ router.post('/preflight-check', auth, async (req, res) => {
 });
 
 // =========================================================================
-// FEATURE 15: NON-BLOCKING PRE-SUBMISSION CONTEXT VALIDATION FLOW
+// FEATURE 15: PRE-SUBMISSION CONTEXT VALIDATION FLOW
 // =========================================================================
 
 /**
  * Core validation logic for product context pre-submission check.
- * Non-blocking: always returns canSubmit: true, allowed: true.
- * Any non-deleted ProductContext (ACTIVE, APPROVED, PENDING_APPROVAL, REJECTED, DRAFT, OUTDATED) is treated as active.
  */
 async function validateContextInternal({ productId, employeeId, tenantId, user, userId }) {
     if (!productId || !productId.toString().trim()) {
@@ -1711,7 +1709,7 @@ async function validateContextInternal({ productId, employeeId, tenantId, user, 
         }).sort({ updatedAt: -1, submittedAt: -1 });
     }
 
-    // Missing or soft-deleted context -> non-blocking warning
+    // Missing or soft-deleted context cannot authorize a product submission.
     if (!ctx) {
         return {
             status: 200,
@@ -1721,35 +1719,85 @@ async function validateContextInternal({ productId, employeeId, tenantId, user, 
                 status: "MISSING",
                 hasContext: false,
                 active: false,
-                canSubmit: true,
-                allowed: true,
+                canSubmit: false,
+                allowed: false,
                 contextWarning: true,
                 case: "CASE_A",
                 action: "ADD_CONTEXT",
-                message: "Parikshak context has not been added for this product. The task evaluation will fail unless context is added.",
+                message: "Product context is missing. Please add and obtain approval before submitting.",
                 context: null
             }
         };
     }
 
-    // Any non-deleted context (ACTIVE, APPROVED, PENDING_APPROVAL, REJECTED, DRAFT, OUTDATED) is active & usable
+    const rawStatus = String(ctx.status || '').toUpperCase();
+    const baseData = {
+        productId: targetProductId,
+        productName: ctx.productName || targetProductId,
+        rawStatus,
+        hasContext: true,
+        version: ctx.version || 'v1.0',
+        context: ctx
+    };
+
+    if (rawStatus === 'PENDING_APPROVAL' || rawStatus === 'DRAFT') {
+        return {
+                status: 200,
+                data: {
+                    ...baseData,
+                    status: 'PENDING_APPROVAL',
+                    active: false,
+                    canSubmit: false,
+                    allowed: false,
+                    contextWarning: true,
+                    case: 'CASE_B',
+                    action: 'AWAIT_APPROVAL',
+                    message: 'Product context is pending approval'
+                }
+        };
+    }
+
+    if (rawStatus === 'OUTDATED' || rawStatus === 'REJECTED') {
+        const reason = rawStatus === 'REJECTED'
+                ? (ctx.rejectionReason || ctx.outdatedReason)
+                : (ctx.outdatedReason || ctx.rejectionReason);
+        const statusMessage = rawStatus === 'REJECTED'
+                ? 'Product context is rejected'
+                : 'Product context is outdated';
+        return {
+                status: 200,
+                data: {
+                    ...baseData,
+                    status: rawStatus,
+                    active: false,
+                    canSubmit: false,
+                    allowed: false,
+                    contextWarning: true,
+                    case: 'CASE_D',
+                    action: 'UPDATE_CONTEXT',
+                    reason: reason || statusMessage,
+                    message: `${statusMessage}${reason ? `: ${reason}` : ''}`
+                }
+        };
+    }
+
+    const canSubmit = rawStatus === 'APPROVED' || rawStatus === 'ACTIVE';
     return {
         status: 200,
         data: {
-            productId: targetProductId,
-            productName: ctx.productName || targetProductId,
-            status: "ACTIVE",
-            rawStatus: ctx.status,
-            hasContext: true,
-            active: true,
-            canSubmit: true,
-            allowed: true,
-            contextWarning: false,
-            case: "CASE_C",
-            action: "SUBMIT",
-            message: "Product context is active.",
-            version: ctx.version || 'v1.0',
-            context: ctx
+                ...baseData,
+                status: canSubmit ? rawStatus : 'PENDING_APPROVAL',
+                active: canSubmit,
+                canSubmit,
+                allowed: canSubmit,
+                contextWarning: !canSubmit,
+                case: canSubmit ? "CASE_C" : "CASE_B",
+                action: canSubmit ? "SUBMIT" : "AWAIT_APPROVAL",
+                message: rawStatus === 'ACTIVE'
+                    ? "Product context is active."
+                    : canSubmit
+                        ? "Product context is approved"
+                        : "Product context is pending approval"
         }
     };
 }
