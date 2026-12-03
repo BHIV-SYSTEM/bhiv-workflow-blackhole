@@ -208,6 +208,9 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
         workStatus: attendance?.endDayTime ? 'Offline' : (isPresent ? 'Working' : 'Offline'),
         startTime: startTime,
         endTime: attendance?.endDayTime,
+        endDayWorkLocationType: attendance?.endDayLocation?.classification || null,
+        endDayLocationVerificationStatus: attendance?.endDayLocation?.verificationStatus || null,
+        endDayLocation: attendance?.endDayLocation || null,
         hoursWorked: attendance?.totalHoursWorked || 0,
         workLocationType: attendance?.workLocationType || 'Office',
         locationVerificationStatus: attendance?.locationVerificationStatus || null,
@@ -414,9 +417,13 @@ router.get('/start-time-summary', auth, adminAuth, async (req, res) => {
       department: record.user?.department?.name || 'No Department',
       departmentColor: record.user?.department?.color || 'bg-gray-500',
       startTime: record.startDayTime,
+      endTime: record.endDayTime || null,
       workLocationType: record.workLocationType || 'Office',
       locationVerificationStatus: record.locationVerificationStatus || null,
       location: record.startDayLocation?.address || 'N/A',
+      endDayWorkLocationType: record.endDayLocation?.classification || null,
+      endDayLocationVerificationStatus: record.endDayLocation?.verificationStatus || null,
+      endDayLocation: record.endDayLocation || null,
       source: record.fromAims ? 'AIMS' : 'Start Day'
     }));
 
@@ -530,6 +537,9 @@ router.get('/attendance-tracking', auth, adminAuth, async (req, res) => {
         hasAim,
         startTime,
         endTime: attendance?.endDayTime,
+        endDayWorkLocationType: attendance?.endDayLocation?.classification || null,
+        endDayLocationVerificationStatus: attendance?.endDayLocation?.verificationStatus || null,
+        endDayLocation: attendance?.endDayLocation || null,
         hoursWorked,
         workLocationType: attendance?.workLocationType,
         verificationMethod: attendance?.verificationMethod,
@@ -718,6 +728,9 @@ router.get('/dashboard-data', auth, adminAuth, async (req, res) => {
         isPresent,
         startTime: startTime,
         endTime: attendance?.endDayTime,
+        endDayWorkLocationType: attendance?.endDayLocation?.classification || null,
+        endDayLocationVerificationStatus: attendance?.endDayLocation?.verificationStatus || null,
+        endDayLocation: attendance?.endDayLocation || null,
         hoursWorked: attendance?.totalHoursWorked || 0,
         workLocationType: attendance?.workLocationType || 'Office',
         locationVerificationStatus: attendance?.locationVerificationStatus || null,
@@ -869,16 +882,19 @@ router.get('/export/start-times', auth, adminAuth, async (req, res) => {
     }
 
     // Generate CSV content
-    const csvHeader = 'Employee ID,Name,Email,Department,Start Time,Work Location,Address\n';
+    const csvHeader = 'Employee ID,Name,Email,Department,Start Time,Start Work Location,Start Address,End Time,End Work Location,End Address\n';
     const csvRows = records.map(record => {
       const emp = record.user;
       const startTime = new Date(record.startDayTime).toLocaleString();
       const dept = emp?.department?.name || 'No Department';
-      const location = record.workLocationType || 'Office';
-      const address = record.startDayLocation?.address || 'N/A';
+      const startLocationType = record.workLocationType || 'Office';
+      const startAddress = record.startDayLocation?.displayLocation || record.startDayLocation?.address || 'N/A';
+      const endTime = record.endDayTime ? new Date(record.endDayTime).toLocaleString() : 'N/A';
+      const endLocationType = record.endDayLocation?.classification || 'Pending';
+      const endAddress = record.endDayLocation?.displayLocation || record.endDayLocation?.address || 'N/A';
       
       const empId = emp?.employeeId || formatEmployeeId(emp?.email);
-      return `"${empId}","${emp?.name || 'Unknown'}","${emp?.email || 'N/A'}","${dept}","${startTime}","${location}","${address}"`;
+      return `"${empId}","${emp?.name || 'Unknown'}","${emp?.email || 'N/A'}","${dept}","${startTime}","${startLocationType}","${startAddress}","${endTime}","${endLocationType}","${endAddress}"`;
     }).join('\n');
 
     const csv = csvHeader + csvRows;
@@ -1054,6 +1070,9 @@ router.get('/employee-history/:userId', auth, adminAuth, async (req, res) => {
         hasAim,
         startTime,
         endTime: attendance?.endDayTime,
+        endDayWorkLocationType: attendance?.endDayLocation?.classification || null,
+        endDayLocationVerificationStatus: attendance?.endDayLocation?.verificationStatus || null,
+        endDayLocation: attendance?.endDayLocation || null,
         totalHours: attendance?.totalHoursWorked || 0,
         regularHours: attendance?.regularHours || 0,
         overtimeHours: attendance?.overtimeHours || 0,

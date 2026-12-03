@@ -112,9 +112,13 @@ const AttendanceDashboard = () => {
               department: { name: item.department, color: item.departmentColor }
             },
             startDayTime: item.startTime,
+            endDayTime: item.endTime,
             workLocationType: item.workLocationType,
             locationVerificationStatus: item.locationVerificationStatus,
             startDayLocation: { address: item.location },
+            endDayWorkLocationType: item.endDayWorkLocationType,
+            endDayLocationVerificationStatus: item.endDayLocationVerificationStatus,
+            endDayLocation: item.endDayLocation,
             status: 'Present'
           })));
         } else if (data && Array.isArray(data.employees)) {
@@ -134,8 +138,11 @@ const AttendanceDashboard = () => {
             totalHoursWorked: emp.hoursWorked,
             workLocationType: emp.workLocationType,
             locationVerificationStatus: emp.locationVerificationStatus,
+            endDayWorkLocationType: emp.endDayWorkLocationType,
+            endDayLocationVerificationStatus: emp.endDayLocationVerificationStatus,
             workStatus: emp.workStatus,
             startDayLocation: emp.location,
+            endDayLocation: emp.endDayLocation,
             location: emp.location,
             isPresent: emp.isPresent,
             hasLocation: emp.hasLocation,

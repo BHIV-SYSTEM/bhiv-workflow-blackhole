@@ -103,6 +103,18 @@ const getStartLocationDetails = async (reading, result) => {
   return location;
 };
 
+const getClassifiedLocationDetails = async (reading, result) => {
+  const location = await getStartLocationDetails(reading, result);
+  return {
+    ...location,
+    classification: result.classification,
+    verificationStatus: result.verificationStatus,
+    verificationReason: result.reason,
+    distanceFromOffice: Number.isFinite(result.distance) ? result.distance : null,
+    displayLocation: location.address
+  };
+};
+
 const canAccessEmployeeAttendance = async (req, userId) => {
   if (String(req.user.id) === String(userId)) return true;
   if (!['Admin', 'Manager'].includes(req.user.role)) return false;
@@ -590,20 +602,41 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
       return res.status(403).json({ error: 'Not authorized for this employee attendance record' });
     }
 
+    const locationType = req.body.locationType || 'StartDay';
+    if (!['StartDay', 'EndDay'].includes(locationType)) {
+      return res.status(400).json({ error: 'locationType must be StartDay or EndDay' });
+    }
+    if (req.body.attendanceId && !mongoose.Types.ObjectId.isValid(req.body.attendanceId)) {
+      return res.status(400).json({ error: 'Invalid attendance record ID' });
+    }
+
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    const record = await Attendance.findOne({
-      user: userId,
-      date: { $gte: today, $lt: tomorrow },
-      startDayTime: { $ne: null },
-      endDayTime: null,
-      locationVerificationStatus: 'Pending'
-    }).sort({ startDayTime: -1 });
+    const recordQuery = locationType === 'EndDay'
+      ? {
+          user: userId,
+          endDayTime: { $exists: true, $ne: null },
+          'endDayLocation.verificationStatus': 'Pending',
+          ...(req.body.attendanceId ? { _id: req.body.attendanceId } : {})
+        }
+      : {
+          user: userId,
+          date: { $gte: today, $lt: tomorrow },
+          startDayTime: { $ne: null },
+          endDayTime: null,
+          locationVerificationStatus: 'Pending',
+          ...(req.body.attendanceId ? { _id: req.body.attendanceId } : {})
+        };
+    const record = await Attendance.findOne(recordQuery).sort({ startDayTime: -1 });
 
     if (!record) {
-      return res.status(404).json({ error: 'No open attendance record is pending location verification' });
+      return res.status(404).json({
+        error: locationType === 'EndDay'
+          ? 'No ended attendance record is pending End Day location verification'
+          : 'No open attendance record is pending Start Day location verification'
+      });
     }
 
     const reading = {
@@ -613,29 +646,39 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
       timestamp: req.body.timestamp
     };
     const result = geolocationService.classifyLocation(reading);
-    const startLocation = await getStartLocationDetails(reading, result);
-    record.startDayLocation = startLocation;
-    record.workLocationType = result.classification;
-    record.locationVerificationStatus = result.verificationStatus;
-    record.locationVerificationReason = result.reason;
-    record.locationDistanceFromOffice = result.distance;
+    const locationDetails = await getClassifiedLocationDetails(reading, result);
+    if (locationType === 'EndDay') {
+      record.endDayLocation.verificationAttempts =
+        record.endDayLocation.verificationAttempts || [];
+      record.endDayLocation.verificationAttempts.push(locationDetails);
+    } else {
+      record.startDayLocation = locationDetails;
+      record.workLocationType = result.classification;
+      record.locationVerificationStatus = result.verificationStatus;
+      record.locationVerificationReason = result.reason;
+      record.locationDistanceFromOffice = result.distance;
+    }
     await record.save();
 
     const dailyRecord = await DailyAttendance.findOne({ user: userId, date: record.date });
     if (dailyRecord) {
-      dailyRecord.startDayLocation = startLocation;
-      dailyRecord.workLocationType = result.classification;
-      dailyRecord.locationVerificationStatus = result.verificationStatus;
-      dailyRecord.locationVerificationReason = result.reason;
-      dailyRecord.locationDistanceFromOffice = result.distance;
+      if (locationType === 'EndDay') {
+        dailyRecord.endDayLocation = record.endDayLocation;
+      } else {
+        dailyRecord.startDayLocation = locationDetails;
+        dailyRecord.workLocationType = result.classification;
+        dailyRecord.locationVerificationStatus = result.verificationStatus;
+        dailyRecord.locationVerificationReason = result.reason;
+        dailyRecord.locationDistanceFromOffice = result.distance;
+      }
       await dailyRecord.save();
     }
 
-    if (result.verificationStatus === 'Verified') {
+    if (result.verificationStatus === 'Verified' && locationType === 'StartDay') {
       const WorkSession = require('../models/WorkSession');
       await WorkSession.updateOne(
         { employee: userId, startDayTime: record.startDayTime },
-        { $set: { workLocation: result.classification, startLocation } }
+        { $set: { workLocation: result.classification, startLocation: locationDetails } }
       );
       await require('../models/Aim').updateOne(
         { user: userId, date: { $gte: today, $lt: tomorrow } },
@@ -643,16 +686,28 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
       );
     }
 
-    return res.status(result.verificationStatus === 'Pending' ? 202 : 200).json({
+    const verificationStatus = locationType === 'EndDay'
+      ? record.endDayLocation.verificationStatus
+      : result.verificationStatus;
+    return res.status(verificationStatus === 'Pending' ? 202 : 200).json({
       success: true,
-      workLocationType: result.classification,
-      locationVerificationStatus: result.verificationStatus,
-      locationVerificationReason: result.reason,
-      message: result.verificationStatus === 'Pending'
-        ? 'Location accuracy is insufficient. Retrying or review is required.'
-        : result.classification === 'Office'
-          ? 'Office location verified — Blackhole Infiverse LLP.'
-          : 'Remote location verified.'
+      locationType,
+      workLocationType: locationType === 'StartDay' ? result.classification : record.workLocationType,
+      endDayLocation: locationType === 'EndDay' ? record.endDayLocation : undefined,
+      locationVerificationStatus: verificationStatus,
+      locationVerificationReason: locationType === 'EndDay'
+        ? record.endDayLocation.verificationReason
+        : result.reason,
+      verificationAttemptStatus: result.verificationStatus,
+      message: locationType === 'EndDay'
+        ? result.verificationStatus === 'Pending'
+          ? 'Location accuracy is insufficient. End Day verification remains pending.'
+          : 'Retry captured. The original End Day location remains pending admin review.'
+        : result.verificationStatus === 'Pending'
+          ? 'Location accuracy is insufficient. Retrying or review is required.'
+          : result.classification === 'Office'
+            ? 'Office location verified — Blackhole Infiverse LLP.'
+            : 'Remote location verified.'
     });
   } catch (error) {
     console.error('Location verification retry failed:', error);
@@ -670,25 +725,49 @@ router.get('/location-verification/pending', auth, adminAuth, async (req, res) =
     const employees = await User.find({ tenantId: actor.tenantId }).select('_id').lean();
     const records = await Attendance.find({
       user: { $in: employees.map((employee) => employee._id) },
-      locationVerificationStatus: 'Pending'
+      $or: [
+        { locationVerificationStatus: 'Pending' },
+        { 'endDayLocation.verificationStatus': 'Pending' }
+      ]
     })
-      .select('_id user date startDayTime workLocationType locationVerificationReason startDayLocation.address')
+      .select('_id user date startDayTime endDayTime workLocationType locationVerificationReason startDayLocation endDayLocation')
       .populate('user', 'name employeeId')
       .sort({ date: -1, startDayTime: -1 })
       .lean();
 
     return res.json({
       success: true,
-      records: records.map((record) => ({
-        id: record._id,
-        user: record.user,
-        date: record.date,
-        startDayTime: record.startDayTime,
-        workLocationType: record.workLocationType,
-        locationVerificationStatus: 'Pending',
-        locationVerificationReason: record.locationVerificationReason,
-        location: record.startDayLocation?.address || 'Location verification pending'
-      }))
+      records: records.flatMap((record) => {
+        const pendingLocations = [];
+        if (record.locationVerificationStatus === 'Pending') {
+          pendingLocations.push({
+            locationType: 'StartDay',
+            workLocationType: record.workLocationType,
+            locationVerificationStatus: record.locationVerificationStatus,
+            locationVerificationReason: record.locationVerificationReason,
+            location: record.startDayLocation?.displayLocation || record.startDayLocation?.address
+          });
+        }
+        if (record.endDayLocation?.verificationStatus === 'Pending') {
+          pendingLocations.push({
+            locationType: 'EndDay',
+            workLocationType: record.endDayLocation.classification,
+            locationVerificationStatus: record.endDayLocation.verificationStatus,
+            locationVerificationReason: record.endDayLocation.verificationReason,
+            location: record.endDayLocation.displayLocation || record.endDayLocation.address,
+            verificationAttempts: record.endDayLocation.verificationAttempts || []
+          });
+        }
+        return pendingLocations.map((location) => ({
+          id: record._id,
+          user: record.user,
+          date: record.date,
+          startDayTime: record.startDayTime,
+          endDayTime: record.endDayTime,
+          ...location,
+          location: location.location || 'Location verification pending'
+        }));
+      })
     });
   } catch (error) {
     console.error('Pending location review query failed:', error);
@@ -699,7 +778,10 @@ router.get('/location-verification/pending', auth, adminAuth, async (req, res) =
 router.patch('/:recordId/location-classification', auth, adminAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
-    const { classification, reason } = req.body;
+    const { classification, reason, locationType = 'StartDay' } = req.body;
+    if (!['StartDay', 'EndDay'].includes(locationType)) {
+      return res.status(400).json({ error: 'locationType must be StartDay or EndDay' });
+    }
     if (!['Office', 'Remote'].includes(classification) ||
         typeof reason !== 'string' || reason.trim().length < 10 || reason.trim().length > 500) {
       return res.status(400).json({
@@ -716,41 +798,76 @@ router.patch('/:recordId/location-classification', auth, adminAuth, async (req, 
       return res.status(403).json({ error: 'Not authorized for this employee attendance record' });
     }
 
+    if (locationType === 'EndDay' && (!record.endDayTime || !record.endDayLocation)) {
+      return res.status(400).json({ error: 'End Day location is not available for correction' });
+    }
+
+    const previousClassification = locationType === 'EndDay'
+      ? record.endDayLocation.classification || 'Pending'
+      : record.workLocationType || 'Pending';
     const auditEntry = {
-      previousClassification: record.workLocationType || 'Pending',
+      locationType,
+      previousClassification,
       classification,
       reason: reason.trim(),
       updatedBy: req.user.id,
       updatedAt: new Date()
     };
-    record.workLocationType = classification;
-    record.locationVerificationStatus = 'Verified';
-    record.locationVerificationReason = 'ADMIN_CORRECTED';
+    if (locationType === 'EndDay') {
+      const displayLocation = classification === 'Office'
+        ? geolocationService.officeName
+        : record.endDayLocation.address && record.endDayLocation.address !== 'Location verification pending'
+          ? record.endDayLocation.address
+          : 'Remote location';
+      record.endDayLocation.classification = classification;
+      record.endDayLocation.verificationStatus = 'Verified';
+      record.endDayLocation.verificationReason = 'ADMIN_CORRECTED';
+      record.endDayLocation.address = displayLocation;
+      record.endDayLocation.displayLocation = displayLocation;
+    } else {
+      record.workLocationType = classification;
+      record.locationVerificationStatus = 'Verified';
+      record.locationVerificationReason = 'ADMIN_CORRECTED';
+    }
     record.locationClassificationAudit.push(auditEntry);
     await record.save();
 
     const dailyRecord = await DailyAttendance.findOne({ user: record.user, date: record.date });
     if (dailyRecord) {
-      dailyRecord.workLocationType = classification;
-      dailyRecord.locationVerificationStatus = 'Verified';
-      dailyRecord.locationVerificationReason = 'ADMIN_CORRECTED';
+      if (locationType === 'EndDay') {
+        dailyRecord.endDayLocation = record.endDayLocation;
+      } else {
+        dailyRecord.workLocationType = classification;
+        dailyRecord.locationVerificationStatus = 'Verified';
+        dailyRecord.locationVerificationReason = 'ADMIN_CORRECTED';
+      }
       dailyRecord.locationClassificationAudit.push(auditEntry);
       await dailyRecord.save();
     }
 
     const WorkSession = require('../models/WorkSession');
-    await WorkSession.updateOne(
-      { employee: record.user, startDayTime: record.startDayTime },
-      { $set: { workLocation: classification } }
-    );
-    await require('../models/Aim').updateOne(
-      { user: record.user, date: record.date },
-      { $set: { workLocation: classification } }
-    );
+    if (locationType === 'EndDay') {
+      await WorkSession.updateOne(
+        { employee: record.user, startDayTime: record.startDayTime },
+        { $set: { endLocation: record.endDayLocation } }
+      );
+    } else {
+      await WorkSession.updateOne(
+        { employee: record.user, startDayTime: record.startDayTime },
+        { $set: { workLocation: classification } }
+      );
+      await require('../models/Aim').updateOne(
+        { user: record.user, date: record.date },
+        { $set: { workLocation: classification } }
+      );
+    }
 
     return res.json({
       success: true,
-      workLocationType: classification,
+      locationType,
+      ...(locationType === 'StartDay'
+        ? { workLocationType: classification }
+        : { endDayWorkLocationType: classification, endDayLocation: record.endDayLocation }),
       locationVerificationStatus: 'Verified',
       message: 'Location classification corrected and audited.'
     });
@@ -764,28 +881,17 @@ router.patch('/:recordId/location-classification', auth, adminAuth, async (req, 
 router.post('/end-day/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
-    const { latitude, longitude, address, accuracy, timestamp, notes } = req.body;
-    const endReading = { latitude, longitude, accuracy, timestamp };
-    const endLocationResult = geolocationService.classifyLocation(endReading);
-    const unusableEndReasons = new Set([
-      'LOCATION_UNAVAILABLE',
-      'INVALID_COORDINATES',
-      'INSUFFICIENT_ACCURACY',
-      'STALE_LOCATION'
-    ]);
-    const hasUsableEndLocation = !unusableEndReasons.has(endLocationResult.reason);
-    const endLocation = hasUsableEndLocation ? {
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      accuracy: Number(accuracy),
-      timestamp: new Date(timestamp),
-      ...(typeof address === 'string' ? { address: address.slice(0, 300) } : {})
-    } : null;
-    
+    const { latitude, longitude, accuracy, timestamp, notes } = req.body;
+
     // Verify user authorization
     if (!await canAccessEmployeeAttendance(req, userId)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
+
+    const hasLocationReading = [latitude, longitude, accuracy, timestamp]
+      .some((value) => value !== undefined && value !== null);
+    const endReading = hasLocationReading ? { latitude, longitude, accuracy, timestamp } : null;
+    const endLocationResult = geolocationService.classifyLocation(endReading);
     
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -793,26 +899,37 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     tomorrow.setDate(tomorrow.getDate() + 1);
     
     // Find most recent open/unended attendance session for this user (supports overnight sessions across midnight)
-    const attendanceRecord = await Attendance.findOne({
+    let attendanceRecord = await Attendance.findOne({
       user: userId,
       startDayTime: { $exists: true, $ne: null },
       $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }]
     }).sort({ startDayTime: -1 });
     
     if (!attendanceRecord || !attendanceRecord.startDayTime) {
+      const endedRecord = await Attendance.findOne({
+        user: userId,
+        startDayTime: {
+          $gte: new Date(today.getTime() - 18 * 60 * 60 * 1000),
+          $exists: true,
+          $ne: null
+        },
+        endDayTime: { $exists: true, $ne: null }
+      }).sort({ startDayTime: -1 }).select('endDayTime');
+      if (endedRecord) {
+        return res.status(400).json({
+          error: 'Day already ended',
+          endTime: endedRecord.endDayTime,
+          code: 'DAY_ALREADY_ENDED'
+        });
+      }
       return res.status(400).json({ 
         error: 'Day not started yet. Please start your day first.',
         code: 'DAY_NOT_STARTED'
       });
     }
-    
-    if (attendanceRecord.endDayTime) {
-      return res.status(400).json({ 
-        error: 'Day already ended',
-        endTime: attendanceRecord.endDayTime,
-        code: 'DAY_ALREADY_ENDED'
-      });
-    }
+
+    const endTime = new Date();
+    const endLocation = await getClassifiedLocationDetails(endReading, endLocationResult);
     
     // =====================================
     // MANDATORY VALIDATIONS BEFORE END DAY
@@ -860,21 +977,9 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     // PROCEED WITH END DAY
     // =====================================
     
-    const endTime = new Date();
-    
-    attendanceRecord.endDayTime = endTime;
-    if (endLocation) {
-      attendanceRecord.endDayLocation = endLocation;
-    }
-    
-    if (notes) {
-      attendanceRecord.employeeNotes = notes;
-    }
-
     // Calculate detailed working hours BEFORE saving with negative hours guard
     const startTime = attendanceRecord.startDayTime;
     const totalMilliseconds = endTime - startTime;
-    const totalMinutes = Math.max(0, Math.floor(totalMilliseconds / (1000 * 60)));
     const hoursWorked = Math.max(0, totalMilliseconds / (1000 * 60 * 60));
 
     // 🔧 FETCH WORK SESSION TO GET BREAK TIME
@@ -891,41 +996,57 @@ router.post('/end-day/:userId', auth, async (req, res) => {
         workSession.totalBreakTime = (workSession.totalBreakTime || 0) + ongoingPauseMinutes;
       }
       breakTimeMinutes = workSession.totalBreakTime || 0;
+    }
+
+    const standardHours = 8;
+    const overtimeHours = hoursWorked > standardHours
+      ? Math.round((hoursWorked - standardHours) * 100) / 100
+      : 0;
+    const attendanceUpdate = {
+      endDayTime: endTime,
+      endDayLocation: endLocation,
+      hoursWorked: Math.round(hoursWorked * 100) / 100,
+      breakTime: breakTimeMinutes,
+      isPresent: true,
+      overtimeHours,
+      isVerified: true,
+      approvalStatus: 'Auto-Approved',
+      spamStatus: 'Valid',
+      autoEnded: false,
+      dailyProgressCompleted: Boolean(hasProgressContent),
+      progressReminderSent: !hasProgressContent
+    };
+    if (notes) attendanceUpdate.employeeNotes = notes;
+
+    const completedAttendance = await Attendance.findOneAndUpdate(
+      {
+        _id: attendanceRecord._id,
+        $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }]
+      },
+      { $set: attendanceUpdate },
+      { new: true, runValidators: true }
+    );
+    if (!completedAttendance) {
+      const endedRecord = await Attendance.findById(attendanceRecord._id).select('endDayTime').lean();
+      return res.status(400).json({
+        error: 'Day already ended',
+        endTime: endedRecord?.endDayTime || null,
+        code: 'DAY_ALREADY_ENDED'
+      });
+    }
+    attendanceRecord = completedAttendance;
+
+    if (workSession) {
       workSession.status = 'completed';
       workSession.endTime = endTime;
       workSession.endDayTime = endTime;
       workSession.pausedAt = null;
-      if (endLocation) {
-        workSession.endLocation = endLocation;
-      }
+      workSession.endLocation = endLocation;
       await workSession.save().catch((err) => {
         console.warn(`⚠️ Non-fatal: Failed to complete WorkSession on end-day for ${userId}:`, err.message);
       });
       console.log(`⏸️ Found ${breakTimeMinutes} minutes of break time for user ${userId}`);
     }
-
-    // Update attendance record with calculated values
-    attendanceRecord.hoursWorked = Math.round(hoursWorked * 100) / 100;
-    attendanceRecord.breakTime = breakTimeMinutes; // Set break time from work session
-    attendanceRecord.isPresent = true;
-    
-    // Calculate overtime if applicable
-    const standardHours = 8;
-    if (hoursWorked > standardHours) {
-      attendanceRecord.overtimeHours = Math.round((hoursWorked - standardHours) * 100) / 100;
-    } else {
-      attendanceRecord.overtimeHours = 0;
-    }
-
-    // Mark as verified since it's manually ended cleanly
-    attendanceRecord.isVerified = true;
-    attendanceRecord.approvalStatus = 'Auto-Approved';
-    attendanceRecord.spamStatus = 'Valid'; // Normal end-day flow - not spam
-    attendanceRecord.autoEnded = false;
-    attendanceRecord.dailyProgressCompleted = Boolean(hasProgressContent);
-    attendanceRecord.progressReminderSent = !hasProgressContent;
-
-    await attendanceRecord.save();
     
     // Update DailyAttendance record as well
     const DailyAttendance = require('../models/DailyAttendance');
@@ -942,9 +1063,7 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     
     if (dailyRecord) {
       dailyRecord.endDayTime = endTime;
-      if (endLocation) {
-        dailyRecord.endDayLocation = endLocation;
-      }
+      dailyRecord.endDayLocation = endLocation;
       dailyRecord.totalHoursWorked = Math.round(hoursWorked * 100) / 100;
       dailyRecord.regularHours = Math.min(hoursWorked, standardHours);
       dailyRecord.overtimeHours = hoursWorked > standardHours ? Math.round((hoursWorked - standardHours) * 100) / 100 : 0;
@@ -991,6 +1110,8 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       activeInputHours: 0,
       hardwareIdleHours: 0,
       breakHours: +(breakTimeMinutes / 60).toFixed(2),
+      startDayLocation: attendanceRecord.startDayLocation,
+      endDayLocation: attendanceRecord.endDayLocation,
       categories: []
     };
 
@@ -1000,6 +1121,9 @@ router.post('/end-day/:userId', auth, async (req, res) => {
         userId,
         endTime,
         hoursWorked: attendanceRecord.hoursWorked,
+        endDayLocation: attendanceRecord.endDayLocation,
+        endDayWorkLocationType: attendanceRecord.endDayLocation?.classification,
+        endDayLocationVerificationStatus: attendanceRecord.endDayLocation?.verificationStatus,
         progressCompleted: Boolean(hasProgressContent),
         progressReminder: !hasProgressContent,
         aimCompleted: todayAim ? (todayAim.completionStatus !== 'Pending') : false
@@ -1025,6 +1149,9 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       progressReminder: !hasProgressContent,
       progressCompleted: Boolean(hasProgressContent),
       reminderMessage,
+      endDayLocation: attendanceRecord.endDayLocation,
+      endDayWorkLocationType: attendanceRecord.endDayLocation?.classification,
+      endDayLocationVerificationStatus: attendanceRecord.endDayLocation?.verificationStatus,
       data: {
         endTime,
         startTime: attendanceRecord.startDayTime,
