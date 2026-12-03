@@ -136,10 +136,10 @@ const StartDay = () => {
       }
 
       if (res) {
-        const isStarted = res.dayStarted ?? res.data?.hasStarted ?? false;
-        const isEnded = res.dayEndedToday ?? res.data?.hasEnded ?? false;
         const startTime = res.startTime || res.data?.startTime || null;
         const endTime = res.endTime || res.data?.endTime || null;
+        const isStarted = Boolean(startTime || res.dayStarted || res.data?.hasStarted);
+        const isEnded = Boolean(res.dayEndedToday ?? res.data?.hasEnded ?? false);
         const monitoringStatus = res.monitoringStatus || res.data?.monitoringStatus || 
           (isStarted && !isEnded ? 'Disconnected / Not Monitored' : 'Not Monitored');
         const monitoringConsent = res.monitoringConsent ?? res.data?.monitoringConsent ?? false;
@@ -155,6 +155,9 @@ const StartDay = () => {
           endTime,
           workLocation: res.workLocation || res.data?.workLocation || 'Office',
           locationVerificationStatus: res.locationVerificationStatus || res.data?.locationVerificationStatus || null,
+          startDayLocation: res.startDayLocation || res.location || res.data?.startDayLocation || null,
+          endDayLocation: res.endDayLocation || res.data?.endDayLocation || null,
+          attendanceId: res.attendanceId || res.data?.attendanceId || null,
           monitoringStatus,
           monitoringConsent,
           activeSessionId,
@@ -313,12 +316,16 @@ const StartDay = () => {
     }
   };
 
-  const retryPendingLocationVerification = async () => {
+  const retryPendingLocationVerification = async (locationType = 'StartDay') => {
     if (!user?.id) return;
     setLocationRetryLoading(true);
     try {
       const currentLocation = await getFreshLocation();
-      const response = await api.attendance.retryLocation(user.id, currentLocation);
+      const response = await api.attendance.retryLocation(user.id, {
+        ...currentLocation,
+        locationType,
+        attendanceId: todayStatus?.attendanceId
+      });
       if (response.locationVerificationStatus === 'Pending') {
         toast(response.message || 'Location accuracy is insufficient. Retrying...', { duration: 5000 });
       } else {
@@ -336,6 +343,7 @@ const StartDay = () => {
   };
 
   const handleEndDay = async () => {
+    let locationToastId;
     try {
       setActionLoading(true);
       
@@ -357,40 +365,27 @@ const StartDay = () => {
         });
       }
       
-      // Get current location (optional for end day)
+      locationToastId = toast.loading('Detecting your current location...');
       let locationData = {};
       try {
-        locationData = await getCurrentLocation();
+        locationData = await getFreshLocation();
       } catch (locError) {
         console.warn('Could not get location for end day:', locError);
+        const message = locError.code === 1
+          ? 'Location permission is required for verification. Ending day with location verification pending.'
+          : 'Location accuracy is insufficient. Ending day with location verification pending.';
+        toast.error(message, { id: locationToastId });
       }
       
       // The V1 employee agent detects the ended workday through the attendance
       // status poll. No V2 agent loopback call is made here.
-      // Call attendance end day API
-      let response = null;
-      try {
-        response = await api.attendance.endDay(user.id, {
-          latitude: locationData.latitude,
-          longitude: locationData.longitude,
-          address: locationData.address,
-          accuracy: locationData.accuracy,
-          timestamp: locationData.timestamp
-        });
-      } catch (attErr) {
-        response = await api.post('/enhanced-attendance/end-day', {
-          latitude: locationData.latitude,
-          longitude: locationData.longitude,
-          address: locationData.address,
-          accuracy: locationData.accuracy,
-          timestamp: locationData.timestamp
-        });
-      }
+      const response = await api.attendance.endDay(user.id, locationData);
 
       const isSuccess = response?.success || response?.data?.success;
       if (isSuccess) {
         const resData = response?.data?.data || response?.data || response;
         const totalHours = resData.hoursWorked || resData.totalHours || (resData.dailyReport?.totalAttendanceHours) || 0;
+        const endDayLocation = response?.endDayLocation || resData.endDayLocation || null;
         
         // Update status
         setTodayStatus(prev => ({
@@ -398,9 +393,10 @@ const StartDay = () => {
           hasEnded: true,
           canEndDay: false,
           status: 'Completed',
-          endTime: new Date(),
+          endTime: resData.endTime || endDayLocation?.endDayTime || new Date(),
           totalHours: totalHours,
           monitoringStatus: 'Disconnected / Not Monitored',
+          endDayLocation,
           earnedAmount: resData.earnedAmount || 0,
           message: `Day completed! You worked ${Number(totalHours).toFixed(1)} hours today.`
         }));
@@ -413,6 +409,14 @@ const StartDay = () => {
             border: '1px solid #bbf7d0',
           },
         });
+        if (endDayLocation?.verificationStatus === 'Pending' ||
+            response?.endDayLocationVerificationStatus === 'Pending') {
+          toast('Attendance recorded. Location verification pending.', { duration: 5000 });
+        } else if (endDayLocation?.classification === 'Office') {
+          toast.success('Office location verified — Blackhole Infiverse LLP.');
+        } else if (endDayLocation?.classification === 'Remote') {
+          toast.success('Remote location verified.');
+        }
         
         // Refresh data
         await fetchTodayStatus();
@@ -434,6 +438,7 @@ const StartDay = () => {
         toast.error(errorMessage);
       }
     } finally {
+      if (locationToastId) toast.dismiss(locationToastId);
       setActionLoading(false);
     }
   };
@@ -674,6 +679,28 @@ const StartDay = () => {
                     )}
                   </div>
                 )}
+                {todayStatus?.hasEnded && todayStatus.endDayLocation?.verificationStatus === 'Pending' && (
+                  <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-sm flex items-center justify-between gap-3">
+                    <div>
+                      <p>End Day location verification is pending.</p>
+                      {todayStatus.endDayLocation.verificationAttempts?.length > 0 && (
+                        <p className="mt-1 text-xs">
+                          Latest retry captured {formatTime(todayStatus.endDayLocation.verificationAttempts.slice(-1)[0].timestamp)}.
+                          Its reading is recorded separately from the original End Day location.
+                        </p>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => retryPendingLocationVerification('EndDay')}
+                      disabled={locationRetryLoading}
+                    >
+                      {locationRetryLoading ? 'Detecting your current location...' : 'Retry End Day verification'}
+                    </Button>
+                  </div>
+                )}
                 {/* Decoupled Monitoring Notice (Milestone 3 - F11) */}
                 {todayStatus?.hasStarted && !todayStatus?.hasEnded && todayStatus?.monitoringStatus === 'Disconnected / Not Monitored' && (
                   <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex items-start gap-3">
@@ -729,6 +756,32 @@ const StartDay = () => {
                       </p>
                     </div>
                   </motion.div>
+                )}
+                {todayStatus?.hasStarted && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm">
+                      <p className="font-semibold text-blue-900">Start Day: {formatTime(todayStatus.startTime)}</p>
+                      <p className="mt-1 text-blue-800">
+                        {todayStatus.workLocation === 'Office'
+                          ? 'Blackhole Infiverse LLP (Office)'
+                          : todayStatus.locationVerificationStatus === 'Pending'
+                            ? 'Location verification pending'
+                            : `${todayStatus.startDayLocation?.displayLocation || todayStatus.startDayLocation?.address || 'Remote location'} (WFH/Remote)`}
+                      </p>
+                    </div>
+                    {todayStatus.hasEnded && (
+                      <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm">
+                        <p className="font-semibold text-green-900">End Day: {formatTime(todayStatus.endTime)}</p>
+                        <p className="mt-1 text-green-800">
+                          {todayStatus.endDayLocation?.classification === 'Office'
+                            ? 'Blackhole Infiverse LLP (Office)'
+                            : todayStatus.endDayLocation?.verificationStatus === 'Pending'
+                              ? 'Location verification pending'
+                              : `${todayStatus.endDayLocation?.displayLocation || todayStatus.endDayLocation?.address || 'Remote location'} (WFH/Remote)`}
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Progress Requirement Notice */}

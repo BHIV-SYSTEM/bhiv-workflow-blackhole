@@ -40,7 +40,23 @@ const dailyAttendanceSchema = new mongoose.Schema({
     longitude: Number,
     address: String,
     accuracy: Number,
-    timestamp: Date
+    timestamp: Date,
+    classification: { type: String, enum: ['Office', 'Remote', 'Pending'] },
+    verificationStatus: { type: String, enum: ['Verified', 'Pending'] },
+    verificationReason: String,
+    distanceFromOffice: Number,
+    displayLocation: String,
+    verificationAttempts: [{
+      latitude: Number,
+      longitude: Number,
+      accuracy: Number,
+      timestamp: Date,
+      classification: { type: String, enum: ['Office', 'Remote', 'Pending'] },
+      verificationStatus: { type: String, enum: ['Verified', 'Pending'] },
+      verificationReason: String,
+      distanceFromOffice: Number,
+      displayLocation: String
+    }]
   },
   endDayDevice: {
     userAgent: String,
@@ -265,6 +281,7 @@ const dailyAttendanceSchema = new mongoose.Schema({
   locationVerificationReason: String,
   locationDistanceFromOffice: Number,
   locationClassificationAudit: [{
+    locationType: { type: String, enum: ['StartDay', 'EndDay'], default: 'StartDay' },
     previousClassification: String,
     classification: { type: String, enum: ['Office', 'Remote'] },
     reason: { type: String, required: true, maxlength: 500 },

@@ -27,6 +27,7 @@ import { Textarea } from '../ui/textarea';
 import { useAuth } from '../../context/auth-context';
 import api, { getAuthToken } from '../../lib/api';
 import { formatDate } from '../../lib/dateFormat';
+import { getFreshLocation } from '../../lib/geolocation';
 import { toast } from 'react-hot-toast';
 
 const EnhancedStartEndDay = () => {
@@ -550,42 +551,38 @@ const EnhancedStartEndDay = () => {
   };
 
   const handleEndDay = async () => {
+    let locationToastId;
     try {
       setActionLoading(true);
       
-      // Get current location (with graceful fallback so employee is never trapped from ending day)
-      let locationData = null;
+      locationToastId = toast.loading('Detecting your current location...');
+      let locationData = {};
       try {
-        locationData = await getCurrentLocation();
+        locationData = await getFreshLocation();
       } catch (locError) {
-        console.warn('Location lookup skipped/failed at end day - continuing with fallback:', locError);
-        locationData = location || {
-          latitude: 19.1628987,
-          longitude: 72.8355871,
-          accuracy: 50,
-          address: 'Office / Session Location'
-        };
-      }
-      
-      if (!locationData) {
-        locationData = {
-          latitude: 19.1628987,
-          longitude: 72.8355871,
-          accuracy: 50,
-          address: 'Office / Session Location'
-        };
+        console.warn('Location lookup failed at end day; recording pending verification:', locError);
+        const message = locError.code === 1
+          ? 'Location permission is required for verification. Ending day with location verification pending.'
+          : 'Location accuracy is insufficient. Ending day with location verification pending.';
+        toast.error(message, { id: locationToastId });
       }
       
       const response = await api.post('/attendance/end-day/' + user.id, {
-        latitude: locationData.latitude,
-        longitude: locationData.longitude,
-        address: locationData.address,
-        accuracy: locationData.accuracy,
+        ...locationData,
         notes: '' // You can add a notes input field if needed
       });
 
       if (response.data?.success || response.success) {
         toast.success(response.data?.message || response.message || 'Day ended successfully');
+        const endLocation = response.endDayLocation || response.data?.endDayLocation;
+        if (endLocation?.verificationStatus === 'Pending' ||
+            response.endDayLocationVerificationStatus === 'Pending') {
+          toast('Attendance recorded. Location verification pending.', { duration: 5000 });
+        } else if (endLocation?.classification === 'Office') {
+          toast.success('Office location verified — Blackhole Infiverse LLP.');
+        } else if (endLocation?.classification === 'Remote') {
+          toast.success('Remote location verified.');
+        }
         const hasReminder = Boolean(response.data?.progressReminder || response.progressReminder);
         if (hasReminder) {
           toast("⚠️ Reminder: Today's daily progress was not updated. You will be asked for a reason at tomorrow's Start Day.", {
@@ -614,7 +611,28 @@ const EnhancedStartEndDay = () => {
         },
       });
     } finally {
+      if (locationToastId) toast.dismiss(locationToastId);
       setActionLoading(false);
+    }
+  };
+
+  const retryPendingEndDayVerification = async () => {
+    if (!user?.id) return;
+    setLocationLoading(true);
+    try {
+      const locationData = await getFreshLocation();
+      const response = await api.attendance.retryLocation(user.id, {
+        ...locationData,
+        locationType: 'EndDay'
+      });
+      toast(response.message || 'End Day location verification updated.');
+      await fetchTodayStatus();
+    } catch (error) {
+      toast.error(error.code === 1
+        ? 'Location permission is required for verification.'
+        : error.response?.data?.error || error.message || 'End Day location verification could not be completed.');
+    } finally {
+      setLocationLoading(false);
     }
   };
 
@@ -747,6 +765,52 @@ const EnhancedStartEndDay = () => {
                   </p>
                 </div>
               </motion.div>
+            )}
+            {todayStatus?.hasStarted && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm">
+                  <p className="font-semibold text-blue-900">Start Day: {formatTime(todayStatus.startTime)}</p>
+                  <p className="mt-1 text-blue-800">
+                    {todayStatus.workLocationType === 'Office'
+                      ? 'Blackhole Infiverse LLP (Office)'
+                      : todayStatus.locationVerificationStatus === 'Pending'
+                        ? 'Location verification pending'
+                        : `${todayStatus.startDayLocation?.displayLocation || todayStatus.startDayLocation?.address || 'Remote location'} (WFH/Remote)`}
+                  </p>
+                </div>
+                {todayStatus.hasEnded && (
+                  <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm">
+                    <p className="font-semibold text-green-900">End Day: {formatTime(todayStatus.endTime)}</p>
+                    <p className="mt-1 text-green-800">
+                      {todayStatus.endDayLocation?.classification === 'Office'
+                        ? 'Blackhole Infiverse LLP (Office)'
+                        : todayStatus.endDayLocation?.verificationStatus === 'Pending'
+                          ? 'Location verification pending'
+                          : `${todayStatus.endDayLocation?.displayLocation || todayStatus.endDayLocation?.address || 'Remote location'} (WFH/Remote)`}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+            {todayStatus?.hasEnded && todayStatus.endDayLocation?.verificationStatus === 'Pending' && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                <div>
+                  <p>Attendance recorded. Location verification pending.</p>
+                  {todayStatus.endDayLocation.verificationAttempts?.length > 0 && (
+                    <p className="mt-1 text-xs">
+                      Latest retry captured {formatTime(todayStatus.endDayLocation.verificationAttempts.slice(-1)[0].timestamp)} and is recorded separately from End Day.
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={retryPendingEndDayVerification}
+                  disabled={locationLoading}
+                >
+                  {locationLoading ? 'Detecting your current location...' : 'Retry End Day verification'}
+                </Button>
+              </div>
             )}
 
             {/* Action Buttons */}

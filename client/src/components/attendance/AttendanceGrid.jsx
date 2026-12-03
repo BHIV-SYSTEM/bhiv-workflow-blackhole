@@ -250,13 +250,15 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                     </div>
 
                     {/* Location */}
-                    {record.location && (
+                    {(record.location || record.startDayLocation) && (
                       <div className="flex items-center gap-1 text-xs text-muted-foreground">
                         <MapPin className="w-3 h-3" />
                         <span className="truncate">
                           {record.workLocationType === 'Office'
                             ? 'Blackhole Infiverse LLP'
-                            : record.location.address || 'Remote location'}
+                            : (record.location || record.startDayLocation)?.displayLocation ||
+                              (record.location || record.startDayLocation)?.address ||
+                              'Remote location'}
                         </span>
                       </div>
                     )}
@@ -273,6 +275,40 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                             ? 'Office location verified'
                             : 'Remote location verified'}
                       </Badge>
+                    )}
+                    {record.endDayTime && (
+                      <div className="space-y-1 border-t pt-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground">End Day</span>
+                          <span className="font-medium text-foreground">{formatTime(record.endDayTime || record.endTime)}</span>
+                        </div>
+                        {record.endDayLocation && (
+                          <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <MapPin className="w-3 h-3" />
+                            <span className="truncate">
+                              {(record.endDayLocation.classification || record.endDayWorkLocationType) === 'Office'
+                                ? 'Blackhole Infiverse LLP'
+                                : record.endDayLocation.verificationStatus === 'Pending'
+                                  ? 'Location verification pending'
+                                  : record.endDayLocation.displayLocation || record.endDayLocation.address || 'Remote location'}
+                            </span>
+                          </div>
+                        )}
+                        {record.endDayLocationVerificationStatus && (
+                          <Badge
+                            variant="outline"
+                            className={record.endDayLocationVerificationStatus === 'Pending'
+                              ? 'border-amber-300 text-amber-800'
+                              : 'border-emerald-300 text-emerald-800'}
+                          >
+                            {record.endDayLocationVerificationStatus === 'Pending'
+                              ? 'End Day location verification pending'
+                              : (record.endDayLocation?.classification || record.endDayWorkLocationType) === 'Office'
+                                ? 'End Day office location verified'
+                                : 'End Day remote location verified'}
+                          </Badge>
+                        )}
+                      </div>
                     )}
 
                     {/* Data Source */}

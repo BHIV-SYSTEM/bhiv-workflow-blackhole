@@ -25,7 +25,8 @@ import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { useAuth } from '../../context/auth-context';
 import { useSocketContext } from '../../context/socket-context';
 import { useToast } from '../../hooks/use-toast';
-import api, { getAuthToken } from '../../lib/api';
+import api from '../../lib/api';
+import { getFreshLocation } from '../../lib/geolocation';
 import { dayScore, dayZoneStyle } from '../../lib/dayProductivity';
 
 const RealTimeTracker = () => {
@@ -40,6 +41,10 @@ const RealTimeTracker = () => {
     status: 'Not Started',
     startTime: null,
     endTime: null,
+    workLocationType: null,
+    locationVerificationStatus: null,
+    startDayLocation: null,
+    endDayLocation: null,
     breaks: [],
     productivity: 0,
     productivityZone: 'none'
@@ -72,24 +77,33 @@ const RealTimeTracker = () => {
   const fetchTodayAttendance = useCallback(async () => {
     try {
       setRefreshing(true);
-      const response = await api.get(`/attendance/today/${user.id}`);
-      if (response.data.success && response.data.data) {
-        const attendance = response.data.data;
+      const attendance = await api.get('/attendance/status');
+      if (attendance && (attendance.dayStarted || attendance.dayEndedToday || attendance.startTime)) {
         setCurrentSession(attendance);
-        
+        const hasStarted = Boolean(attendance.startTime || attendance.dayStarted);
+        const hasEnded = Boolean(attendance.endTime || attendance.dayEndedToday);
+        const elapsedHours = hasEnded
+          ? Math.max(0, (new Date(attendance.endTime) - new Date(attendance.startTime)) / (1000 * 60 * 60))
+          : hasStarted
+            ? Math.max(0, (Date.now() - new Date(attendance.startTime)) / (1000 * 60 * 60))
+            : 0;
         const stats = {
-          hoursWorked: attendance.totalHours || attendance.currentHours || 0,
+          hoursWorked: attendance.hoursWorked || attendance.totalHours || elapsedHours,
           targetHours: 8,
-          status: attendance.status || 'Not Started',
+          status: hasEnded ? 'Completed' : hasStarted ? 'Present' : 'Not Started',
           startTime: attendance.startTime,
           endTime: attendance.endTime,
+          workLocationType: attendance.workLocation,
+          locationVerificationStatus: attendance.locationVerificationStatus,
+          startDayLocation: attendance.startDayLocation || attendance.location || null,
+          endDayLocation: attendance.endDayLocation || null,
           breaks: attendance.breaks || [],
           productivity: dayScore(attendance),
           productivityZone: attendance.dayProductivity?.zone || null
         };
         
         setTodayStats(stats);
-        setIsTracking(attendance.hasStarted && !attendance.hasEnded);
+        setIsTracking(hasStarted && !hasEnded);
       } else {
         // Set default state if no data
         setTodayStats({
@@ -336,103 +350,23 @@ const RealTimeTracker = () => {
     try {
       setLoading(true);
       
-      // Get current location (MANDATORY for end day)
-      let currentLocation = null;
+      let currentLocation = {};
       try {
-        currentLocation = await getCurrentLocation();
+        currentLocation = await getFreshLocation();
       } catch (locError) {
-        console.error('Location error at end day:', locError);
-        let errorMessage = 'Unable to get your location. ';
-        let errorTitle = 'Location Error';
-        
-        // Handle GeolocationPositionError
-        if (locError.code !== undefined) {
-          switch (locError.code) {
-            case 1: // PERMISSION_DENIED
-              errorTitle = 'Location Permission Denied';
-              errorMessage = 'Location access is denied. Please enable location permission in your browser settings and try again.';
-              break;
-            case 2: // POSITION_UNAVAILABLE
-              errorTitle = 'Location Unavailable';
-              errorMessage = 'Your location could not be determined. Please check your GPS/WiFi settings and try again.';
-              break;
-            case 3: // TIMEOUT
-              errorTitle = 'Location Timeout';
-              errorMessage = 'Location request timed out. Please check your internet connection and try again.';
-              break;
-            default:
-              errorTitle = 'Location Error';
-              errorMessage = locError.message || 'Unable to get your location. Please try again.';
-              break;
-          }
-        } else if (locError.message) {
-          if (locError.message.includes('not supported')) {
-            errorTitle = 'Geolocation Not Supported';
-            errorMessage = 'Your browser does not support geolocation. Please use a modern browser.';
-          } else if (locError.message.includes('permission')) {
-            errorTitle = 'Permission Required';
-            errorMessage = 'Please allow location access to end your day.';
-          } else {
-            errorMessage = locError.message;
-          }
-        }
-        
+        console.warn('Location error at end day; recording pending verification:', locError);
+        const errorMessage = locError.code === 1
+          ? 'Location permission is required for verification. Ending day with location verification pending.'
+          : 'Location accuracy is insufficient. Ending day with location verification pending.';
         toast({
-          title: errorTitle,
+          title: locError.code === 1 ? 'Location Permission Required' : 'Location Verification Pending',
           description: errorMessage,
           variant: "destructive",
           duration: 6000
         });
-        setLoading(false);
-        return; // Don't proceed without location
       }
-      
-      if (!currentLocation) {
-        toast({
-          title: "Location Required",
-          description: "Location is required to end your day. Please try again.",
-          variant: "destructive"
-        });
-        setLoading(false);
-        return;
-      }
-      
-      // Get address from coordinates using backend API
-      let address = `${currentLocation.latitude.toFixed(6)}, ${currentLocation.longitude.toFixed(6)}`;
-      try {
-        const token = getAuthToken();
-        const API_URL = import.meta.env.VITE_API_URL || 
-          (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-            ? 'https://blackholeworkflow.onrender.com/api'
-            : typeof window !== 'undefined' 
-              ? `${window.location.origin}/api`
-              : 'http://localhost:5000/api');
-        
-        const geocodeResponse = await fetch(
-          `${API_URL}/attendance/reverse-geocode?latitude=${currentLocation.latitude}&longitude=${currentLocation.longitude}`,
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token && { 'x-auth-token': token })
-            }
-          }
-        );
-        
-        if (geocodeResponse.ok) {
-          const geocodeData = await geocodeResponse.json();
-          if (geocodeData.success && geocodeData.data) {
-            address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-          }
-        }
-      } catch (geocodeError) {
-        console.warn('Reverse geocoding failed, using coordinates:', geocodeError);
-      }
-      
       const response = await api.post(`/attendance/end-day/${user.id}`, {
-        latitude: currentLocation.latitude,
-        longitude: currentLocation.longitude,
-        address: address,
-        accuracy: currentLocation.accuracy
+        ...currentLocation
       });
 
       if (response.success) {
@@ -441,9 +375,16 @@ const RealTimeTracker = () => {
         
         toast({
           title: "Day Ended",
-          description: `Work day completed. Total hours: ${response.data?.hoursWorked?.toFixed(1)}h`,
+          description: response.endDayLocation?.verificationStatus === 'Pending'
+            ? 'Attendance recorded. Location verification pending.'
+            : `Work day completed. Total hours: ${response.data?.hoursWorked?.toFixed(1)}h`,
           variant: "default"
         });
+        if (response.endDayLocation?.classification === 'Office') {
+          toast({ title: "Office Location Verified", description: "Blackhole Infiverse LLP." });
+        } else if (response.endDayLocation?.classification === 'Remote') {
+          toast({ title: "Remote Location Verified" });
+        }
       }
     } catch (error) {
       console.error('Error ending day:', error);
@@ -461,6 +402,33 @@ const RealTimeTracker = () => {
         description: errorMessage,
         variant: "destructive",
         duration: 5000
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const retryEndDayLocation = async () => {
+    try {
+      setLoading(true);
+      const locationData = await getFreshLocation();
+      const response = await api.attendance.retryLocation(user.id, {
+        ...locationData,
+        locationType: 'EndDay'
+      });
+      toast({
+        title: response.locationVerificationStatus === 'Pending'
+          ? 'Location verification pending'
+          : 'End Day location verified',
+        description: response.message,
+        variant: response.locationVerificationStatus === 'Pending' ? 'destructive' : 'default'
+      });
+      await fetchTodayAttendance();
+    } catch (error) {
+      toast({
+        title: error.code === 1 ? 'Location Permission Required' : 'Location Verification Failed',
+        description: error.response?.data?.error || error.message || 'End Day location verification could not be completed.',
+        variant: 'destructive'
       });
     } finally {
       setLoading(false);
@@ -739,6 +707,53 @@ const RealTimeTracker = () => {
                   Location: {location.latitude.toFixed(4)}, {location.longitude.toFixed(4)}
                   {location.accuracy && ` (±${Math.round(location.accuracy)}m)`}
                 </span>
+              </div>
+            )}
+            {(todayStats.startDayLocation || todayStats.endDayLocation) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+                {todayStats.startDayLocation && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+                    <p className="font-semibold text-blue-900">Start Day</p>
+                    <p className="text-blue-800">
+                      {todayStats.workLocationType === 'Office'
+                        ? 'Blackhole Infiverse LLP (Office)'
+                        : todayStats.locationVerificationStatus === 'Pending'
+                          ? 'Location verification pending'
+                          : `${todayStats.startDayLocation.displayLocation || todayStats.startDayLocation.address || 'Remote location'} (WFH/Remote)`}
+                    </p>
+                  </div>
+                )}
+                {todayStats.endDayLocation && (
+                  <div className="rounded-lg border border-green-200 bg-green-50 p-3">
+                    <p className="font-semibold text-green-900">End Day</p>
+                    <p className="text-green-800">
+                      {todayStats.endDayLocation.classification === 'Office'
+                        ? 'Blackhole Infiverse LLP (Office)'
+                        : todayStats.endDayLocation.verificationStatus === 'Pending'
+                          ? 'Location verification pending'
+                          : `${todayStats.endDayLocation.displayLocation || todayStats.endDayLocation.address || 'Remote location'} (WFH/Remote)`}
+                    </p>
+                    {todayStats.endDayLocation.verificationStatus === 'Pending' && (
+                      <>
+                        {todayStats.endDayLocation.verificationAttempts?.length > 0 && (
+                          <p className="mt-1 text-xs">
+                            Latest retry captured {formatTime(todayStats.endDayLocation.verificationAttempts.slice(-1)[0].timestamp)} separately from End Day.
+                          </p>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-2"
+                          onClick={retryEndDayLocation}
+                          disabled={loading}
+                        >
+                          {loading ? 'Detecting your current location...' : 'Retry End Day verification'}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </CardContent>
