@@ -18,7 +18,12 @@ const mockAxiosPost = jest.fn();
 jest.mock("axios", () => ({ post: mockAxiosPost }));
 
 // ── Subject under test ────────────────────────────────────────────────────────
-const { triggerReview } = require("../services/parikshakService");
+const {
+  triggerReview,
+  isUniqueCanonicalTaskId,
+  buildNextTaskDedupQuery,
+  resolvePersistedNextTaskId
+} = require("../services/parikshakService");
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const makeSubmission = (overrides = {}) => ({
@@ -69,7 +74,7 @@ describe("triggerReview — PASS", () => {
         repo_url: "https://github.com/test/repo",
         trace_id: "trace-bhiv-sub-abc123",
       }),
-      expect.objectContaining({ timeout: 120000 })
+      expect.objectContaining({ timeout: 180000 })
     );
   });
 
@@ -242,5 +247,41 @@ describe("triggerReview — error handling", () => {
     ).resolves.toBeUndefined();
 
     expect(TaskSubmission.findByIdAndUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Next-task deduplication & T-OUT-OF-SYLLABUS handling", () => {
+  it("treats T-OUT-OF-SYLLABUS and T-UNKNOWN as non-unique sentinels", () => {
+    expect(isUniqueCanonicalTaskId("T-OUT-OF-SYLLABUS")).toBe(false);
+    expect(isUniqueCanonicalTaskId("T-UNKNOWN")).toBe(false);
+    expect(isUniqueCanonicalTaskId("")).toBe(false);
+    expect(isUniqueCanonicalTaskId("T-GOV-002")).toBe(true);
+  });
+
+  it("deduplicates T-OUT-OF-SYLLABUS only by title so two distinct dynamic tasks are both allowed", () => {
+    const dynQuery = buildNextTaskDedupQuery({
+      assigneeId: "user-1",
+      nextTaskId: "T-OUT-OF-SYLLABUS",
+      nextTaskTitle: "NIYANTRAN Dynamic Follow-up 2"
+    });
+    expect(dynQuery.$or).toHaveLength(1);
+    expect(dynQuery.$or[0].title).toBe("NIYANTRAN Dynamic Follow-up 2");
+
+    const canonicalQuery = buildNextTaskDedupQuery({
+      assigneeId: "user-1",
+      nextTaskId: "T-GOV-002",
+      nextTaskTitle: "Governance Gate"
+    });
+    expect(canonicalQuery.$or).toHaveLength(2);
+    expect(canonicalQuery.$or[0]).toEqual({ task_id: "T-GOV-002" });
+  });
+
+  it("generates unique persisted T-DYN-* IDs for sentinels and preserves canonical IDs", () => {
+    expect(resolvePersistedNextTaskId("T-GOV-002")).toBe("T-GOV-002");
+    const first = resolvePersistedNextTaskId("T-OUT-OF-SYLLABUS");
+    const second = resolvePersistedNextTaskId("T-OUT-OF-SYLLABUS");
+    expect(first).toMatch(/^T-DYN-[0-9A-F]{8}$/);
+    expect(second).toMatch(/^T-DYN-[0-9A-F]{8}$/);
+    expect(first).not.toBe(second);
   });
 });

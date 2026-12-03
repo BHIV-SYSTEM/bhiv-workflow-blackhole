@@ -1,14 +1,84 @@
 const axios = require('axios');
+const crypto = require('crypto');
 const TaskSubmission = require('../models/TaskSubmission');
 const Task = require('../models/Task');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
+const ProductContext = require('../models/ProductContext');
 const { emitTaskCompletedEvent, emitTaskFailedEvent } = require('./taskExecutionBridge');
 
 const PARIKSHAK_URL = process.env.PARIKSHAK_URL || 'https://parikshak.blackholeinfiverse.com/parikshak/review';
 const PARIKSHAK_TOKEN = process.env.PARIKSHAK_TOKEN || '';
 const PARIKSHAK_API_KEY = process.env.PARIKSHAK_API_KEY || process.env.NIYANTRAN_API_KEY || 'bhiv_live_niyantran_prod_key_77a9c2b4e8';
-const PARIKSHAK_TIMEOUT_MS = parseInt(process.env.PARIKSHAK_TIMEOUT_MS || '120000', 10); // 2 minutes timeout
+const PARIKSHAK_TIMEOUT_MS = parseInt(process.env.PARIKSHAK_TIMEOUT_MS || '180000', 10); // 3 minutes timeout
+
+function resolveParikshakBaseUrl() {
+    const configured = process.env.PARIKSHAK_URL || PARIKSHAK_URL;
+    return configured
+        .replace(/\/api\/v1\/parikshak\/review\/?$/i, '')
+        .replace(/\/parikshak\/review\/?$/i, '')
+        .replace(/\/api\/v1\/?$/i, '')
+        .replace(/\/$/, '');
+}
+
+function resolveParikshakReviewUrl() {
+    const configured = process.env.PARIKSHAK_URL || PARIKSHAK_URL;
+    if (/\/parikshak\/review\/?$/i.test(configured)) {
+        return configured.replace(/\/$/, '');
+    }
+    return `${configured.replace(/\/$/, '')}/parikshak/review`;
+}
+
+async function fetchActiveProductContext({ productId, user, employeeId, tenantId }) {
+    try {
+        if (!ProductContext || typeof ProductContext.findOne !== 'function') {
+            return {};
+        }
+        const mongoose = require('mongoose');
+        const isMocked = Boolean(ProductContext.findOne.mock);
+        if (!isMocked && mongoose.connection?.readyState !== 1) {
+            return {};
+        }
+        const identityFilters = [];
+        const empId = employeeId || user?.canonicalEmployeeId || user?.employeeId;
+        if (empId) identityFilters.push({ employeeId: empId });
+        if (user?._id && mongoose.Types.ObjectId.isValid(String(user._id))) {
+            identityFilters.push({ user: user._id });
+        }
+
+        const baseQuery = {
+            productId: (productId || 'BHIV').toUpperCase(),
+            isDeleted: { $ne: true },
+            status: { $in: ['ACTIVE', 'APPROVED'] }
+        };
+        if (tenantId) {
+            baseQuery.tenantId = tenantId;
+        }
+        if (identityFilters.length > 0) {
+            const personalCtx = await ProductContext.findOne({ ...baseQuery, $or: identityFilters })
+                .sort({ updatedAt: -1 })
+                .lean();
+            if (personalCtx?.content) {
+                return {
+                    individual_context: personalCtx.content,
+                    context_version: personalCtx.version || 'v1.0',
+                    context_id: personalCtx.contextId
+                };
+            }
+        }
+        const productCtx = await ProductContext.findOne(baseQuery).sort({ updatedAt: -1 }).lean();
+        if (productCtx?.content) {
+            return {
+                individual_context: productCtx.content,
+                context_version: productCtx.version || 'v1.0',
+                context_id: productCtx.contextId
+            };
+        }
+    } catch (ctxErr) {
+        console.warn('[PARIKSHAK] Non-fatal error resolving ProductContext:', ctxErr.message);
+    }
+    return {};
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,25 +94,54 @@ const CANONICAL_TASK_GRAPH_TITLES = {
     "T-SYS-F00": "Remediate System Integration Failures"
 };
 
+const ACTIVE_NEXT_TASK_STATUSES = ["Pending", "In Progress", "Submitted for Review", "Completed", "Closed"];
+const NON_UNIQUE_TASK_ID_SENTINELS = new Set(["", "T-OUT-OF-SYLLABUS", "T-UNKNOWN"]);
+
+function isUniqueCanonicalTaskId(taskId) {
+    const clean = typeof taskId === 'string' ? taskId.trim().toUpperCase() : '';
+    return Boolean(clean) && !NON_UNIQUE_TASK_ID_SENTINELS.has(clean);
+}
+
+function buildNextTaskDedupQuery({ assigneeId, nextTaskId, nextTaskTitle }) {
+    const titleClause = {
+        title: nextTaskTitle,
+        status: { $in: ACTIVE_NEXT_TASK_STATUSES }
+    };
+    const clauses = isUniqueCanonicalTaskId(nextTaskId)
+        ? [{ task_id: nextTaskId.trim() }, titleClause]
+        : [titleClause];
+    return {
+        assignee: assigneeId,
+        $or: clauses
+    };
+}
+
+function resolvePersistedNextTaskId(rawTaskId) {
+    if (isUniqueCanonicalTaskId(rawTaskId)) {
+        return rawTaskId.trim();
+    }
+    return `T-DYN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
 function resolveDeterministicNextTaskTitle(rawNext, taskTitle, nextTaskObj) {
     const rawNextStr = (typeof rawNext === 'string' ? rawNext.trim() : '') || (nextTaskObj?.task_id || '').trim();
+    const packetTitle = typeof nextTaskObj?.title === 'string' ? nextTaskObj.title.trim() : '';
 
-    // 1. If explicit descriptive title provided in packet and not equal to raw ID
-    if (nextTaskObj?.title && !/^T-[A-Z]{3}-\d+$/i.test(nextTaskObj.title) && !nextTaskObj.title.toLowerCase().startsWith("test task")) {
-        return nextTaskObj.title;
+    // 1. Always use the actual title returned by Parikshak/AI model unless it is blank or a bare task ID
+    if (packetTitle && !/^T-[A-Z]{3}-[A-Z]?\d+$/i.test(packetTitle)) {
+        return packetTitle;
     }
 
-    // 2. Canonical Task Graph Node ID lookup
+    // 2. Non-ID descriptive string passed directly as next_task from Parikshak
+    if (rawNextStr && !/^T-[A-Z]{3}-[A-Z]?\d+$/i.test(rawNextStr) && !rawNextStr.toLowerCase().startsWith("task-next")) {
+        return rawNextStr;
+    }
+
+    // 3. Fallback ONLY when nothing descriptive came back from Parikshak
     if (rawNextStr && CANONICAL_TASK_GRAPH_TITLES[rawNextStr]) {
         return CANONICAL_TASK_GRAPH_TITLES[rawNextStr];
     }
 
-    // 3. Non-ID descriptive string passed as next_task
-    if (rawNextStr && !/^T-[A-Z]{3}-\d+$/i.test(rawNextStr) && !rawNextStr.toLowerCase().startsWith("task-next") && !rawNextStr.toLowerCase().includes("test task")) {
-        return rawNextStr;
-    }
-
-    // 4. Sequential progression without infinite Phase 2 loop
     const prevTitle = (taskTitle || "").trim();
     const phaseMatch = prevTitle.match(/^Phase\s*(\d+)\s*[:\-]\s*(.*)$/i);
     if (phaseMatch) {
@@ -51,7 +150,6 @@ function resolveDeterministicNextTaskTitle(rawNext, taskTitle, nextTaskObj) {
         return `Phase ${currentPhase + 1}: ${baseTitle}`;
     }
 
-    // If no phase prefix yet, advance to Phase 2 with the base title
     const cleanTitle = prevTitle.replace(/^[\*\-\#\s]+/, "").trim();
     if (cleanTitle) {
         return `Phase 2: ${cleanTitle}`;
@@ -91,6 +189,13 @@ const invokeParikshak = async (submissionId, traceId, io) => {
 
         const canonicalProductId = (task.product || (task.branch && !task.branch.startsWith("blackhole_") && !task.branch.startsWith("sips_") ? task.branch : null) || "BHIV").toUpperCase();
         const canonicalTenantId = task.tenantId || submittedByIdentity.tenant_id || (user.tenantId || "ten-bhiv-core");
+        const submittedByName = user.name || user.email || submittedByIdentity.canonical_employee_id || submittedByIdentity.user_id || 'Candidate';
+        const activeContext = await fetchActiveProductContext({
+            productId: canonicalProductId,
+            user,
+            employeeId: submittedByIdentity.canonical_employee_id,
+            tenantId: canonicalTenantId
+        });
 
         const payload = {
             mode: 'task_review',
@@ -98,7 +203,9 @@ const invokeParikshak = async (submissionId, traceId, io) => {
             task_title: task.title || 'Untitled Task',
             description: combinedDescription,
             task_description: combinedDescription,
-            submitted_by: submittedByIdentity,
+            submitted_by: submittedByName,
+            submitted_by_identity: submittedByIdentity,
+            employee_id: submittedByIdentity.canonical_employee_id || submittedByIdentity.user_id || '',
             tenant_id: canonicalTenantId,
             canonical_employee_id: submittedByIdentity.canonical_employee_id,
             submission: submission.notes || '',
@@ -106,6 +213,7 @@ const invokeParikshak = async (submissionId, traceId, io) => {
             task_id: task._id ? task._id.toString() : '',
             user_id: user._id ? user._id.toString() : '',
             product_id: canonicalProductId,
+            ...activeContext,
             repo_url: submission.githubLink || '',
             commit_reference: submission.githubLink || '',
             submission_evidence: submission.documentLink || '',
@@ -113,8 +221,8 @@ const invokeParikshak = async (submissionId, traceId, io) => {
             code_packet_ref: submission.notes && submission.notes.includes('CODE_PACKET') ? 'attached' : 'none',
 
             github_repo_link: submission.githubLink || '',
-            current_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
-            previous_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
+            current_task_id: task.task_id || (task._id ? task._id.toString() : ''),
+            previous_task_id: task.task_id || (task._id ? task._id.toString() : ''),
             trace_id: traceId
         };
 
@@ -368,7 +476,6 @@ const invokeParikshak = async (submissionId, traceId, io) => {
             reviewedAt: new Date()
         };
         await submission.save();
-        await submission.save();
 
         // Phase 2: MasterDB Integration - Candidate Execution History (Disabled per user preference)
         // TaskEvaluation records will not be automatically generated on submission review.
@@ -417,24 +524,17 @@ const invokeParikshak = async (submissionId, traceId, io) => {
                 const rawNext = typeof response.next_task === 'string' ? response.next_task : (nextTaskObj?.task_id || "");
                 // Feature 7: Deterministic and descriptive next-task title without infinite regex prefix loops
                 const nextTaskTitle = resolveDeterministicNextTaskTitle(rawNext, task.title, nextTaskObj);
-                const nextTaskId = (nextTaskObj?.task_id || (typeof response.next_task === 'string' && /^T-[A-Z]{3}-\d+$/i.test(response.next_task.trim()) ? response.next_task.trim() : "") || "").trim();
+                const nextTaskId = (nextTaskObj?.task_id || (typeof response.next_task === 'string' && /^T-[A-Z]{3}-[A-Z]?\d+$/i.test(response.next_task.trim()) ? response.next_task.trim() : "") || "").trim();
 
                 let nextTaskDescription = masterPrompt || nextTaskObj?.description || nextTaskObj?.objective || "";
                 if (!nextTaskDescription) {
                     nextTaskDescription = masterPrompt || `Next production phase following successful evaluation of '${task.title}'.\n\nAutomated AI Review Summary:\n${doneWell}\n\nRecommended Guidelines:\n${recommendations}`;
                 }
 
-                // Feature 8: Broaden deduplication query across active and completed states
-                const existingTask = await Task.findOne({
-                    assignee: task.assignee,
-                    $or: [
-                        ...(nextTaskId ? [{ task_id: nextTaskId }] : []),
-                        {
-                            title: nextTaskTitle,
-                            status: { $in: ["Pending", "In Progress", "Submitted for Review", "Completed", "Closed"] }
-                        }
-                    ]
-                });
+                // Feature 8: Broaden deduplication query across active and completed states (ignoring generic sentinels)
+                const existingTask = await Task.findOne(
+                    buildNextTaskDedupQuery({ assigneeId: task.assignee, nextTaskId, nextTaskTitle })
+                );
 
                 if (existingTask) {
                     console.log(`[PHASE 3] Next task "${nextTaskTitle}" already exists for assignee (status: ${existingTask.status}). Skipping duplicate creation.`);
@@ -529,6 +629,13 @@ const triggerReview = async ({
             submission.notes ? `Candidate Deliverables & Implementation Notes:\n${submission.notes}` : ''
         ].filter(Boolean).join('\n\n') || 'No description provided';
 
+        const canonicalProductId = (task.product || (task.branch && !task.branch.startsWith("blackhole_") && !task.branch.startsWith("sips_") ? task.branch : null) || "BHIV").toUpperCase();
+        const activeContext = await fetchActiveProductContext({
+            productId: canonicalProductId,
+            user: typeof submission.user === 'object' ? submission.user : { _id: userId },
+            tenantId: task.tenantId || submission.tenantId
+        });
+
         const payload = {
             mode: 'task_review',
             title: task.title || 'Untitled Task',
@@ -536,11 +643,13 @@ const triggerReview = async ({
             description: combinedDescription,
             task_description: combinedDescription,
             submitted_by: userName || 'Candidate',
+            product_id: canonicalProductId,
+            ...activeContext,
             submission: submission.notes || '',
             repo_url: submission.githubLink || '',
             github_repo_link: submission.githubLink || '',
-            current_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
-            previous_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
+            current_task_id: task.task_id || (task._id ? task._id.toString() : ''),
+            previous_task_id: task.task_id || (task._id ? task._id.toString() : ''),
             trace_id: submission.trace_id || `trace-bhiv-${subId}`
         };
 
@@ -556,9 +665,7 @@ const triggerReview = async ({
             config.headers['Authorization'] = `Bearer ${PARIKSHAK_TOKEN}`;
         }
 
-        const targetUrl = PARIKSHAK_URL.endsWith("/parikshak/review")
-            ? PARIKSHAK_URL
-            : `${PARIKSHAK_URL.replace(/\/$/, "")}/parikshak/review`;
+        const targetUrl = resolveParikshakReviewUrl();
 
         const res = await axios.post(targetUrl, payload, config);
         const response = res.data;
@@ -652,6 +759,13 @@ const evaluateParikshakSubmission = async (submissionId, traceId) => {
 
     const canonicalProductId = (task.product || (task.branch && !task.branch.startsWith("blackhole_") && !task.branch.startsWith("sips_") ? task.branch : null) || "BHIV").toUpperCase();
     const canonicalTenantId = task.tenantId || user.tenantId || "ten-bhiv-core";
+    const employeeIdVal = user.canonicalEmployeeId || user.employeeId || '';
+    const activeContext = await fetchActiveProductContext({
+        productId: canonicalProductId,
+        user,
+        employeeId: employeeIdVal,
+        tenantId: canonicalTenantId
+    });
 
     const payload = {
         mode: 'task_review',
@@ -659,27 +773,27 @@ const evaluateParikshakSubmission = async (submissionId, traceId) => {
         task_title: task.title || 'Untitled Task',
         description: combinedDescription,
         task_description: combinedDescription,
-        submitted_by: user.name || user._id.toString(),
+        submitted_by: user.name || user.email || user._id.toString(),
+        employee_id: employeeIdVal || (user._id ? user._id.toString() : ''),
         tenant_id: canonicalTenantId,
         submission: submission.notes || '',
         task_id: task._id ? task._id.toString() : '',
         user_id: user._id ? user._id.toString() : '',
         product_id: canonicalProductId,
+        ...activeContext,
         repo_url: submission.githubLink || '',
         commit_reference: submission.githubLink || '',
         submission_evidence: submission.documentLink || '',
         review_packet_ref: submission.notes && submission.notes.includes('REVIEW_PACKET') ? 'attached' : 'none',
         code_packet_ref: submission.notes && submission.notes.includes('CODE_PACKET') ? 'attached' : 'none',
         github_repo_link: submission.githubLink || '',
-        current_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
-        previous_task_id: (task.task_id && task.task_id.startsWith("T-")) ? task.task_id : "T-GOV-001",
+        current_task_id: task.task_id || (task._id ? task._id.toString() : ''),
+        previous_task_id: task.task_id || (task._id ? task._id.toString() : ''),
         trace_id: traceId || `trace-parikshak-${Date.now()}`
     };
 
     let response = null;
-    const targetUrl = PARIKSHAK_URL.endsWith("/parikshak/review")
-        ? PARIKSHAK_URL
-        : `${PARIKSHAK_URL.replace(/\/$/, "")}/parikshak/review`;
+    const targetUrl = resolveParikshakReviewUrl();
 
     try {
         const config = {
@@ -776,7 +890,7 @@ const evaluateParikshakSubmission = async (submissionId, traceId) => {
     // Feature 7: Deterministic and descriptive next-task title resolution
     const rawNext = typeof response.next_task === 'string' ? response.next_task : (nextTaskObj?.task_id || "");
     const nextTaskTitle = resolveDeterministicNextTaskTitle(rawNext, task.title, nextTaskObj);
-    const nextTaskId = (nextTaskObj?.task_id || (typeof response.next_task === 'string' && /^T-[A-Z]{3}-\d+$/i.test(response.next_task.trim()) ? response.next_task.trim() : "") || "").trim();
+    const nextTaskId = (nextTaskObj?.task_id || (typeof response.next_task === 'string' && /^T-[A-Z]{3}-[A-Z]?\d+$/i.test(response.next_task.trim()) ? response.next_task.trim() : "") || "").trim();
 
     let nextTaskDesc = "";
     let masterPrompt = response.master_prompt || "";
@@ -794,17 +908,18 @@ const evaluateParikshakSubmission = async (submissionId, traceId) => {
         nextTaskDesc = masterPrompt || "";
     }
 
-    let pdfPrompt = masterPrompt || "";
+    let pdfPrompt = masterPrompt || nextTaskDesc || "";
     if (!pdfPrompt) {
         const sections = [];
         if (deliverables.length > 0) {
             sections.push("## Required Technical Deliverables\n" + deliverables.map(d => `- ${d}`).join("\n"));
         }
         if (acceptanceCriteria.length > 0) {
-            sections.push("## Strict Acceptance Criteria & Quality Gates\n" + acceptanceCriteria.map(c => `- ${c}`).join("\n"));
+            sections.push("## Acceptance Criteria & Quality Gates\n" + acceptanceCriteria.map(c => `- ${c}`).join("\n"));
         }
+        // Fallback only when Parikshak returned no prompt, description, deliverables, or criteria
         if (sections.length === 0) {
-            sections.push(`## Mission Specifications & Protocol\n- Implement complete software deliverables and modules for '${nextTaskTitle}'.\n- Write unit and integration test suites covering all edge cases.\n- Document architectural proofs, self-audit scores, and verification logs in REVIEW_PACKET.md.`);
+            sections.push(`## Fallback Task Brief\n- Complete deliverables and verification for '${nextTaskTitle}'.`);
         }
         pdfPrompt = sections.join("\n\n");
     }
@@ -860,7 +975,7 @@ const withdrawKnowledgeContext = async ({ productId, individualId, contextId, de
         if (PARIKSHAK_TOKEN) {
             config.headers['Authorization'] = `Bearer ${PARIKSHAK_TOKEN}`;
         }
-        const parikshakBase = PARIKSHAK_URL.replace(/\/parikshak\/review\/?$/, '').replace(/\/$/, '');
+        const parikshakBase = resolveParikshakBaseUrl();
         const res = await axios.post(`${parikshakBase}/api/v1/knowledge/withdraw`, payload, config);
         return res.data;
     } catch (err) {
@@ -877,6 +992,9 @@ module.exports = {
     triggerReview,
     evaluateParikshakSubmission,
     resolveDeterministicNextTaskTitle,
+    isUniqueCanonicalTaskId,
+    buildNextTaskDedupQuery,
+    resolvePersistedNextTaskId,
     withdrawKnowledgeContext,
     CANONICAL_TASK_GRAPH_TITLES
 };

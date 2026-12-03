@@ -10,7 +10,7 @@ const User = require("../models/User")
 const auth = require("../middleware/auth")
 const crypto = require("crypto")
 const { emitTaskSubmittedEvent, emitTaskCompletedEvent, emitTaskFailedEvent } = require("../services/taskExecutionBridge")
-const { invokeParikshak, evaluateParikshakSubmission } = require("../services/parikshakService")
+const { invokeParikshak, evaluateParikshakSubmission, buildNextTaskDedupQuery, resolvePersistedNextTaskId } = require("../services/parikshakService")
 const { validateContextInternal, handleValidateContext } = require("./knowledgeAdmin")
 
 // Validate context endpoints (Feature 15: Cases A, B, C, D)
@@ -879,16 +879,13 @@ router.post("/:id/approve-and-assign-next", auth, async (req, res) => {
     let createdNextTask = null;
     if (nextTask && nextTask.title) {
       const nextTaskId = nextTask.task_id || "";
-      const existing = await Task.findOne({
-        assignee: user._id,
-        $or: [
-          ...(nextTaskId ? [{ task_id: nextTaskId }] : []),
-          {
-            title: nextTask.title,
-            status: { $in: ["Pending", "In Progress", "Submitted for Review", "Completed", "Closed"] }
-          }
-        ]
-      });
+      const existing = await Task.findOne(
+        buildNextTaskDedupQuery({
+          assigneeId: user._id,
+          nextTaskId,
+          nextTaskTitle: nextTask.title
+        })
+      );
 
       if (existing) {
         console.log(`[APPROVE-AND-ASSIGN] Task "${nextTask.title}" already exists for assignee with status "${existing.status}". Skipping duplicate creation.`);
@@ -899,7 +896,7 @@ router.post("/:id/approve-and-assign-next", auth, async (req, res) => {
           description: nextTask.description || nextTask.title,
           notes: nextTask.notes || nextTask.masterPrompt || nextTask.description || "",
           status: "Pending",
-          task_id: nextTaskId || undefined,
+          task_id: resolvePersistedNextTaskId(nextTaskId),
           product: nextTask.product || currentTask?.product || "BHIV",
           tenantId: nextTask.tenantId || currentTask?.tenantId || user.tenantId || "ten-bhiv-core",
           priority: nextTask.priority || currentTask?.priority || "Medium",

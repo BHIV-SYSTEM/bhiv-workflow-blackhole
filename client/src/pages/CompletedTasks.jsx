@@ -98,7 +98,7 @@ const CompletedTasks = () => {
   }, [checkParikshakStatus])
 
   const handleRunParikshak = async (submission) => {
-    if (!submission) return
+    if (!submission || isEvaluating) return
     setEvaluatingSubmission(submission)
     setParikshakModalOpen(true)
     setIsEvaluating(true)
@@ -700,7 +700,8 @@ const [isReviewing, setIsReviewing] = useState(false)
                         {submission && (
                           <Button
                             size="sm"
-                            className="h-7 px-2.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white shrink-0 flex items-center gap-1 font-medium shadow-sm"
+                            disabled={isEvaluating}
+                            className="h-7 px-2.5 text-xs bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white shrink-0 flex items-center gap-1 font-medium shadow-sm"
                             onClick={() => handleRunParikshak(submission)}
                           >
                             <Sparkles className="h-3.5 w-3.5 text-indigo-200" />
@@ -845,7 +846,8 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 {submission && (
                                   <Button
                                     size="sm"
-                                    className="h-8 bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1 text-xs"
+                                    disabled={isEvaluating}
+                                    className="h-8 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center gap-1 text-xs"
                                     onClick={() => handleRunParikshak(submission)}
                                   >
                                     <Sparkles className="h-3.5 w-3.5 text-indigo-200" />

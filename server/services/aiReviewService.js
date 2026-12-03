@@ -105,12 +105,16 @@ class AIReviewService {
    * Route Task Submission Reviews to PARIKSHAK Review Engine
    */
   async callParikshak(task, submission, repositoryUrl) {
+    const productId = (task.product || (task.branch && !task.branch.startsWith('blackhole_') && !task.branch.startsWith('sips_') ? task.branch : null) || 'BHIV').toUpperCase();
     const payload = {
       title: task.title || 'Untitled Task',
       description: task.description || submission.notes || 'No description provided',
-      submitted_by: submission.user?.name || 'Developer',
+      submitted_by: submission.user?.name || submission.user?.email || 'Developer',
+      employee_id: submission.user?.canonicalEmployeeId || submission.user?.employeeId || undefined,
+      product_id: productId,
       repo_url: repositoryUrl || submission.githubLink || '',
-      current_task_id: task._id?.toString() || ''
+      current_task_id: task._id?.toString() || '',
+      trace_id: submission.trace_id || `trace-aireview-${task._id?.toString() || Date.now()}`
     };
 
     try {

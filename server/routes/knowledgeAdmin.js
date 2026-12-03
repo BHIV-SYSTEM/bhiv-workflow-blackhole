@@ -22,12 +22,21 @@ const { withdrawKnowledgeContext } = require('../services/parikshakService');
 
 const getParikshakBaseUrl = () =>
     (process.env.PARIKSHAK_URL || 'https://parikshak.blackholeinfiverse.com')
-        .replace(/\/parikshak\/review\/?$/, '')
+        .replace(/\/api\/v1\/parikshak\/review\/?$/i, '')
+        .replace(/\/parikshak\/review\/?$/i, '')
+        .replace(/\/api\/v1\/?$/i, '')
         .replace(/\/$/, '');
 
-const PARIKSHAK_URL = getParikshakBaseUrl();
 const PARIKSHAK_TOKEN = process.env.PARIKSHAK_TOKEN || '';
 const PARIKSHAK_API_KEY = process.env.PARIKSHAK_API_KEY || process.env.NIYANTRAN_API_KEY || '';
+
+function resolveLocalTasksPath() {
+    const candidates = [
+        path.resolve(__dirname, '../../../Live Task Review Agent - 2/db/niyantran_tasks.json'),
+        path.resolve(__dirname, '../../../../bhiv-parikshak/Parikshak-system/db/niyantran_tasks.json')
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+}
 
 const getAxiosConfig = () => {
     const config = {
@@ -50,8 +59,10 @@ async function syncContextToParikshak(ctx, source = 'Niyantran_Direct_Sync') {
         const baseUrl = getParikshakBaseUrl();
         const payload = {
             product_id: ctx.productId,
+            tenant_id: ctx.tenantId || undefined,
             employee_id: ctx.employeeId,
             individual_id: ctx.employeeId,
+            candidate_name: ctx.candidateName || undefined,
             context_id: ctx.contextId,
             version: ctx.version || 'v1.0',
             content: ctx.content,
@@ -60,6 +71,9 @@ async function syncContextToParikshak(ctx, source = 'Niyantran_Direct_Sync') {
             source
         };
         const resp = await axios.post(`${baseUrl}/api/v1/knowledge/ingest`, payload, getAxiosConfig());
+        if (resp && resp.status >= 400) {
+            console.warn(`[PARIKSHAK_INGEST] Parikshak responded HTTP ${resp.status} (${source}):`, resp.data);
+        }
         return resp.data;
     } catch (apiErr) {
         console.warn(`[PARIKSHAK_INGEST] Non-blocking sync warning (${source}):`, apiErr.message);
@@ -1463,7 +1477,7 @@ router.get('/datasets', auth, async (req, res) => {
 router.get('/products', auth, async (req, res) => {
     try {
         try {
-            const response = await axios.get(`${PARIKSHAK_URL}/api/v1/knowledge/products`, getAxiosConfig());
+            const response = await axios.get(`${getParikshakBaseUrl()}/api/v1/knowledge/products`, getAxiosConfig());
             if (response.status < 400 && response.data) {
                 return res.json(response.data);
             }
@@ -1471,17 +1485,19 @@ router.get('/products', auth, async (req, res) => {
             // fallback
         }
 
+        const agg = await ProductContext.aggregate([
+            { $match: { isDeleted: { $ne: true }, status: { $ne: 'DELETED' } } },
+            { $group: { _id: '$productId', name: { $first: '$productName' } } },
+            { $sort: { _id: 1 } }
+        ]);
+        const products = agg.map(p => ({
+            product_id: p._id,
+            name: p.name || p._id
+        }));
+
         return res.json({
-            count: 7,
-            products: [
-                { product_id: "BHIV", name: "BHIV Enterprise Operating System" },
-                { product_id: "NIYANTRAN", name: "Niyantran Task Workflow Engine" },
-                { product_id: "PARIKSHAK", name: "Parikshak Engineering Review Runtime" },
-                { product_id: "TRINETRA", name: "TRINETRA Monitoring & Activity Engine" },
-                { product_id: "TANTRA", name: "Tantra Orchestration Bridge" },
-                { product_id: "VAJRA", name: "Vajra Trust & Provenance Core" },
-                { product_id: "SAMVAD", name: "Samvad Real-Time Collaboration" }
-            ]
+            count: products.length,
+            products
         });
     } catch (err) {
         return res.status(500).json({ error: err.message, detail: err.message });
@@ -1495,7 +1511,7 @@ router.get('/syllabus', auth, async (req, res) => {
     try {
         let syllabusData = null;
         try {
-            const resp = await axios.get(`${PARIKSHAK_URL}/api/v1/knowledge/syllabus`, getAxiosConfig());
+            const resp = await axios.get(`${getParikshakBaseUrl()}/api/v1/knowledge/syllabus`, getAxiosConfig());
             if (resp.status < 400 && resp.data) {
                 syllabusData = resp.data;
             }
@@ -1504,31 +1520,16 @@ router.get('/syllabus', auth, async (req, res) => {
         }
 
         if (!syllabusData) {
-            const localTasksPath = path.resolve(__dirname, '../../../Live Task Review Agent - 2/db/niyantran_tasks.json');
-            if (fs.existsSync(localTasksPath)) {
+            const localTasksPath = resolveLocalTasksPath();
+            if (localTasksPath) {
                 const rawTasks = JSON.parse(fs.readFileSync(localTasksPath, 'utf-8'));
-                const departments = {
-                    "AI ML": [],
-                    "Blockchain": [],
-                    "Robotics": [],
-                    "ISRO Drone": [],
-                    "Law": [],
-                    "Web Development": [],
-                    "Testing": [],
-                    "Governance & System": []
-                };
+                const departments = {};
                 rawTasks.forEach(t => {
-                    const tid = t.task_id || '';
-                    const prefix = tid.split('-')[1] || '';
-                    const prod = (t.product || '').toUpperCase();
-                    if (prefix === 'BLC' || prod.includes('BLOCKCHAIN')) departments['Blockchain'].push(t);
-                    else if (prefix === 'AIML' || prod === 'AI' || prod.includes('AI ML') || prod.includes('AI VIDEOS')) departments['AI ML'].push(t);
-                    else if (prefix === 'ROB' || prod.includes('ROBOTICS')) departments['Robotics'].push(t);
-                    else if (prefix === 'DRN' || prod.includes('DRONE') || prod.includes('ISRO')) departments['ISRO Drone'].push(t);
-                    else if (prefix === 'LAW' || prod.includes('LAW')) departments['Law'].push(t);
-                    else if (prefix === 'WEB' || prod.includes('WEB')) departments['Web Development'].push(t);
-                    else if (prefix === 'TST' || prod.includes('TEST')) departments['Testing'].push(t);
-                    else departments['Governance & System'].push(t);
+                    const groupKey = t.department || t.product || 'General';
+                    if (!departments[groupKey]) {
+                        departments[groupKey] = [];
+                    }
+                    departments[groupKey].push(t);
                 });
                 syllabusData = {
                     status: "SUCCESS",
@@ -1556,7 +1557,7 @@ router.post('/syllabus/check', auth, async (req, res) => {
         const targetDept = department || 'AI ML';
 
         try {
-            const resp = await axios.post(`${PARIKSHAK_URL}/api/v1/knowledge/syllabus/check`, {
+            const resp = await axios.post(`${getParikshakBaseUrl()}/api/v1/knowledge/syllabus/check`, {
                 task_id: targetTaskId,
                 department: targetDept,
                 candidate_name: candidateName
@@ -1568,9 +1569,9 @@ router.post('/syllabus/check', auth, async (req, res) => {
             // fallback
         }
 
-        const localTasksPath = path.resolve(__dirname, '../../../Live Task Review Agent - 2/db/niyantran_tasks.json');
+        const localTasksPath = resolveLocalTasksPath();
         let knownTasks = [];
-        if (fs.existsSync(localTasksPath)) {
+        if (localTasksPath) {
             knownTasks = JSON.parse(fs.readFileSync(localTasksPath, 'utf-8'));
         }
 
@@ -1592,7 +1593,7 @@ router.post('/syllabus/check', auth, async (req, res) => {
             task_id: targetTaskId,
             department: targetDept,
             message: `Task '${targetTaskId}' is NOT in canonical syllabus.`,
-            recommended_task_id: 'T-AIML-001'
+            recommended_task_id: knownTasks[0]?.task_id || null
         });
     } catch (err) {
         return res.status(500).json({ error: err.message, detail: err.message });

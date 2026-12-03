@@ -204,6 +204,7 @@ const KnowledgeAdmin = () => {
     const [searchQuery, setSearchQuery] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 6;
+    const [expandedCardId, setExpandedCardId] = useState(null);
 
     // Add / Edit Context Modal State
     const [editModalOpen, setEditModalOpen] = useState(false);
@@ -596,33 +597,36 @@ const KnowledgeAdmin = () => {
         <div className="min-h-screen bg-background text-foreground p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
             
             {/* Top Navigation Bar */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-border">
-                <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
+            <div className="rounded-2xl border border-white/10 bg-gradient-to-r from-zinc-900/95 via-zinc-900/80 to-emerald-950/30 p-5 shadow-lg flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+                <div className="flex items-start sm:items-center gap-3.5">
+                    <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-inner shrink-0">
                         <Database className="w-6 h-6" />
                     </div>
                     <div>
-                        <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
-                            Knowledge Admin & Multi-Product Grounding
-                            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 text-[10px] font-mono">
-                                LIVE DB
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-foreground">
+                                Knowledge Admin
+                            </h1>
+                            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-[10px] font-mono gap-1.5 py-0.5 px-2">
+                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                LIVE SYNC
                             </Badge>
-                        </h1>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                            Multi-product technical specifications, version lineage, and direct product context management.
+                        </div>
+                        <p className="text-xs text-zinc-400 mt-1">
+                            Multi-product grounding specifications, version lineage, and real-time Parikshak context synchronization.
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap justify-end">
+                <div className="flex items-center gap-2.5 flex-wrap justify-end w-full lg:w-auto">
                     {/* Role-based Tab Switching */}
-                    <div className="flex items-center bg-muted/60 p-1 rounded-xl border border-border">
+                    <div className="flex items-center bg-zinc-950/80 p-1 rounded-xl border border-white/10">
                         <button
                             onClick={() => { setSelectedDirectoryMember(null); setActiveTab('MY_PRODUCTS'); }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                                 activeTab === 'MY_PRODUCTS' && !selectedDirectoryMember
-                                    ? 'bg-background text-foreground shadow-sm' 
-                                    : 'text-muted-foreground hover:text-foreground'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm' 
+                                    : 'text-zinc-400 hover:text-zinc-100'
                             }`}
                         >
                             My Product Contexts
@@ -631,10 +635,10 @@ const KnowledgeAdmin = () => {
                         {isAdmin && (
                             <button
                                 onClick={() => { setSelectedDirectoryMember(null); setActiveTab('DIRECTORY'); }}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                                     activeTab === 'DIRECTORY'
-                                        ? 'bg-background text-foreground shadow-sm' 
-                                        : 'text-muted-foreground hover:text-foreground'
+                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm' 
+                                        : 'text-zinc-400 hover:text-zinc-100'
                                 }`}
                             >
                                 All Members Directory
@@ -647,51 +651,51 @@ const KnowledgeAdmin = () => {
                         size="sm" 
                         onClick={fetchContextData}
                         disabled={loading}
-                        className="h-9 gap-1.5 text-xs"
+                        className="h-9 px-3 gap-1.5 text-xs border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200"
                     >
-                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
                         Sync
                     </Button>
                 </div>
             </div>
 
             {/* Global Telemetry Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <Card className="border-border bg-card p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] font-medium text-muted-foreground">Total Contexts</span>
-                    <span className="text-xl font-black text-foreground">{stats.totalContexts}</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <Card className="border border-white/10 bg-zinc-900/60 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-white/20 transition-colors">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Total Contexts</span>
+                    <span className="text-2xl font-black tabular-nums text-foreground">{stats.totalContexts}</span>
                 </Card>
-                <Card className="border-border bg-card p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] font-medium text-emerald-500 flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Approved
+                <Card className="border border-emerald-500/20 bg-emerald-950/15 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-emerald-500/40 transition-colors">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Active / Approved
                     </span>
-                    <span className="text-xl font-black text-emerald-500">{stats.approved}</span>
+                    <span className="text-2xl font-black tabular-nums text-emerald-400">{stats.approved}</span>
                 </Card>
-                <Card className="border-border bg-card p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] font-medium text-amber-500 flex items-center gap-1">
+                <Card className="border border-amber-500/20 bg-amber-950/10 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-amber-500/40 transition-colors">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5" /> Pending Review
                     </span>
-                    <span className="text-xl font-black text-amber-500">{stats.pendingApproval}</span>
+                    <span className="text-2xl font-black tabular-nums text-amber-400">{stats.pendingApproval}</span>
                 </Card>
-                <Card className="border-border bg-card p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] font-medium text-rose-500 flex items-center gap-1">
+                <Card className="border border-rose-500/20 bg-rose-950/10 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-rose-500/40 transition-colors">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
                         <XCircle className="w-3.5 h-3.5" /> Rejected
                     </span>
-                    <span className="text-xl font-black text-rose-500">{stats.rejected}</span>
+                    <span className="text-2xl font-black tabular-nums text-rose-400">{stats.rejected}</span>
                 </Card>
-                <Card className="border-border bg-card p-3.5 flex flex-col justify-between col-span-2 sm:col-span-1">
-                    <span className="text-[11px] font-medium text-muted-foreground flex items-center gap-1">
+                <Card className="border border-white/10 bg-zinc-900/60 rounded-xl p-4 flex flex-col justify-between gap-2 col-span-2 sm:col-span-1 hover:border-white/20 transition-colors">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5" /> Products Covered
                     </span>
-                    <span className="text-xl font-black text-foreground">{stats.products?.length || 0}</span>
+                    <span className="text-2xl font-black tabular-nums text-foreground">{stats.products?.length || 0}</span>
                 </Card>
             </div>
 
             {/* Back Button if Inspecting a Directory Member */}
             {selectedDirectoryMember && (
-                <div className="p-3 sm:p-4 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-between gap-3 text-xs text-primary font-medium">
+                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-3 text-xs text-emerald-300 font-medium">
                     <div className="flex items-center gap-2">
-                        <Eye className="w-4 h-4" />
+                        <Eye className="w-4 h-4 shrink-0" />
                         <span>
                             Inspecting multi-product contexts for <strong>{selectedDirectoryMember.name}</strong> ({selectedDirectoryMember.canonicalEmployeeId || selectedDirectoryMember.employeeId}).
                         </span>
@@ -700,7 +704,7 @@ const KnowledgeAdmin = () => {
                         variant="outline" 
                         size="sm" 
                         onClick={() => setSelectedDirectoryMember(null)}
-                        className="h-8 text-xs bg-background/80 hover:bg-background"
+                        className="h-8 text-xs border-emerald-500/30 bg-zinc-950/60 hover:bg-zinc-900 text-emerald-200"
                     >
                         ← Return to Directory
                     </Button>
@@ -711,23 +715,23 @@ const KnowledgeAdmin = () => {
             {/* VIEW 1: MULTI-PRODUCT CARDS (MY PRODUCTS or INSPECTED MEMBER)            */}
             {/* ========================================================================= */}
             {(activeTab === 'MY_PRODUCTS' || selectedDirectoryMember) && (
-                <div className="space-y-6">
+                <div className="space-y-5">
 
-                    {/* Filter, Search & Add Context Bar */}
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                    {/* Filter, Search & Add Context Toolbar */}
+                    <div className="rounded-2xl border border-white/10 bg-zinc-900/50 p-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                         <div className="flex items-center gap-2 flex-1 flex-wrap">
-                            <div className="relative flex-1 min-w-[200px]">
-                                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                            <div className="relative flex-1 min-w-[220px]">
+                                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
                                 <Input
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
                                     placeholder="Search product name, ID, or specification..."
-                                    className="pl-9 h-9 text-xs"
+                                    className="pl-9 h-9 text-xs bg-zinc-950/70 border-white/10 focus-visible:ring-emerald-500/40"
                                 />
                             </div>
 
                             <Select value={productFilter} onValueChange={setProductFilter}>
-                                <SelectTrigger className="w-[150px] h-9 text-xs">
+                                <SelectTrigger className="w-[155px] h-9 text-xs bg-zinc-950/70 border-white/10">
                                     <SelectValue placeholder="All Products" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -739,7 +743,7 @@ const KnowledgeAdmin = () => {
                             </Select>
 
                             <Select value={statusFilter} onValueChange={setStatusFilter}>
-                                <SelectTrigger className="w-[160px] h-9 text-xs">
+                                <SelectTrigger className="w-[155px] h-9 text-xs bg-zinc-950/70 border-white/10">
                                     <SelectValue placeholder="All Statuses" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -752,7 +756,7 @@ const KnowledgeAdmin = () => {
                         </div>
 
                         {(!selectedDirectoryMember || isAdmin) && (
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 shrink-0">
                                 <TooltipProvider>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
@@ -760,10 +764,10 @@ const KnowledgeAdmin = () => {
                                                 variant="outline"
                                                 size="sm"
                                                 onClick={() => handleCopyAIPrompt(productFilter !== 'ALL' ? productFilter : undefined)}
-                                                className="h-9 gap-1.5 text-xs font-medium border-border hover:bg-muted/50"
+                                                className="h-9 px-3 gap-1.5 text-xs font-medium border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200"
                                                 title="Copy prompt for Agentic IDE"
                                             >
-                                                {copiedPrompt ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                                                {copiedPrompt ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                                                 Copy AI Prompt
                                             </Button>
                                         </TooltipTrigger>
@@ -775,7 +779,7 @@ const KnowledgeAdmin = () => {
 
                                 <Button
                                     onClick={() => handleOpenAddContext(productFilter !== 'ALL' ? productFilter : 'BHIV', selectedDirectoryMember)}
-                                    className="h-9 gap-1.5 text-xs font-semibold bg-primary text-primary-foreground shadow-sm hover:opacity-95"
+                                    className="h-9 px-4 gap-1.5 text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-md shadow-emerald-500/20"
                                 >
                                     <Plus className="w-4 h-4" />
                                     Add Context
@@ -784,9 +788,9 @@ const KnowledgeAdmin = () => {
                         )}
                     </div>
 
-                    {/* Product Cards Grid (Supporting 2, 5, 10+ authorized products) */}
+                    {/* Product Cards Grid */}
                     {paginatedContexts.length === 0 ? (
-                        <Card className="border-dashed border-2 border-border p-12 text-center bg-card/50">
+                        <Card className="border-dashed border-2 border-border/80 p-12 text-center bg-card/50 rounded-2xl">
                             <div className="w-12 h-12 rounded-full bg-muted mx-auto flex items-center justify-center text-muted-foreground mb-3">
                                 <BookOpen className="w-6 h-6" />
                             </div>
@@ -804,101 +808,144 @@ const KnowledgeAdmin = () => {
                             )}
                         </Card>
                     ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {paginatedContexts.map((ctx) => (
-                                <Card key={ctx.contextId || ctx._id} className="border-border bg-card flex flex-col justify-between shadow-sm hover:border-primary/40 transition-colors">
-                                    <CardHeader className="pb-3 border-b border-border/50 bg-muted/20">
-                                        <div className="flex items-start justify-between gap-2">
-                                            <div>
-                                                <div className="flex items-center gap-1.5 flex-wrap">
-                                                    <span className="font-black text-sm text-foreground">{ctx.productId}</span>
-                                                    <Badge variant="secondary" className="text-[10px] font-mono py-0 px-1.5">
-                                                        {ctx.version || 'v1.0'}
-                                                    </Badge>
+                        <div className={`grid gap-5 ${paginatedContexts.length === 1 ? 'grid-cols-1 max-w-4xl' : 'grid-cols-1 xl:grid-cols-2'}`}>
+                            {paginatedContexts.map((ctx) => {
+                                const cardKey = ctx.contextId || ctx._id;
+                                const isExpanded = expandedCardId === cardKey;
+                                return (
+                                    <Card
+                                        key={cardKey}
+                                        className="border border-white/10 bg-zinc-900/80 backdrop-blur-sm rounded-2xl flex flex-col justify-between shadow-xl hover:border-emerald-500/40 transition-all overflow-hidden"
+                                    >
+                                        <div className="h-1 w-full bg-gradient-to-r from-emerald-500/80 via-teal-400/50 to-transparent" />
+                                        <CardHeader className="px-5 py-4 border-b border-white/10 bg-white/[0.02]">
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div className="flex items-start gap-3 min-w-0 flex-1">
+                                                    <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0 mt-0.5">
+                                                        <Layers className="w-4 h-4" />
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                            <span className="font-black text-base tracking-tight text-foreground">{ctx.productId}</span>
+                                                            <Badge variant="secondary" className="text-[11px] font-mono py-0.5 px-2 bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                                                {ctx.version || 'v1.0'}
+                                                            </Badge>
+                                                        </div>
+                                                        <h4 className="text-xs text-zinc-400 font-medium mt-1 truncate">
+                                                            {ctx.productName || ctx.productId}
+                                                        </h4>
+                                                    </div>
                                                 </div>
-                                                <h4 className="text-xs text-muted-foreground font-medium mt-0.5 line-clamp-1">
-                                                    {ctx.productName || ctx.productId}
-                                                </h4>
+                                                <div className="shrink-0">{renderStatusBadge(ctx.status)}</div>
                                             </div>
-                                            {renderStatusBadge(ctx.status)}
-                                        </div>
-                                    </CardHeader>
+                                        </CardHeader>
 
-                                    <CardContent className="pt-3 pb-3 space-y-3 flex-1 text-xs">
-                                        {/* Status Detail Banner */}
-                                        {(ctx.status === 'ACTIVE' || ctx.status === 'APPROVED') && (
-                                            <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 flex items-center justify-between text-[11px]">
-                                                <span>✓ Active & Ready for Parikshak</span>
-                                                <span className="text-muted-foreground font-mono">
-                                                    {ctx.updatedAt ? new Date(ctx.updatedAt).toLocaleDateString() : 'Active'}
-                                                </span>
-                                            </div>
-                                        )}
-
-                                        {/* Content Preview */}
-                                        <div className="space-y-1">
-                                            <div className="flex items-center justify-between text-[11px] text-muted-foreground font-medium">
-                                                <span>Grounding Specification</span>
-                                                <Button
-                                                    size="xs"
-                                                    variant="ghost"
-                                                    onClick={() => handleCopy(ctx.content, ctx.contextId)}
-                                                    className="h-6 text-[10px] gap-1 px-1.5"
-                                                >
-                                                    {copiedId === ctx.contextId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                                                    {copiedId === ctx.contextId ? 'Copied' : 'Copy'}
-                                                </Button>
-                                            </div>
-                                            <div className="p-2.5 rounded-lg bg-muted/40 border border-border/80 text-[11px] font-mono leading-relaxed max-h-36 overflow-y-auto whitespace-pre-wrap">
-                                                {ctx.content}
-                                            </div>
-                                        </div>
-
-                                        <div className="text-[10px] text-muted-foreground flex items-center justify-between pt-1">
-                                            <span>Submitted: {ctx.submittedAt ? new Date(ctx.submittedAt).toLocaleDateString() : 'Recent'}</span>
-                                            <span>Versions: {ctx.versionHistory?.length || 1}</span>
-                                        </div>
-                                    </CardContent>
-
-                                    <CardFooter className="pt-2 pb-3 border-t border-border/50 bg-muted/10 flex items-center justify-between gap-2">
-                                        <Button
-                                            size="sm"
-                                            variant="ghost"
-                                            onClick={() => { setHistoryContext(ctx); setHistoryModalOpen(true); }}
-                                            className="h-8 text-xs gap-1 text-muted-foreground hover:text-foreground"
-                                        >
-                                            <History className="w-3.5 h-3.5" />
-                                            History ({ctx.versionHistory?.length || 1})
-                                        </Button>
-
-                                        <div className="flex items-center gap-1.5">
-                                            {(!selectedDirectoryMember || isAdmin) && (
-                                                <>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() => handleOpenUpdateContext(ctx)}
-                                                        className="h-8 text-xs gap-1"
-                                                    >
-                                                        <Edit3 className="w-3.5 h-3.5" />
-                                                        Update
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="destructive"
-                                                        onClick={() => handleOpenDeleteModal(ctx)}
-                                                        className="h-8 text-xs gap-1 bg-red-600 hover:bg-red-700 text-white font-medium"
-                                                        title="Delete / Withdraw Context"
-                                                    >
-                                                        <Trash2 className="w-3.5 h-3.5" />
-                                                        Delete
-                                                    </Button>
-                                                </>
+                                        <CardContent className="px-5 py-4 space-y-3.5 flex-1 text-xs">
+                                            {(ctx.status === 'ACTIVE' || ctx.status === 'APPROVED') && (
+                                                <div className="px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 flex items-center justify-between gap-2 text-[11px] font-medium">
+                                                    <span className="flex items-center gap-1.5">
+                                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                                        Active &amp; Ready for Parikshak
+                                                    </span>
+                                                    <span className="text-zinc-400 font-mono shrink-0">
+                                                        Updated {ctx.updatedAt ? new Date(ctx.updatedAt).toLocaleDateString() : 'Active'}
+                                                    </span>
+                                                </div>
                                             )}
-                                        </div>
-                                    </CardFooter>
-                                </Card>
-                            ))}
+
+                                            {ctx.summary && (
+                                                <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-zinc-300">
+                                                    <span className="text-zinc-500 font-semibold mr-1.5">Summary:</span>
+                                                    {ctx.summary}
+                                                </div>
+                                            )}
+
+                                            <div className="space-y-2">
+                                                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400 font-medium">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="uppercase tracking-wider text-[10px] font-semibold text-zinc-400">
+                                                            Grounding Specification
+                                                        </span>
+                                                        <span className="text-[10px] font-mono text-zinc-500">
+                                                            ({(ctx.content || '').length} chars)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Button
+                                                            size="xs"
+                                                            variant="ghost"
+                                                            onClick={() => setExpandedCardId(isExpanded ? null : cardKey)}
+                                                            className="h-6 text-[11px] gap-1 px-2 text-zinc-300 hover:text-white hover:bg-white/10"
+                                                        >
+                                                            <Eye className="w-3 h-3" />
+                                                            {isExpanded ? 'Compact' : 'Expand'}
+                                                        </Button>
+                                                        <Button
+                                                            size="xs"
+                                                            variant="ghost"
+                                                            onClick={() => handleCopy(ctx.content, ctx.contextId)}
+                                                            className="h-6 text-[11px] gap-1 px-2 text-zinc-300 hover:text-white hover:bg-white/10"
+                                                        >
+                                                            {copiedId === ctx.contextId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                                            {copiedId === ctx.contextId ? 'Copied' : 'Copy'}
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                                <div
+                                                    className={`p-3.5 rounded-xl bg-zinc-950/80 border border-white/10 text-[12px] text-zinc-200 font-mono leading-relaxed overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words [color-scheme:dark] scrollbar-thin transition-all ${
+                                                        isExpanded ? 'max-h-[420px]' : 'max-h-52'
+                                                    }`}
+                                                >
+                                                    {ctx.content}
+                                                </div>
+                                            </div>
+
+                                            <div className="text-[11px] text-zinc-400 flex items-center justify-between pt-1 border-t border-white/5">
+                                                <span>Submitted: {ctx.submittedAt ? new Date(ctx.submittedAt).toLocaleDateString() : 'Recent'}</span>
+                                                <span className="font-mono">Versions: {ctx.versionHistory?.length || 1}</span>
+                                            </div>
+                                        </CardContent>
+
+                                        <CardFooter className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2">
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                onClick={() => { setHistoryContext(ctx); setHistoryModalOpen(true); }}
+                                                className="h-8 px-2.5 text-xs gap-1.5 text-zinc-300 hover:text-white hover:bg-white/10 shrink-0"
+                                            >
+                                                <History className="w-3.5 h-3.5" />
+                                                History ({ctx.versionHistory?.length || 1})
+                                            </Button>
+
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                {(!selectedDirectoryMember || isAdmin) && (
+                                                    <>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => handleOpenUpdateContext(ctx)}
+                                                            className="h-8 px-3 text-xs gap-1.5 border-white/15 bg-white/5 hover:bg-white/10 text-zinc-100"
+                                                        >
+                                                            <Edit3 className="w-3.5 h-3.5" />
+                                                            Update
+                                                        </Button>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="ghost"
+                                                            onClick={() => handleOpenDeleteModal(ctx)}
+                                                            className="h-8 px-3 text-xs gap-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 font-medium"
+                                                            title="Delete / Withdraw Context"
+                                                        >
+                                                            <Trash2 className="w-3.5 h-3.5" />
+                                                            Delete
+                                                        </Button>
+                                                    </>
+                                                )}
+                                            </div>
+                                        </CardFooter>
+                                    </Card>
+                                );
+                            })}
                         </div>
                     )}
 

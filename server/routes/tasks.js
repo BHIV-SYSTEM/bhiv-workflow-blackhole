@@ -26,12 +26,31 @@ const getBranchQuery = (req) => {
 // Stream Parikshak Task Specification PDF directly from BHIV Server (Zero Parikshak edits required)
 router.get("/parikshak-pdf/:taskId", async (req, res) => {
   try {
-    const taskId = req.params.taskId;
-    const path = require("path");
-    const { exec } = require("child_process");
+    const taskId = String(req.params.taskId || "").trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(taskId)) {
+      return res.status(400).json({ error: "Invalid taskId format." });
+    }
 
-    const parikshakDir = path.resolve(__dirname, "../../../../bhiv-parikshak/Parikshak-system");
-    const pythonCmd = `python -c "import sys; sys.path.insert(0, '.'); from db.bhiv_task_details import get_bhiv_task_details; from evaluation_engine.report_pdf_generator import generate_next_task_pdf; details=get_bhiv_task_details('${taskId}'); details['next_task_id']='${taskId}'; pdf=generate_next_task_pdf(details); sys.stdout.buffer.write(pdf)"`;
+    const path = require("path");
+    const fs = require("fs");
+    const { execFile } = require("child_process");
+
+    const candidateDirs = [
+      path.resolve(__dirname, "../../../../bhiv-parikshak/Parikshak-system"),
+      path.resolve(__dirname, "../../../Parikshak-system"),
+    ];
+    const parikshakDir = candidateDirs.find((dir) => fs.existsSync(dir)) || candidateDirs[0];
+    const pythonScript = [
+      "import sys",
+      "sys.path.insert(0, '.')",
+      "tid = sys.argv[1]",
+      "from db.bhiv_task_details import get_bhiv_task_details",
+      "from evaluation_engine.report_pdf_generator import generate_next_task_pdf",
+      "details = get_bhiv_task_details(tid)",
+      "details['next_task_id'] = tid",
+      "pdf = generate_next_task_pdf(details)",
+      "sys.stdout.buffer.write(pdf)"
+    ].join("; ");
 
     const options = {
       cwd: parikshakDir,
@@ -39,7 +58,7 @@ router.get("/parikshak-pdf/:taskId", async (req, res) => {
       maxBuffer: 10 * 1024 * 1024,
     };
 
-    exec(pythonCmd, options, (err, stdout, stderr) => {
+    execFile("python", ["-c", pythonScript, taskId], options, (err, stdout, stderr) => {
       if (err || !stdout || stdout.length === 0) {
         console.error("PDF generation subprocess error:", stderr ? stderr.toString() : err);
         return res.status(500).json({ error: "Failed to generate task PDF specification." });
