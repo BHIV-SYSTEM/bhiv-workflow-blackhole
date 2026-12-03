@@ -15,6 +15,7 @@ import AttendanceGrid from '../components/attendance/AttendanceGrid';
 import BiometricUpload from '../components/attendance/BiometricUpload';
 import AttendanceStats from '../components/attendance/AttendanceStats';
 import LiveAttendanceMap from '../components/attendance/LiveAttendanceMap';
+import LocationVerificationReview from '../components/attendance/LocationVerificationReview';
 import EmployeeAttendanceHistory from '../components/attendance/EmployeeAttendanceHistory';
 import api from '../lib/api';
 
@@ -112,6 +113,7 @@ const AttendanceDashboard = () => {
             },
             startDayTime: item.startTime,
             workLocationType: item.workLocationType,
+            locationVerificationStatus: item.locationVerificationStatus,
             startDayLocation: { address: item.location },
             status: 'Present'
           })));
@@ -131,6 +133,7 @@ const AttendanceDashboard = () => {
             endDayTime: emp.endTime,
             totalHoursWorked: emp.hoursWorked,
             workLocationType: emp.workLocationType,
+            locationVerificationStatus: emp.locationVerificationStatus,
             workStatus: emp.workStatus,
             startDayLocation: emp.location,
             location: emp.location,
@@ -589,7 +592,7 @@ const AttendanceDashboard = () => {
 
         {/* Main Content */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-3 lg:w-auto lg:grid-cols-3 border-2 rounded-xl p-1 bg-muted/20">
+          <TabsList className="grid w-full grid-cols-4 lg:w-auto lg:grid-cols-4 border-2 rounded-xl p-1 bg-muted/20">
             <TabsTrigger 
               value="live" 
               className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
@@ -610,6 +613,13 @@ const AttendanceDashboard = () => {
             >
               <MapPin className="w-4 h-4" />
               Location Map
+            </TabsTrigger>
+            <TabsTrigger
+              value="location-review"
+              className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
+            >
+              <Clock className="w-4 h-4" />
+              Location Review
             </TabsTrigger>
           </TabsList>
 
@@ -839,6 +849,10 @@ const AttendanceDashboard = () => {
               </Card>
             )}
             <LiveAttendanceMap attendance={filteredAttendance.filter(a => a.hasLocation)} />
+          </TabsContent>
+
+          <TabsContent value="location-review" className="space-y-6">
+            <LocationVerificationReview />
           </TabsContent>
         </Tabs>
 

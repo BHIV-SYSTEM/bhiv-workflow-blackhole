@@ -111,6 +111,7 @@ router.get('/status', auth, async (req, res) => {
         endTime: null,
         attendanceId: attendance._id,
         workLocation: attendance.workLocationType || 'Unknown',
+        locationVerificationStatus: attendance.locationVerificationStatus || null,
         location: attendance.startDayLocation || attendance.location,
         userName: realName,
         userEmail: realEmail,

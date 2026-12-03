@@ -395,21 +395,21 @@ describe("Feature: Knowledge Admin Context Deletion & Soft-Withdrawal", () => {
       expect(myRes.body.contexts.some(c => c.contextId === pendingCtxId)).toBe(false);
     });
 
-    test("Pre-submission validation treats non-deleted context as active and deleted context as MISSING with non-blocking warning", async () => {
-      // 1. Before deletion: non-deleted legacy PENDING_APPROVAL context is treated as ACTIVE and non-blocking
+    test("Pre-submission validation blocks pending and missing context", async () => {
+      // 1. Before deletion: pending context requires approval
       let valResult = await validateContextInternal({
         productId: "BHIV-GATE",
         employeeId: "BHIV-EMP-101",
         tenantId: "ten-bhiv-core"
       });
-      expect(valResult.data.status).toBe("ACTIVE");
+      expect(valResult.data.status).toBe("PENDING_APPROVAL");
       expect(valResult.data.rawStatus).toBe("PENDING_APPROVAL");
       expect(valResult.data.hasContext).toBe(true);
-      expect(valResult.data.active).toBe(true);
-      expect(valResult.data.contextWarning).toBe(false);
-      expect(valResult.data.canSubmit).toBe(true);
-      expect(valResult.data.allowed).toBe(true);
-      expect(valResult.data.action).toBe("SUBMIT");
+      expect(valResult.data.active).toBe(false);
+      expect(valResult.data.contextWarning).toBe(true);
+      expect(valResult.data.canSubmit).toBe(false);
+      expect(valResult.data.allowed).toBe(false);
+      expect(valResult.data.action).toBe("AWAIT_APPROVAL");
 
       // 2. Delete context
       await request(app)
@@ -417,7 +417,7 @@ describe("Feature: Knowledge Admin Context Deletion & Soft-Withdrawal", () => {
         .set("Authorization", `Bearer ${employeeToken}`)
         .send({ reason: "Withdrawn" });
 
-      // 3. After deletion: status is MISSING (Case A) with warning, yet still non-blocking (canSubmit: true, allowed: true)
+      // 3. After deletion: missing context cannot authorize a submission
       valResult = await validateContextInternal({
         productId: "BHIV-GATE",
         employeeId: "BHIV-EMP-101",
@@ -427,8 +427,8 @@ describe("Feature: Knowledge Admin Context Deletion & Soft-Withdrawal", () => {
       expect(valResult.data.hasContext).toBe(false);
       expect(valResult.data.active).toBe(false);
       expect(valResult.data.contextWarning).toBe(true);
-      expect(valResult.data.canSubmit).toBe(true);
-      expect(valResult.data.allowed).toBe(true);
+      expect(valResult.data.canSubmit).toBe(false);
+      expect(valResult.data.allowed).toBe(false);
       expect(valResult.data.action).toBe("ADD_CONTEXT");
     });
   });

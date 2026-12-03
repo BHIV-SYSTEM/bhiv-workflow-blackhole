@@ -41,7 +41,7 @@ const AimSchema = new mongoose.Schema({
   // Location type where work was done (from attendance)
   workLocation: {
     type: String,
-    enum: ['Office', 'Home', 'Remote'],
+    enum: ['Office', 'Home', 'Remote', 'Pending'],
     default: 'Office'
   },
   // Progress tracking from daily progress updates

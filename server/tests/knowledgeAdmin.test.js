@@ -15,6 +15,8 @@ const express = require("express");
 const jwt = require("jsonwebtoken");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
+const crypto = require("crypto");
 
 const JWT_SECRET = process.env.JWT_SECRET || "blackhole-e2e-super-secret-key-2026";
 process.env.JWT_SECRET = JWT_SECRET;
@@ -147,6 +149,7 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
     });
 
     it("enforces compound uniqueness on { employeeId, productId, tenantId }", async () => {
+      await ProductContext.init();
       const testUser = new mongoose.Types.ObjectId();
       const empId = "EMP-TEST-UNIQ-01";
       const tenantId = "ten-bhiv-core";
@@ -247,24 +250,47 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
     });
 
     it("correctly migrates flat JSON contexts into ProductContext collection with APPROVED status and Akash signature", async () => {
-      const summary = await migrateProductContexts({ dryRun: false });
-      expect(summary.totalScanned).toBeGreaterThan(0);
-      expect(summary.migrated).toBe(summary.totalScanned);
-      expect(summary.skipped).toBe(0);
+      const runId = crypto.randomBytes(6).toString("hex");
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-context-migration-"));
+      const filePath = path.join(tempDir, "contexts.json");
+      const records = Array.from({ length: 6 }, (_, index) => ({
+        dataset_id: `MIG-${runId}-${index}`,
+        employee_id: `EMP-MIG-${runId}-${index}`,
+        candidate_name: `Migration Test ${index}`,
+        email: `migration.${runId}.${index}@test.invalid`,
+        product_id: "BHIV",
+        project_name: "BHIV Migration Test",
+        content: "Deterministic migration fixture"
+      }));
+      const contextIds = records.map(record => record.dataset_id);
+      const employeeIds = records.map(record => record.employee_id);
+      const emails = records.map(record => record.email);
+      let summary;
 
-      // Verify that migrated records in DB have status: APPROVED and approvedBy: Akash
-      const migratedDocs = await ProductContext.find({
-        employeeId: { $in: ["BHIV157", "BHIV78", "BHIV-SEC-01", "BHIV-SEC-02", "BHIV-SEC-03", "BHIV-TST-01"] }
-      });
+      try {
+        fs.writeFileSync(filePath, JSON.stringify(records), "utf8");
+        summary = await migrateProductContexts({ dryRun: false, filePath });
+        expect(summary.totalScanned).toBe(records.length);
+        expect(summary.migrated).toBe(records.length);
+        expect(summary.skipped).toBe(0);
 
-      expect(migratedDocs.length).toBeGreaterThanOrEqual(6);
-      migratedDocs.forEach(doc => {
-        expect(doc.status).toBe("APPROVED");
-        expect(doc.approvedBy).toBe("Akash");
-        expect(doc.approvedAt).toBeDefined();
-        expect(doc.versionHistory.length).toBeGreaterThanOrEqual(1);
-        expect(doc.versionHistory[0].approvedBy).toBe("Akash");
-      });
+        const migratedDocs = await ProductContext.find({ employeeId: { $in: employeeIds } });
+        expect(migratedDocs).toHaveLength(records.length);
+        migratedDocs.forEach(doc => {
+          expect(doc.status).toBe("APPROVED");
+          expect(doc.approvedBy).toBe("Akash");
+          expect(doc.approvedAt).toBeDefined();
+          expect(doc.versionHistory.length).toBeGreaterThanOrEqual(1);
+          expect(doc.versionHistory[0].approvedBy).toBe("Akash");
+        });
+      } finally {
+        await ProductContext.deleteMany({ contextId: { $in: contextIds } });
+        await User.deleteMany({ email: { $in: emails } });
+        if (summary?.backupFile && fs.existsSync(summary.backupFile)) {
+          fs.unlinkSync(summary.backupFile);
+        }
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -468,25 +494,33 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
       expect(dupRes.body.version).toBe("v1.2");
     });
 
-    it("validate-context treats all non-deleted statuses (ACTIVE, APPROVED, PENDING_APPROVAL, REJECTED, DRAFT, OUTDATED) as active and never blocks", async () => {
-      const statusesToTest = ["ACTIVE", "APPROVED", "PENDING_APPROVAL", "REJECTED", "DRAFT", "OUTDATED"];
-      for (const st of statusesToTest) {
-        await ProductContext.updateOne({ contextId: testContextId }, { $set: { status: st, isDeleted: false } });
+    it("validate-context blocks missing, pending, rejected, and outdated context", async () => {
+      const statusesToTest = [
+        { rawStatus: "ACTIVE", status: "ACTIVE", allowed: true, case: "CASE_C", action: "SUBMIT" },
+        { rawStatus: "APPROVED", status: "APPROVED", allowed: true, case: "CASE_C", action: "SUBMIT" },
+        { rawStatus: "PENDING_APPROVAL", status: "PENDING_APPROVAL", allowed: false, case: "CASE_B", action: "AWAIT_APPROVAL" },
+        { rawStatus: "DRAFT", status: "PENDING_APPROVAL", allowed: false, case: "CASE_B", action: "AWAIT_APPROVAL" },
+        { rawStatus: "REJECTED", status: "REJECTED", allowed: false, case: "CASE_D", action: "UPDATE_CONTEXT" },
+        { rawStatus: "OUTDATED", status: "OUTDATED", allowed: false, case: "CASE_D", action: "UPDATE_CONTEXT" }
+      ];
+      for (const expected of statusesToTest) {
+        await ProductContext.updateOne({ contextId: testContextId }, { $set: { status: expected.rawStatus, isDeleted: false } });
         const valRes = await request(app)
           .get("/api/knowledge/validate-context?productId=VAJRA")
           .set("Authorization", `Bearer ${devToken}`);
 
         expect(valRes.status).toBe(200);
-        expect(valRes.body.canSubmit).toBe(true);
-        expect(valRes.body.allowed).toBe(true);
+        expect(valRes.body.canSubmit).toBe(expected.allowed);
+        expect(valRes.body.allowed).toBe(expected.allowed);
         expect(valRes.body.hasContext).toBe(true);
-        expect(valRes.body.active).toBe(true);
-        expect(valRes.body.contextWarning).toBe(false);
-        expect(valRes.body.status).toBe("ACTIVE");
-        expect(valRes.body.rawStatus).toBe(st);
+        expect(valRes.body.active).toBe(expected.allowed);
+        expect(valRes.body.contextWarning).toBe(!expected.allowed);
+        expect(valRes.body.status).toBe(expected.status);
+        expect(valRes.body.rawStatus).toBe(expected.rawStatus);
+        expect(valRes.body.case).toBe(expected.case);
+        expect(valRes.body.action).toBe(expected.action);
       }
 
-      // Missing product context returns warning but still non-blocking (canSubmit: true, allowed: true)
       const missingRes = await request(app)
         .get("/api/knowledge/validate-context?productId=NON_EXISTENT_PROD")
         .set("Authorization", `Bearer ${devToken}`);
@@ -495,8 +529,8 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
       expect(missingRes.body.hasContext).toBe(false);
       expect(missingRes.body.active).toBe(false);
       expect(missingRes.body.contextWarning).toBe(true);
-      expect(missingRes.body.canSubmit).toBe(true);
-      expect(missingRes.body.allowed).toBe(true);
+      expect(missingRes.body.canSubmit).toBe(false);
+      expect(missingRes.body.allowed).toBe(false);
       expect(missingRes.body.action).toBe("ADD_CONTEXT");
     });
 
@@ -1033,6 +1067,10 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
     });
 
     it("F7: GET /compliance excludes deleted contexts and merges contexts across canonicalEmployeeId, employeeId, and user._id", async () => {
+      await ProductContext.deleteMany({
+        employeeId: { $in: ["EMP-M1-MERGE-401", "M1MRG401", "EMP-OLD-ALIAS-401"] },
+        tenantId: "ten-bhiv-core"
+      });
       const mergeUser = await User.create({
         name: "Merge Directory User",
         email: "m1.test.merge.401@blackhole.ai",

@@ -72,6 +72,19 @@ jobs:
   backend-validation:
     name: Backend Isolation & Unit Tests
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_MONGO_URI: mongodb://127.0.0.1:27017/niyantran_v2_isolated_test
+      MONGODB_URI: mongodb://127.0.0.1:27017/niyantran_v2_e2e_test
     defaults:
       run:
         working-directory: server
@@ -91,7 +104,7 @@ jobs:
 
       - name: Run Backend V2 Suites (All V2 Contract, Lifecycle & Handoff Tests)
         run: |
-          node --test modules/employee-monitoring-v2/tests/*.test.js
+          node --test --test-concurrency=1 modules/employee-monitoring-v2/tests/*.test.js
 
       - name: Run Native Node Unit Tests
         run: |

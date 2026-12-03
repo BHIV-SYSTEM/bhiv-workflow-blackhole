@@ -35,14 +35,33 @@ const attendanceSchema = new mongoose.Schema({
     latitude: Number,
     longitude: Number,
     address: String,
-    accuracy: Number
+    accuracy: Number,
+    timestamp: Date
   },
   endDayLocation: {
     latitude: Number,
     longitude: Number,
     address: String,
-    accuracy: Number
+    accuracy: Number,
+    timestamp: Date
   },
+  workLocationType: {
+    type: String,
+    enum: ['Office', 'Home', 'Remote', 'Hybrid', 'Pending']
+  },
+  locationVerificationStatus: {
+    type: String,
+    enum: ['Verified', 'Pending']
+  },
+  locationVerificationReason: String,
+  locationDistanceFromOffice: Number,
+  locationClassificationAudit: [{
+    previousClassification: String,
+    classification: { type: String, enum: ['Office', 'Remote'] },
+    reason: { type: String, required: true, maxlength: 500 },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    updatedAt: { type: Date, default: Date.now }
+  }],
   
   // Attendance status
   isPresent: { 
@@ -313,7 +332,9 @@ attendanceSchema.pre('save', async function(next) {
   // ============================================
   try {
     // Check if this record is for a WFH employee
-    const isWFH = this.workPattern === 'Remote' || 
+    const isWFH = this.workLocationType === 'Remote' ||
+                  this.workLocationType === 'Home' ||
+                  this.workPattern === 'Remote' ||
                   (this.populated('user') && this.user?.workMode === 'WFH');
     
     // If user not populated, try to fetch workMode

@@ -21,6 +21,7 @@ const mongoose = require('mongoose');
 // Ensure secrets
 const TEST_JWT_SECRET = process.env.JWT_SECRET || 'v2-explainable-alerts-test-jwt-secret';
 process.env.JWT_SECRET = TEST_JWT_SECRET;
+process.env.ENABLE_MONITORING_V2 = 'true';
 
 const MonitoringAlert = require('../../../models/MonitoringAlert');
 const { isBrowserExecutable, BROWSER_EXECUTABLES } = MonitoringAlert;

@@ -254,9 +254,25 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                       <div className="flex items-center gap-1 text-xs text-muted-foreground">
                         <MapPin className="w-3 h-3" />
                         <span className="truncate">
-                          {record.location.address || 'Office Location'}
+                          {record.workLocationType === 'Office'
+                            ? 'Blackhole Infiverse LLP'
+                            : record.location.address || 'Remote location'}
                         </span>
                       </div>
+                    )}
+                    {record.locationVerificationStatus && (
+                      <Badge
+                        variant="outline"
+                        className={record.locationVerificationStatus === 'Pending'
+                          ? 'border-amber-300 text-amber-800'
+                          : 'border-emerald-300 text-emerald-800'}
+                      >
+                        {record.locationVerificationStatus === 'Pending'
+                          ? 'Location verification pending'
+                          : record.workLocationType === 'Office'
+                            ? 'Office location verified'
+                            : 'Remote location verified'}
+                      </Badge>
                     )}
 
                     {/* Data Source */}

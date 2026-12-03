@@ -26,7 +26,7 @@ import { Button } from '../ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { Input } from '../ui/input';
 import { formatDate } from '../../lib/dateFormat';
-import { getAuthToken } from '@/lib/api';
+import { api, getAuthToken } from '@/lib/api';
 // Fix for default markers in react-leaflet
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -86,6 +86,9 @@ const createEmployeeIcon = (status, isWithinRadius, isWFH = false) => {
     iconAnchor: [14, 14],
   });
 };
+
+const isRemoteClassification = (employee) =>
+  employee.workLocationType === 'Remote' || employee.workLocationType === 'Home';
 
 // Component to center map on office location
 function MapCenter({ center, zoom }) {
@@ -209,16 +212,16 @@ const LiveAttendanceMap = ({ attendance }) => {
   const [targetLocation, setTargetLocation] = useState(null);
   const [addressDetails, setAddressDetails] = useState({});
   const [loadingAddress, setLoadingAddress] = useState({});
+  const [officeConfig, setOfficeConfig] = useState(null);
+  const [officeConfigError, setOfficeConfigError] = useState(null);
   const mapInstanceRef = useRef(null);
 
   // Office location
   const officeLocation = {
-    lat: 19.1663,
-    lng: 72.8526,
+    lat: officeConfig?.latitude,
+    lng: officeConfig?.longitude,
     address: "Blackhole Infiverse, Kali Gali, 176/1410, Rd Number 3, near Hathi Circle, above Bright Connection, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra 400104"
   };
-
-  const OFFICE_RADIUS = 2000; // 2km radius
 
   // Filter employees with location data
   const employeesWithLocation = attendance?.filter(emp => 
@@ -237,6 +240,21 @@ const LiveAttendanceMap = ({ attendance }) => {
       emp.location?.address?.toLowerCase().includes(query)
     );
   });
+
+  useEffect(() => {
+    let active = true;
+    api.attendance.getOfficeGeofence()
+      .then((config) => {
+        if (active) setOfficeConfig(config);
+      })
+      .catch((error) => {
+        console.error('Failed to load office geofence configuration:', error);
+        if (active) setOfficeConfigError(error.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Fetch location discrepancies
   useEffect(() => {
@@ -421,6 +439,13 @@ const LiveAttendanceMap = ({ attendance }) => {
     }
   };
 
+  if (officeConfigError) {
+    return <Card><CardContent className="p-6 text-destructive">Unable to load office geofence configuration: {officeConfigError}</CardContent></Card>;
+  }
+  if (!officeConfig) {
+    return <Card><CardContent className="p-6 text-muted-foreground">Loading office geofence configuration...</CardContent></Card>;
+  }
+
   const formatTime = (time) => {
     if (!time) return 'Not recorded';
     return new Date(time).toLocaleTimeString('en-US', {
@@ -553,7 +578,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                       <div className="text-center">
                         <Building className="w-5 h-5 mx-auto mb-1 text-red-500" />
                         <strong>Office Location</strong>
-                        <p className="text-xs mt-1">{officeLocation.address}</p>
+                        <p className="text-xs mt-1">{officeConfig.name}</p>
                     </div>
                     </Popup>
                   </Marker>
@@ -561,7 +586,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                   {/* Office Radius Circle */}
                   <Circle
                     center={[officeLocation.lat, officeLocation.lng]}
-                    radius={OFFICE_RADIUS}
+                    radius={officeConfig.radius}
                     pathOptions={{
                       color: '#3b82f6',
                       fillColor: '#3b82f6',
@@ -578,11 +603,8 @@ const LiveAttendanceMap = ({ attendance }) => {
                     employee.location.latitude,
                     employee.location.longitude
                   );
-                    const isWithinRadius = distance <= OFFICE_RADIUS;
-                    const isWFH = employee.workLocationType === 'Home' || 
-                                  employee.workPattern === 'Remote' || 
-                                  employee.location?.address?.toLowerCase().includes('work from home') ||
-                                  employee.location?.address?.toLowerCase().includes('wfh');
+                    const isWithinRadius = employee.workLocationType === 'Office';
+                    const isWFH = isRemoteClassification(employee);
                   
                   return (
                       <Marker
@@ -629,10 +651,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                               {employee.location?.latitude && employee.location?.longitude && (() => {
                                 const key = `${employee.location.latitude}_${employee.location.longitude}`;
                                 const details = addressDetails[key];
-                                const isWFH = employee.workLocationType === 'Home' || 
-                                              employee.workPattern === 'Remote' || 
-                                              employee.location?.address?.toLowerCase().includes('work from home') ||
-                                              employee.location?.address?.toLowerCase().includes('wfh');
+                                const isWFH = isRemoteClassification(employee);
                                 
                                 return (
                                   <div className={`rounded-md p-2 ${isWFH ? 'bg-purple-50 border border-purple-200' : 'bg-gray-50'}`}>
@@ -829,7 +848,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                     employee.location.latitude,
                     employee.location.longitude
                   );
-                    const isWithinRadius = distance <= OFFICE_RADIUS;
+                    const isWithinRadius = employee.workLocationType === 'Office';
                     const isSelected = selectedEmployee?.userId === employee.userId || selectedEmployee?._id === employee._id;
                     const isHighlighted = highlightedEmployee?.userId === employee.userId || highlightedEmployee?._id === employee._id;
                   
@@ -876,10 +895,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                               {getStatusIcon(employee.status)}
                               <span className="ml-1">{employee.status}</span>
                             </Badge>
-                              {(employee.workLocationType === 'Home' || 
-                                employee.workPattern === 'Remote' || 
-                                employee.location?.address?.toLowerCase().includes('work from home') ||
-                                employee.location?.address?.toLowerCase().includes('wfh')) && (
+                              {isRemoteClassification(employee) && (
                                 <Badge variant="outline" className="bg-purple-500/15 text-purple-500 dark:text-purple-400 border-purple-500/30 text-xs flex-shrink-0">
                                   🏠 WFH
                                 </Badge>
@@ -897,10 +913,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                             {employee.location?.latitude && employee.location?.longitude && (() => {
                               const key = `${employee.location.latitude}_${employee.location.longitude}`;
                               const details = addressDetails[key];
-                              const isWFH = employee.workLocationType === 'Home' || 
-                                            employee.workPattern === 'Remote' || 
-                                            employee.location?.address?.toLowerCase().includes('work from home') ||
-                                            employee.location?.address?.toLowerCase().includes('wfh');
+                              const isWFH = isRemoteClassification(employee);
                               
                               return (
                                 <div className={`rounded-lg p-2.5 mb-2 border ${isWFH ? 'bg-purple-500/10 border-purple-500/25' : 'bg-muted/40 border-border/60'}`}>
@@ -1042,10 +1055,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                     <Badge variant="outline" className={getStatusColor(selectedEmployee.status).replace('bg-', 'text-').replace('-500', '-600')}>
                       {selectedEmployee.status}
                     </Badge>
-                      {(selectedEmployee.workLocationType === 'Home' || 
-                        selectedEmployee.workPattern === 'Remote' || 
-                        selectedEmployee.location?.address?.toLowerCase().includes('work from home') ||
-                        selectedEmployee.location?.address?.toLowerCase().includes('wfh')) && (
+                      {isRemoteClassification(selectedEmployee) && (
                         <Badge variant="outline" className="bg-purple-500/15 text-purple-500 dark:text-purple-400 border-purple-500/30 text-xs">
                           🏠 WFH
                         </Badge>
@@ -1064,10 +1074,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                     const details = addressDetails[key];
                     const isLoading = loadingAddress[key];
                     
-                    const isWFH = selectedEmployee.workLocationType === 'Home' || 
-                                  selectedEmployee.workPattern === 'Remote' || 
-                                  selectedEmployee.location?.address?.toLowerCase().includes('work from home') ||
-                                  selectedEmployee.location?.address?.toLowerCase().includes('wfh');
+                    const isWFH = isRemoteClassification(selectedEmployee);
                     
                     return (
                       <div className={`rounded-lg p-3 border ${isWFH ? 'bg-purple-500/10 border-purple-500/25' : 'bg-muted/40 border-border/70'}`}>

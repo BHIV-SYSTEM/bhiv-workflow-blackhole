@@ -1,14 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { toast } from './use-toast';
-
-// Office coordinates (should match server configuration)
-// Blackhole Infiverse LLP, Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra
-const OFFICE_COORDINATES = {
-  latitude: 19.1628987,
-  longitude: 72.8355871
-};
-const OFFICE_RADIUS = 100; // meters
-const OFFICE_ADDRESS = "Blackhole Infiverse LLP, Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra 400104";
+import { getFreshLocation } from '../lib/geolocation';
 
 export const useGeolocation = (options = {}) => {
   const [location, setLocation] = useState(null);
@@ -38,24 +30,12 @@ export const useGeolocation = (options = {}) => {
     setError(null);
 
     try {
-      const position = await new Promise((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          resolve,
-          reject,
-          defaultOptions
-        );
+      const locationData = await getFreshLocation({
+        maxAttempts: 3,
+        timeout: Math.min(defaultOptions.timeout, 8000),
+        maxAccuracy: 100,
+        maxAge: 120000
       });
-
-      const locationData = {
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-        accuracy: position.coords.accuracy,
-        altitude: position.coords.altitude,
-        altitudeAccuracy: position.coords.altitudeAccuracy,
-        heading: position.coords.heading,
-        speed: position.coords.speed,
-        timestamp: position.timestamp
-      };
 
       setLocation(locationData);
       setPermission('granted');
@@ -65,14 +45,14 @@ export const useGeolocation = (options = {}) => {
       let errorMessage = 'Failed to get location';
       
       switch (err.code) {
-        case err.PERMISSION_DENIED:
+        case 1:
           errorMessage = 'Location access denied by user';
           setPermission('denied');
           break;
-        case err.POSITION_UNAVAILABLE:
+        case 2:
           errorMessage = 'Location information is unavailable';
           break;
-        case err.TIMEOUT:
+        case 3:
           errorMessage = 'Location request timed out';
           break;
         default:
@@ -267,16 +247,16 @@ export const useGeolocation = (options = {}) => {
 };
 
 // Hook for office location validation
-export const useOfficeLocationValidation = (officeCoordinates, radius = 100) => {
+export const useOfficeLocationValidation = (officeCoordinates, radius) => {
   const geolocation = useGeolocation({ autoRequest: false });
   const [validationResult, setValidationResult] = useState(null);
   const [isValidating, setIsValidating] = useState(false);
 
   const validateLocation = useCallback(async () => {
-    if (!officeCoordinates) {
+    if (!officeCoordinates || !Number.isFinite(radius) || radius <= 0) {
       toast({
         title: "Configuration Error",
-        description: "Office location not configured",
+        description: "Office geofence configuration is unavailable",
         variant: "destructive"
       });
       return false;
@@ -309,7 +289,7 @@ export const useOfficeLocationValidation = (officeCoordinates, radius = 100) => 
       if (!result.isWithin) {
         toast({
           title: "Location Validation Failed",
-          description: `You must be within ${radius}m of the office. Current distance: ${Math.round(result.distance)}m. Please visit: ${OFFICE_ADDRESS}`,
+          description: `You must be within ${radius}m of the configured office. Current distance: ${Math.round(result.distance)}m.`,
           variant: "destructive"
         });
       } else {

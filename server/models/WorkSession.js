@@ -29,7 +29,7 @@ const workSessionSchema = new mongoose.Schema({
   // Work Location Information
   workLocation: {
     type: String,
-    enum: ['Office', 'Home', 'Remote'],
+    enum: ['Office', 'Home', 'Remote', 'Pending'],
     default: 'Office'
   },
   startLocation: {
