@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 import { useAuth } from '@/context/auth-context';
@@ -146,7 +147,53 @@ const STANDARD_PRODUCTS = [
     { id: "PRAVESH", name: "Pravesh Access & Identity Gate" }
 ];
 
+const buildPrefilledContextDraft = ({ productId, productName, taskInfo, templates }) => {
+    const cleanId = (productId || 'BHIV').trim().toUpperCase();
+    const matchedProduct = STANDARD_PRODUCTS.find((p) => p.id === cleanId);
+    const displayName = (productName || matchedProduct?.name || cleanId).trim();
+    const matchedTemplate = (templates || []).find((tpl) => tpl.productId === cleanId);
+
+    const taskTitle = (taskInfo?.taskTitle || '').trim();
+    const taskId = (taskInfo?.taskId || '').trim();
+    const taskDesc = (taskInfo?.description || '').trim();
+    const taskScope = (taskInfo?.scope || '').trim();
+    const taskOutcome = (taskInfo?.expectedOutcome || '').trim();
+    const taskCriteria = (taskInfo?.acceptanceCriteria || '').trim();
+
+    if (taskTitle || taskDesc || taskScope || taskCriteria) {
+        const lines = [
+            `Product: ${displayName} (Product ID: ${cleanId})`,
+            taskTitle ? `Task Reference: ${taskTitle}${taskId ? ` (${taskId})` : ''}` : null,
+            '',
+            taskDesc ? `1. PURPOSE & TASK OBJECTIVE\n${taskDesc}` : null,
+            taskScope ? `\n2. SCOPE & DELIVERABLES\n${taskScope}` : null,
+            taskOutcome ? `\n3. EXPECTED OUTCOME\n${taskOutcome}` : null,
+            taskCriteria ? `\n4. ACCEPTANCE CRITERIA\n- ${taskCriteria}` : null,
+            matchedTemplate ? `\n5. PRODUCT ARCHITECTURE & BASELINE\n${matchedTemplate.text}` : null,
+        ].filter((part) => part !== null);
+
+        const content = lines.join('\n').trim();
+        const summary = `Grounding context for ${cleanId} (${displayName})${taskTitle ? ` scoped to "${taskTitle}"` : ''}. Defines deliverables, architecture baseline, and acceptance criteria for Parikshak evaluation.`;
+        return { displayName, content, summary };
+    }
+
+    if (matchedTemplate) {
+        return {
+            displayName: matchedTemplate.productName || displayName,
+            content: matchedTemplate.text,
+            summary: `${matchedTemplate.productName || displayName} (${cleanId}) grounding specification covering architecture, deliverables, and automated verification criteria.`
+        };
+    }
+
+    return {
+        displayName,
+        content: `Product: ${displayName} (Product ID: ${cleanId})\nPurpose: Engineering deliverables, API contracts, architecture standards, and automated test verification for ${displayName}.`,
+        summary: `Grounding specification for ${displayName} (${cleanId}) covering architecture, deliverables, and verification criteria.`
+    };
+};
+
 const KnowledgeAdmin = () => {
+    const location = useLocation();
     const { user } = useAuth();
     const { socket } = useSocket();
 
@@ -230,6 +277,7 @@ const KnowledgeAdmin = () => {
     // Copied feedback helper
     const [copiedId, setCopiedId] = useState(null);
     const [copiedPrompt, setCopiedPrompt] = useState(false);
+    const deepLinkAppliedRef = useRef('');
 
     const handleCopy = (text, id) => {
         if (!text) return;
@@ -402,14 +450,60 @@ const KnowledgeAdmin = () => {
         setCurrentPage(1);
     }, [productFilter, statusFilter, searchQuery]);
 
+    // Auto-open & prefill Add Context modal when redirected from Submit Task / product links
+    useEffect(() => {
+        const params = new URLSearchParams(location.search || '');
+        const action = (params.get('action') || '').trim().toLowerCase();
+        const urlProduct = (params.get('product') || '').trim().toUpperCase();
+        if (action !== 'add' && !urlProduct) return;
+
+        const key = `${location.search}|${Boolean(location.state?.prefillTaskContext)}`;
+        if (deepLinkAppliedRef.current === key) return;
+        deepLinkAppliedRef.current = key;
+
+        const targetId = urlProduct || 'BHIV';
+        if (urlProduct) {
+            setProductFilter(urlProduct);
+        }
+
+        if (action === 'add') {
+            const navTask = location.state?.prefillTaskContext;
+            const taskInfo = navTask || {
+                taskId: params.get('taskId') || '',
+                taskTitle: params.get('taskTitle') || '',
+            };
+            const isStandard = STANDARD_PRODUCTS.some((p) => p.id === targetId);
+            const draft = buildPrefilledContextDraft({
+                productId: targetId,
+                taskInfo,
+                templates: SAMPLE_TEMPLATES,
+            });
+
+            setEditingContext(null);
+            setTargetMemberForModal(selectedDirectoryMember || null);
+            setFormProductId(isStandard ? targetId : 'CUSTOM');
+            setFormCustomProductId(isStandard ? '' : targetId);
+            setFormProductName(draft.displayName);
+            setFormContent(draft.content);
+            setFormSummary(draft.summary);
+            setFormError(null);
+            setEditModalOpen(true);
+        }
+    }, [location.search, location.state, selectedDirectoryMember]);
+
     // Open Add / Update Context Modal
     const handleOpenAddContext = (preselectedProductId = 'BHIV', targetMember = null) => {
+        const cleanId = (preselectedProductId || 'BHIV').trim().toUpperCase();
+        const isStandard = STANDARD_PRODUCTS.some(p => p.id === cleanId);
+        const draft = buildPrefilledContextDraft({
+            productId: cleanId,
+            templates: SAMPLE_TEMPLATES,
+        });
         setEditingContext(null);
         setTargetMemberForModal(targetMember || selectedDirectoryMember || null);
-        setFormProductId(preselectedProductId);
-        setFormCustomProductId('');
-        const matched = STANDARD_PRODUCTS.find(p => p.id === preselectedProductId);
-        setFormProductName(matched ? matched.name : preselectedProductId);
+        setFormProductId(isStandard ? cleanId : 'CUSTOM');
+        setFormCustomProductId(isStandard ? '' : cleanId);
+        setFormProductName(draft.displayName);
         setFormContent('');
         setFormSummary('');
         setFormError(null);

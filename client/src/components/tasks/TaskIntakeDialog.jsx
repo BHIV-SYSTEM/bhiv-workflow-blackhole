@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Dialog,
   DialogContent,
@@ -20,7 +20,8 @@ import {
 } from "../ui/select";
 import { Badge } from "../ui/badge";
 import { useToast } from "../../hooks/use-toast";
-import api from "@/lib/api";
+import api, { API_URL, getAuthToken } from "@/lib/api";
+import { STANDARD_TASK_PRODUCTS, mergeAvailableProducts, detectProductFromText } from "@/lib/taskProducts";
 import {
   MessageSquare,
   ShieldAlert,
@@ -36,6 +37,7 @@ import {
 export function TaskIntakeDialog({ open, onOpenChange, onTaskRegistered }) {
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [productOptions, setProductOptions] = useState(STANDARD_TASK_PRODUCTS);
 
   const [formData, setFormData] = useState({
     sourceType: "WHATSAPP",
@@ -47,10 +49,30 @@ export function TaskIntakeDialog({ open, onOpenChange, onTaskRegistered }) {
     scope: "",
     expectedOutcome: "",
     acceptanceCriteria: "",
+    product: "BHIV",
     priority: "Medium",
     dueDate: "",
     attachmentUrl: "",
   });
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const token = getAuthToken();
+    fetch(`${API_URL}/knowledge/products`, {
+      headers: token ? { "x-auth-token": token, Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const list = Array.isArray(data.products) ? data.products : Array.isArray(data) ? data : [];
+        setProductOptions(mergeAvailableProducts(list));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const handleChange = (field, value) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -101,12 +123,15 @@ export function TaskIntakeDialog({ open, onOpenChange, onTaskRegistered }) {
       extractedPerson = senderMatch[1].trim();
     }
 
+    const detectedProduct = detectProductFromText(raw);
+
     setFormData((prev) => ({
       ...prev,
       title: extractedTitle || prev.title,
       scope: extractedScope || prev.scope,
       acceptanceCriteria: extractedCriteria || prev.acceptanceCriteria,
       originatingPerson: extractedPerson || prev.originatingPerson,
+      product: detectedProduct || prev.product,
       description: prev.description || raw.slice(0, 500),
     }));
 
@@ -148,6 +173,7 @@ export function TaskIntakeDialog({ open, onOpenChange, onTaskRegistered }) {
         scope: formData.scope.trim(),
         expectedOutcome: formData.expectedOutcome.trim(),
         acceptanceCriteria: formData.acceptanceCriteria.trim(),
+        product: (formData.product || "BHIV").trim().toUpperCase(),
         priority: formData.priority,
         dueDate: formData.dueDate ? new Date(formData.dueDate).toISOString() : null,
         intakeAttachments: formData.attachmentUrl ? [formData.attachmentUrl] : [],
@@ -308,6 +334,26 @@ OBJECTIVE: Implement a workflow where every team member must register their assi
                   value={formData.title}
                   onChange={(e) => handleChange("title", e.target.value)}
                 />
+              </div>
+
+              <div className="sm:col-span-2">
+                <Label className="text-xs text-foreground">Product Context *</Label>
+                <Select
+                  value={formData.product || "BHIV"}
+                  onValueChange={(val) => handleChange("product", val)}
+                >
+                  <SelectTrigger className="mt-1 bg-background border-border/70 text-xs rounded-xl">
+                    <SelectValue placeholder="Select target product..." />
+                  </SelectTrigger>
+                  <SelectContent className="bg-popover border-border/70 text-popover-foreground text-xs rounded-xl max-h-60 overflow-y-auto">
+                    {productOptions.map((prod) => (
+                      <SelectItem key={prod.id} value={prod.id} className="text-xs">
+                        <span className="font-mono font-semibold text-primary">{prod.id}</span>
+                        <span className="text-muted-foreground"> — {prod.name}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <div>

@@ -152,12 +152,39 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
     }
   }
 
-  // Navigation redirect to Knowledge Admin with product pre-selected
+  // Navigation redirect to Knowledge Admin with product and task details pre-selected
   const handleRedirectToKnowledge = (action = "add") => {
     if (onOpenChange) onOpenChange(false)
-    const targetUrl = `/knowledge-admin?product=${encodeURIComponent(targetProductId)}&action=${action}`
+    const rawTask = task || existingSubmission?.task || {}
+    const taskIdCode = (rawTask.task_id || rawTask._id || "").toString().trim()
+    const taskTitle = (rawTask.title || "").toString().trim()
+    const taskDescription = (rawTask.description || "").toString().trim()
+    const taskScope = (rawTask.scope || "").toString().trim()
+    const taskOutcome = (rawTask.expectedOutcome || "").toString().trim()
+    const taskCriteria = Array.isArray(rawTask.acceptanceCriteria)
+      ? rawTask.acceptanceCriteria.filter(Boolean).join("\n- ")
+      : (rawTask.acceptanceCriteria || "").toString().trim()
+
+    const params = new URLSearchParams({
+      product: targetProductId,
+      action,
+    })
+    if (taskIdCode) params.set("taskId", taskIdCode)
+    if (taskTitle) params.set("taskTitle", taskTitle.slice(0, 120))
+
+    const targetUrl = `/knowledge-admin?${params.toString()}`
+    const prefillTaskContext = {
+      productId: targetProductId,
+      taskId: taskIdCode,
+      taskTitle,
+      description: taskDescription,
+      scope: taskScope,
+      expectedOutcome: taskOutcome,
+      acceptanceCriteria: taskCriteria,
+    }
+
     try {
-      navigate(targetUrl)
+      navigate(targetUrl, { state: { prefillTaskContext } })
     } catch {
       window.location.href = targetUrl
     }

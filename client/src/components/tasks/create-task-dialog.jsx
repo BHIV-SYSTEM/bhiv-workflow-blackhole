@@ -30,15 +30,7 @@ import { useAuth } from "@/context/auth-context";
 import { formatDate } from "@/lib/dateFormat";
 import { getUserTasks } from "@/lib/user-api";
 import { isValidOrgEmail } from "@/lib/orgEmail";
-
-const STANDARD_TASK_PRODUCTS = [
-  { id: "BHIV", name: "BHIV Enterprise Operating System" },
-  { id: "NIYANTRAN", name: "Niyantran Task Workflow Engine" },
-  { id: "PARIKSHAK", name: "Parikshak Engineering Review Runtime" },
-  { id: "TRINETRA", name: "TRINETRA Monitoring & Activity Engine" },
-  { id: "TANTRA", name: "Tantra Orchestration Bridge" },
-  { id: "VAJRA", name: "Vajra Trust & Provenance Core" },
-];
+import { STANDARD_TASK_PRODUCTS } from "@/lib/taskProducts";
 
 export function CreateTaskDialog({ open, onOpenChange, defaultAssignee = null, onTaskCreated }) {
   const { user } = useAuth();
