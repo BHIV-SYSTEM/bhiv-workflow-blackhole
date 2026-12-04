@@ -75,8 +75,8 @@ export default function AccountNotSupported() {
 
           <p className="text-xs text-muted-foreground leading-relaxed text-center">
             Only accounts created for Niyantran with a supported email format (e.g.{" "}
-            <span className="font-mono text-foreground/80">blackholeinfiverse90@gmail.com</span> or{" "}
-            <span className="font-mono text-foreground/80">BHIVMSSU0030@outlook.com</span>) are
+            <span className="font-mono text-foreground/80">yourname.bhiv@gmail.com</span> or{" "}
+            <span className="font-mono text-foreground/80">yourname.blackhole@outlook.com</span>) are
             allowed to sign in. Contact your administrator if you believe this is a mistake.
           </p>
         </CardContent>

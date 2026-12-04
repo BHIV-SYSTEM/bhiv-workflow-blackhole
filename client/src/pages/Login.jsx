@@ -128,7 +128,7 @@ export default function Login() {
                   name="email"
                   type="email"
                   autoComplete="email"
-                  placeholder="blackholeinfiverse90@gmail.com or BHIVMSSU0030@outlook.com"
+                  placeholder="Enter your email address"
                   value={formData.email}
                   onChange={handleChange}
                   disabled={loading}

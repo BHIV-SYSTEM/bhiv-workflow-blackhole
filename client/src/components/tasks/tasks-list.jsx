@@ -18,7 +18,8 @@ import {
 import { MoreHorizontal, Eye, Edit, Trash, Loader2, Search, X } from 'lucide-react'
 import { TaskDetailsDialog } from "./task-details-dialog"
 import { useToast } from "../../hooks/use-toast"
-import { api } from "../../lib/api"
+import { api, API_URL, getAuthToken } from "../../lib/api"
+import { STANDARD_TASK_PRODUCTS, mergeAvailableProducts, fetchAvailableTaskProducts } from "../../lib/taskProducts"
 import { formatDate } from "../../lib/dateFormat"
 import { formatEmployeeId } from "../../lib/employeeId"
 import {
@@ -35,29 +36,47 @@ import { Textarea } from "../ui/textarea"
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 
-function EditTaskDialog({ task, open, onOpenChange }) {
+function EditTaskDialog({ task, open, onOpenChange, onTaskUpdated }) {
   // const { toast } = useToast()
   const [formData, setFormData] = useState({
     title: "",
     description: "",
+    product: "BHIV",
     status: "Pending",
     priority: "Medium",
     dueDate: "",
   })
+  const [productOptions, setProductOptions] = useState(STANDARD_TASK_PRODUCTS)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Update formData when task prop changes
   useEffect(() => {
     if (task) {
+      const currentProduct = (task.product || task.productId || "BHIV").toString().trim().toUpperCase() || "BHIV"
       setFormData({
         title: task.title || "",
         description: task.description || "",
+        product: currentProduct,
         status: task.status || "Pending",
         priority: task.priority || "Medium",
         dueDate: task.dueDate ? new Date(task.dueDate).toISOString().split("T")[0] : "",
       })
+      setProductOptions((prev) => mergeAvailableProducts([...prev, { product_id: currentProduct }]))
     }
   }, [task])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    fetchAvailableTaskProducts({ apiUrl: API_URL, token: getAuthToken() }).then((items) => {
+      if (cancelled) return
+      const currentProduct = (task?.product || task?.productId || "").toString().trim().toUpperCase()
+      setProductOptions(currentProduct ? mergeAvailableProducts([...items, { product_id: currentProduct }]) : items)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, task])
 
   const handleChange = (e) => {
     const { name, value } = e.target
@@ -72,10 +91,14 @@ function EditTaskDialog({ task, open, onOpenChange }) {
     e.preventDefault();
     try {
       setIsSubmitting(true);
-      await api.tasks.updateTask(task._id, {
+      const updated = await api.tasks.updateTask(task._id, {
         ...formData,
+        product: (formData.product || "BHIV").toString().trim().toUpperCase(),
         dueDate: formData.dueDate ? new Date(formData.dueDate).toISOString() : null,
       });
+      if (onTaskUpdated && updated) {
+        onTaskUpdated(updated);
+      }
       toast.success("Task updated successfully");
       onOpenChange(false);
     } catch (error) {
@@ -120,6 +143,25 @@ function EditTaskDialog({ task, open, onOpenChange }) {
                 onChange={handleChange}
                 className="bg-background border-border/70 text-foreground min-h-[90px] rounded-xl"
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="product" className="text-sm font-semibold text-foreground">Product Context</Label>
+              <Select
+                value={formData.product || "BHIV"}
+                onValueChange={(value) => handleSelectChange("product", value)}
+              >
+                <SelectTrigger id="product" className="bg-background border-border/70 text-foreground rounded-xl shadow-sm">
+                  <SelectValue placeholder="Select product context" />
+                </SelectTrigger>
+                <SelectContent className="z-[70] bg-popover text-popover-foreground border-border/70 rounded-xl max-h-60 overflow-y-auto">
+                  {productOptions.map((prod) => (
+                    <SelectItem key={prod.id} value={prod.id}>
+                      <span className="font-mono font-semibold text-primary">{prod.id}</span>
+                      <span className="text-muted-foreground"> — {prod.name}</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
@@ -610,6 +652,10 @@ export function TasksList({ filters, newTask }) {
             task={selectedTask}
             open={isEditOpen}
             onOpenChange={setIsEditOpen}
+            onTaskUpdated={(updatedTask) => {
+              setTasks((prev) => prev.map((t) => (t._id === updatedTask._id ? updatedTask : t)));
+              setSelectedTask(updatedTask);
+            }}
           />
         </>
       )}

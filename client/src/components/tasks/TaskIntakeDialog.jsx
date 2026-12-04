@@ -21,7 +21,7 @@ import {
 import { Badge } from "../ui/badge";
 import { useToast } from "../../hooks/use-toast";
 import api, { API_URL, getAuthToken } from "@/lib/api";
-import { STANDARD_TASK_PRODUCTS, mergeAvailableProducts, detectProductFromText } from "@/lib/taskProducts";
+import { STANDARD_TASK_PRODUCTS, fetchAvailableTaskProducts, detectProductFromText } from "@/lib/taskProducts";
 import {
   MessageSquare,
   ShieldAlert,
@@ -58,17 +58,9 @@ export function TaskIntakeDialog({ open, onOpenChange, onTaskRegistered }) {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    const token = getAuthToken();
-    fetch(`${API_URL}/knowledge/products`, {
-      headers: token ? { "x-auth-token": token, Authorization: `Bearer ${token}` } : {},
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data) return;
-        const list = Array.isArray(data.products) ? data.products : Array.isArray(data) ? data : [];
-        setProductOptions(mergeAvailableProducts(list));
-      })
-      .catch(() => {});
+    fetchAvailableTaskProducts({ apiUrl: API_URL, token: getAuthToken() }).then((items) => {
+      if (!cancelled) setProductOptions(items);
+    });
     return () => {
       cancelled = true;
     };

@@ -49,3 +49,20 @@ export function detectProductFromText(text) {
   return /\bBHIV\b/i.test(raw) ? "BHIV" : null;
 }
 
+/**
+ * Fetches dynamic product IDs from /knowledge/products and merges with STANDARD_TASK_PRODUCTS.
+ */
+export async function fetchAvailableTaskProducts({ apiUrl, token }) {
+  try {
+    const res = await fetch(`${apiUrl}/knowledge/products`, {
+      headers: token ? { "x-auth-token": token, Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) return STANDARD_TASK_PRODUCTS;
+    const data = await res.json();
+    const list = Array.isArray(data?.products) ? data.products : Array.isArray(data) ? data : [];
+    return mergeAvailableProducts(list);
+  } catch {
+    return STANDARD_TASK_PRODUCTS;
+  }
+}
+

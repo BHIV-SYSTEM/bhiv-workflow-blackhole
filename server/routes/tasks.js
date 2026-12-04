@@ -984,7 +984,14 @@ router.post("/:id/authorize", auth, async (req, res) => {
 router.put("/:id", auth, async (req, res) => {
   try {
     const { id } = req.params
-    const updates = req.body
+    const updates = { ...req.body }
+
+    const rawProduct = updates.product ?? updates.productId ?? updates.product_id
+    if (rawProduct !== undefined && String(rawProduct).trim()) {
+      updates.product = String(rawProduct).trim().toUpperCase()
+    }
+    delete updates.productId
+    delete updates.product_id
 
     const existing = await Task.findById(id)
     if (!existing) {
