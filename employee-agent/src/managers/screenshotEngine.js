@@ -1,32 +1,47 @@
 /**
  * TRINETRA Screenshot Engine (Electron main process)
  *
- * PRIVACY OVERRIDE — SCREENSHOTS ARE PERMANENTLY DISABLED.
- * Screen capture (periodic, manual and per-window) never runs: the flag
- * below short-circuits start()/captureOnce() before desktopCapturer is
- * ever touched, so no frame can leave this machine. Activity duration
- * monitoring ("Second Eye": who is doing what, for how long) keeps
- * running through the activity tracker and is unaffected.
+ * Screenshots are ENABLED, gated by three layers:
+ *   1. Server policy — GET /api/trinetra/agent/config must allow capture
+ *      (monitoring consent gate + open workday drive `allowed`).
+ *   2. Privacy hard-stop — windows whose app/title match PRIVACY_BLOCKED_REGEX
+ *      (messengers, mail, photos, drives, password managers — including a
+ *      Chrome tab titled "WhatsApp - Google Chrome") are never captured.
+ *      This block is compiled in and cannot be disabled by config.
+ *   3. Workday/idle gates — no capture outside an open day, or while the
+ *      user is idle (unless policy allows it).
  *
- * Original design (retained for reference):
+ * Capture design (unchanged):
  *  - Periodic, low-impact screen capture with client-side deduplication.
  *  - Uses Electron's built-in `desktopCapturer` (no new native dependency).
  *  - Computes a 64-bit dHash from the captured frame and skips the upload
  *    when the screen is perceptually unchanged.
- *  - Never captures while the workday is closed, while monitoring is
- *    paused, while the user is idle (unless policy allows it), or when
- *    the focused window matches a blocked title pattern.
  *  - Polls policy from the backend so cadence/mode/masking is managed
  *    centrally.
+ *
+ * KEEP IN SYNC WITH: server/utils/privacyPatterns.js (server-side ingest
+ * block + display redaction) and client/src/lib/privacyPatterns.js.
  */
 
 const { EventEmitter } = require('events');
 const { desktopCapturer, powerMonitor } = require('electron');
 const activeAppWatcher = require('../utils/activeAppWatcher');
 
-// ── Privacy master switch ────────────────────────────────────────────────────
-// Flip to true ONLY if screenshots are ever deliberately re-enabled.
-const SCREENSHOTS_DISABLED = true;
+// Privacy master switch — flip to true only to hard-stop ALL capture again.
+const SCREENSHOTS_DISABLED = false;
+
+// Privacy hard-stop: never capture these windows (word-boundary match on
+// "app + title", so "photos" does not block Photoshop but "WhatsApp" blocks
+// both the desktop app and a browser tab).
+const PRIVACY_BLOCKED_REGEX = new RegExp(
+  '\\b(' +
+    'whatsapp|telegram|signal|' +
+    'gmail|email|outlook|thunderbird|protonmail|mail|' +
+    'photos?|google\\s?drive|onedrive|dropbox|drive|' +
+    'keepass|1password|bitwarden' +
+    ')\\b',
+  'i'
+);
 
 const DEFAULT_POLICY = {
   periodic_enabled: false,
@@ -218,6 +233,11 @@ class ScreenshotEngine extends EventEmitter {
   }
 
   isBlockedWindow(appName, windowTitle) {
+    // Privacy hard-stop first: config can add patterns but can never remove
+    // the built-in messenger/mail/photo/drive exclusions.
+    if (PRIVACY_BLOCKED_REGEX.test(`${String(appName || '')} ${String(windowTitle || '')}`)) {
+      return true;
+    }
     const patterns = this.policy.blocked_title_patterns || [];
     if (patterns.length === 0) return false;
     const haystack = `${String(appName || '')} ${String(windowTitle || '')}`.toLowerCase();
@@ -348,6 +368,9 @@ class ScreenshotEngine extends EventEmitter {
       const title = source.name || '';
       // Skip empty/hidden/system windows
       if (!title.trim()) continue;
+      // Privacy hard-stop: never capture personal windows (whatsapp, mail,
+      // photos, drives…) even when they are not the foreground window.
+      if (PRIVACY_BLOCKED_REGEX.test(title)) continue;
       windows.push({
         index: windows.length,
         label: title,

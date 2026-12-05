@@ -582,6 +582,79 @@ const LiveAttendanceAdminPanel = () => {
 
           {/* Professional Live Monitor Tab */}
           <TabsContent value="live" className="space-y-6 mt-6">
+            <Card className="border-border/70 overflow-hidden">
+              <CardHeader className="pb-4 border-b border-border/60">
+                <CardTitle className="flex items-center gap-3 text-foreground">
+                  <div className="p-2 bg-emerald-500/15 rounded-lg">
+                    <Navigation className="w-5 h-5 text-emerald-500" />
+                  </div>
+                  <span className="text-lg font-semibold">Employee Presence & Location</span>
+                </CardTitle>
+                <CardDescription>
+                  Current location is shown only when an employee has granted location permission. Use the map action to view it in the in-app attendance map.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-sm">
+                    <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider">
+                      <tr>
+                        <th className="px-5 py-3 text-left font-semibold">Employee</th>
+                        <th className="px-5 py-3 text-left font-semibold">Current location</th>
+                        <th className="px-5 py-3 text-left font-semibold">Distance</th>
+                        <th className="px-5 py-3 text-left font-semibold">Work mode</th>
+                        <th className="px-5 py-3 text-left font-semibold">Current IP</th>
+                        <th className="px-5 py-3 text-left font-semibold">Start time</th>
+                        <th className="px-5 py-3 text-left font-semibold">Attendance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {filteredUsers.map((record) => {
+                        const point = record.currentLocation;
+                        const hasLocation = Number.isFinite(point?.latitude) && Number.isFinite(point?.longitude);
+                        const locationLabel = hasLocation
+                          ? (point.address || `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`)
+                          : 'Location not shared';
+                        return (
+                          <tr key={`presence-${record.user?._id || record._id}`} className="hover:bg-muted/30">
+                            <td className="px-5 py-4 font-medium text-foreground">
+                              <div>{record.user?.name || 'Unknown employee'}</div>
+                              <div className="text-xs text-muted-foreground mt-0.5">{record.user?.email || ''}</div>
+                            </td>
+                            <td className="px-5 py-4">
+                              {hasLocation ? (
+                                <a href="/attendance-dashboard#live-map" className="inline-flex max-w-[280px] items-center gap-1.5 text-primary hover:underline" title="Open the in-app attendance map">
+                                  <MapPin className="h-4 w-4 shrink-0" />
+                                  <span className="truncate">{locationLabel}</span>
+                                </a>
+                              ) : (
+                                <span className="text-muted-foreground">{locationLabel}</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-4 tabular-nums">
+                              {Number.isFinite(record.distanceFromOffice) ? `${Math.round(record.distanceFromOffice)} m` : '—'}
+                            </td>
+                            <td className="px-5 py-4">
+                              <Badge variant="outline" className={record.workLocationType === 'Office' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'}>
+                                {record.workLocationType || 'Not started'}
+                              </Badge>
+                            </td>
+                            <td className="px-5 py-4 font-mono text-xs text-muted-foreground">
+                              {record.currentIpAddress || '—'}
+                            </td>
+                            <td className="px-5 py-4 tabular-nums text-muted-foreground">
+                              {record.startDayTime ? new Date(record.startDayTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                            </td>
+                            <td className="px-5 py-4">{getStatusBadge(record)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Professional Live Users List */}
               <div className="lg:col-span-2">

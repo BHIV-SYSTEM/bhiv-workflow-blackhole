@@ -33,6 +33,7 @@ import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
 import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
+import ScreenshotGallery from './ScreenshotGallery';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -480,7 +481,7 @@ const liveTimer = useRef(null);
                 <p className="text-xs text-muted-foreground">
                   Coverage {status?.telemetry?.coverage_percent ?? '—'}% ·{' '}
                   {status?.telemetry?.employees_reporting_last_hour ?? 0} reporting in the last hour ·{' '}
-                  screenshots permanently disabled (privacy)
+                  screenshots {status?.screenshots?.periodic_enabled ? 'on' : 'off'} (privacy apps excluded)
                 </p>
               </div>
             </div>
@@ -490,7 +491,7 @@ const liveTimer = useRef(null);
                 config: {status?.config?.source ?? '—'}
               </Badge>
               <Badge variant="outline" className="text-[10px]">
-                screenshots: disabled
+                screenshots: {status?.screenshots?.periodic_enabled ? 'on' : 'off'}
               </Badge>
               <Badge variant="outline" className="text-[10px]">
                 open alerts: {status?.alerts?.open ?? 0}
@@ -732,7 +733,7 @@ const liveTimer = useRef(null);
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                     <span className="flex items-center gap-1">
                       <Camera className="h-3 w-3" />
-                      screenshots off
+                      {employee.captures_today ?? 0} captures
                     </span>
                     <span className="flex items-center gap-1">
                       <Gauge className="h-3 w-3" />
@@ -844,21 +845,7 @@ const liveTimer = useRef(null);
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-bold">Screenshots · permanently disabled</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  <p className="text-xs text-muted-foreground">
-                    Screen capture is switched off across the agent and this console for privacy. No screen frames,
-                    window captures or screen recordings are taken, uploaded or stored.
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Second Eye keeps reporting <strong>who is doing what, for how long</strong> from the activity
-                    timeline above — application, category and duration only.
-                  </p>
-                </CardContent>
-              </Card>
+              <ScreenshotGallery employeeId={visualEmployeeId} date={date} />
             </>
           )}
         </TabsContent>

@@ -299,116 +299,15 @@ router.post('/activity/ingest', auth, async (req, res) => {
   }
 });
 
-/**
- * POST /api/agent/keystroke/ingest
- * Ingest keystroke segments from desktop agent with server-side quality classification
- */
-router.post('/keystroke/ingest', auth, async (req, res) => {
-  try {
-    const { attendanceId, segments, activeApp, activeAppTitle } = req.body;
-
-    if (!attendanceId) {
-      return res.status(400).json({
-        success: false,
-        error: 'Attendance ID is required',
-      });
-    }
-
-    if (!segments || !Array.isArray(segments) || segments.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Segments array is required',
-      });
-    }
-
-    const gateRejection = await monitoringGate(req);
-    if (gateRejection) {
-      return res.status(gateRejection.status).json(gateRejection.body);
-    }
-
-    const activeDay = await findActiveDay(req.user.id);
-    if (!activeDay) {
-      return res.status(403).json({
-        success: false,
-        error: 'Cannot accept activity data: workday not started',
-        code: 'DAY_NOT_ACTIVE',
-        hint: 'Employee must start their day first from the dashboard'
-      });
-    }
-
-    const validSegments = segments.filter(seg => seg && ((typeof seg.text === 'string' && seg.text.length > 0) || (typeof seg.keyCount === 'number' && seg.keyCount > 0)));
-    if (validSegments.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'No valid segments to store',
-      });
-    }
-
-    const { analyzeKeystrokeSegment } = require('../services/keystrokeQuality');
-    const KeystrokeLog = require('../models/KeystrokeLog');
-
-    const classifications = {};
-    const docs = validSegments.map(seg => {
-      const text = seg.text.slice(0, 4000);
-      const keyCount = seg.keyCount !== undefined ? seg.keyCount : text.length;
-      const durationMs = seg.durationMs || 0;
-      const intervals = seg.intervals || [];
-
-      const quality = analyzeKeystrokeSegment({
-        text,
-        keyCount,
-        intervals,
-        durationMs,
-        backspaceCount: seg.backspaceCount || 0,
-        pasteCount: seg.pasteCount || 0,
-      });
-
-      const cls = quality?.classification || 'neutral';
-      classifications[cls] = (classifications[cls] || 0) + 1;
-
-      const meanInterval = (quality && typeof quality.meanIntervalMs === 'number')
-        ? quality.meanIntervalMs
-        : (intervals.length > 0
-            ? Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length)
-            : (durationMs && keyCount ? Math.round(durationMs / keyCount) : 0));
-
-      const minutes = (durationMs > 0 ? durationMs : (intervals.length > 0 ? intervals.reduce((a, b) => a + b, 0) : 0)) / 60000;
-      const wpm = minutes > 0 ? Math.round((text.length / 5) / minutes) : 0;
-
-      return {
-        employee: req.user.id,
-        session_id: attendanceId,
-        application_name: activeApp || 'Unknown',
-        window_title: activeAppTitle || '',
-        text,
-        timestamp: seg.start ? new Date(seg.start) : new Date(),
-        quality,
-        capture: {
-          char_count: text.length || keyCount,
-          key_count: keyCount,
-          backspace_count: seg.backspaceCount || 0,
-          paste_count: seg.pasteCount || 0,
-          duration_ms: durationMs,
-          mean_interval_ms: meanInterval,
-        },
-        wpm,
-      };
-    });
-
-    await KeystrokeLog.insertMany(docs);
-
-    return res.status(200).json({
-      success: true,
-      stored: docs.length,
-      classifications,
-    });
-  } catch (error) {
-    console.error('Keystroke ingestion error:', error);
-    return res.status(500).json({
-      success: false,
-      error: 'Failed to ingest keystroke data',
-    });
-  }
+// Keystroke segments are deliberately not collected or retained. Keep a
+// deterministic response for older agents, without invoking authentication or
+// touching any persistence layer, so callers stop retrying a retired API.
+router.post('/keystroke/ingest', (_req, res) => {
+  res.status(410).json({
+    success: false,
+    error: 'Keystroke ingestion has been retired under the privacy policy',
+    code: 'KEYSTROKE_INGEST_RETIRED'
+  });
 });
 
 /**
@@ -665,8 +564,17 @@ router.get('/status', auth, async (req, res) => {
   try {
     const User = require('../models/User');
     const user = await User.findById(req.user.id).select('agentInstalled agentLastSeen agentVersion').lean();
-    const installed = !!(user && user.agentInstalled);
     const lastSeen = user && user.agentLastSeen ? new Date(user.agentLastSeen) : null;
+    // "installed" decays: a flag with no heartbeat for 7 days means the agent
+    // was uninstalled (or the machine is gone) — heal it so the Download
+    // Agent button returns instead of staying hidden forever.
+    const INSTALLED_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+    const installed = !!(
+      user &&
+      user.agentInstalled &&
+      lastSeen &&
+      Date.now() - lastSeen.getTime() < INSTALLED_FRESH_MS
+    );
     const online = installed && lastSeen && (Date.now() - lastSeen.getTime() < 2 * 60 * 1000);
     return res.json({
       success: true,
@@ -678,6 +586,23 @@ router.get('/status', auth, async (req, res) => {
   } catch (error) {
     console.error('Agent status error:', error);
     return res.status(500).json({ success: false, error: 'Status check failed' });
+  }
+});
+
+// Uninstall/logout notification from the V1 desktop agent. Clears the sticky
+// agentInstalled flag so the web app's Download Agent button comes back the
+// moment the agent is removed or signs out (heartbeat is the only other
+// writer of this flag).
+router.post('/uninstall', auth, async (req, res) => {
+  try {
+    const User = require('../models/User');
+    await User.findByIdAndUpdate(req.user.id, {
+      $set: { agentInstalled: false, agentVersion: null }
+    });
+    return res.json({ success: true, installed: false });
+  } catch (error) {
+    console.error('Agent uninstall notify error:', error);
+    return res.status(500).json({ success: false, error: 'Uninstall notification failed' });
   }
 });
 

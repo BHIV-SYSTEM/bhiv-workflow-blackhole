@@ -116,10 +116,12 @@ test('[Test D][F7] Zero Legacy Surveillance Collections & Zero OCR Models in Sys
     // If collection does not exist, that satisfies zero storage
   }
 
-  // Assert screen_captures collection contains zero entries
+  // Assert screen_captures collection has no captures from the TELEMETRY path.
+  // Screenshots only ever arrive through the dedicated privacy-gated ingest
+  // endpoint from a real desktop agent (none attached in this test run).
   try {
     const screenCaptureCount = await dbHelper.screenCaptures.countDocuments();
-    assert.equal(screenCaptureCount, 0, 'screen_captures collection must have 0 documents in privacy-first V2');
+    assert.equal(screenCaptureCount, 0, 'screen_captures must be empty when no agent is attached to the test backend');
   } catch (_) {
     // If collection does not exist, that satisfies zero storage
   }

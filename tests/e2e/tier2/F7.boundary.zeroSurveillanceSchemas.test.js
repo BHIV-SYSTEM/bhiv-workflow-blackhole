@@ -3,11 +3,12 @@
  * Feature F7: Legacy Surveillance Stripping
  *
  * Boundary & Negative Tests:
- * 1. Legacy screenshot upload endpoint returns 404 or 410 Gone.
+ * 1. Screenshot upload endpoint is restored but auth/privacy gated (never an
+ *    unauthenticated write; privacy windows blocked at ingest).
  * 2. Legacy keystroke ingest endpoint returns 404 or 410 Gone.
  * 3. Schema strict validation: KeystrokeLog collection has zero active writes.
  * 4. OCR upload or language model references are completely absent from server.
- * 5. Database collection inspection: zero raw text or screenshot documents created.
+ * 5. Database collection inspection: zero raw text documents created.
  */
 
 const test = require('node:test');
@@ -35,16 +36,29 @@ async function safePost(urlPath, body = {}) {
   }
 }
 
-test('[F7] Legacy screenshot upload endpoint returns 404 or 410 Gone', async () => {
+test('[F7] Screenshot upload endpoint is restored but auth/privacy gated', async () => {
   const res = await safePost('/api/trinetra/agent/screenshot', { image: 'test' });
   if (res.status !== 0) {
-    assert.ok([404, 410].includes(res.status), `Legacy screenshot route must be 404/410, got: ${res.status}`);
+    // Restored route: answers auth/validation refusals, never 404/410.
+    assert.ok(![404, 410].includes(res.status), `Screenshot route must be active (restored), got: ${res.status}`);
+    assert.ok(
+      [400, 401, 403].includes(res.status),
+      `Unauthenticated capture must be refused before storage, got: ${res.status}`
+    );
   } else {
-    // In-process check: verify no active router exposes /api/trinetra/agent/screenshot
+    // In-process check: the route is exposed AND carries the privacy hard-stop.
     const trinetraRoutePath = path.resolve(config.paths.server, 'routes/trinetra.js');
     if (fs.existsSync(trinetraRoutePath)) {
       const content = fs.readFileSync(trinetraRoutePath, 'utf8');
-      assert.ok(!content.includes("router.post('/agent/screenshot'"), 'trinetra must not expose active screenshot ingestion');
+      assert.ok(content.includes("router.post('/agent/screenshot'"), 'trinetra must expose the restored screenshot ingestion route');
+      assert.ok(content.includes('isPrivacyWindow'), 'screenshot ingestion must block privacy windows at ingest');
+    }
+    // The agent-side capture blocklist must exist too (capture-time hard-stop).
+    const enginePath = path.resolve(config.paths.server, '../employee-agent/src/managers/screenshotEngine.js');
+    if (fs.existsSync(enginePath)) {
+      const engineCode = fs.readFileSync(enginePath, 'utf8');
+      assert.ok(engineCode.includes('PRIVACY_BLOCKED_REGEX'), 'agent screenshot engine must carry the privacy blocklist');
+      assert.ok(/SCREENSHOTS_DISABLED\s*=\s*false/.test(engineCode), 'agent screenshot engine must be enabled');
     }
   }
 });

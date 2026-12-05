@@ -3,6 +3,8 @@
  * Display-only helper: no calculation rules or coaching text are rendered.
  */
 
+import { isPrivacyWindow } from './privacyPatterns';
+
 export const DAY_ZONE_STYLES = {
   green: {
     zone: 'green',
@@ -87,17 +89,20 @@ export function dayEfficiencyLabel(score, serverZone) {
 }
 
 /**
- * Privacy-safe activity label: browsers show the application name only — the
- * inner tab (e.g. a YouTube video) is never rendered. Other apps keep their
- * window title. Raw URLs are never accepted or returned here.
+ * Activity label for monitoring surfaces: the window title is shown in full
+ * — including a browser's active tab (e.g. "Video Name - YouTube - Google
+ * Chrome") so the Live Team Overview reports what people are actually doing.
+ * Privacy windows (messengers, mail, photos, drives) are redacted to
+ * "<App> — Private"; raw URLs are never accepted or returned here.
  */
 export function displayWindowTitle(appName, windowTitle) {
   const name = String(appName || '').trim();
   const title = String(windowTitle || '').trim();
-  const lower = `${name} ${title}`.toLowerCase();
-  const isBrowser = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/.test(lower);
-  if (isBrowser) return name || 'Browser';
-  return [name, title].filter(Boolean).join(' — ') || 'No active session log';
+  if (isPrivacyWindow(name, title)) return name ? `${name} — Private` : 'Private';
+  if (!title) return name || 'No active session log';
+  // Idempotent: the server may already return an "App — Title" string.
+  if (name && (title === name || title.startsWith(`${name} — `))) return title;
+  return [name, title].join(' — ');
 }
 
 /**

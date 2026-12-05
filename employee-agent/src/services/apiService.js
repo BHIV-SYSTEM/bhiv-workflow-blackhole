@@ -560,38 +560,6 @@ class ApiService {
   }
 
   /**
-   * Upload reconstructed typed-text segments (sentences) to the backend.
-   * The server re-validates consent/day and classifies each segment
-   * (valuable vs key-mashing) before storing.
-   * @param {Object} payload - { attendanceId, segments[], activeApp, ... }
-   * @returns {Promise<Object>} - { success, stored, error }
-   */
-  async ingestKeystrokes(payload) {
-    try {
-      const response = await this.client.post('/api/agent/keystroke/ingest', payload);
-      if (response.data && (response.data.success || response.status === 200)) {
-        return {
-          success: true,
-          stored: response.data.stored || 0,
-          classifications: response.data.classifications || {}
-        };
-      }
-      const failure = new Error(response.data?.error || 'Failed to ingest keystroke data');
-      failure.response = response;
-      throw failure;
-    } catch (error) {
-      if (error.response) {
-        console.error('Keystroke ingestion failed:', error.response.data?.error || error.message);
-        if (!error.response.data) error.response.data = {};
-        if (!error.response.data.error) error.response.data.error = error.message;
-        throw error;
-      }
-      console.error('Keystroke ingestion failed:', error.message);
-      throw error;
-    }
-  }
-
-  /**
    * TRINETRA capture policy for this device.
    * @returns {Promise<Object|null>}
    */
@@ -699,6 +667,21 @@ class ApiService {
         version = (typeof process !== 'undefined' && process.env && process.env.npm_package_version) || require('../../package.json').version || '0.0.0';
       } catch (e) { version = '0.0.0'; }
       const response = await this.client.post('/api/agent/heartbeat', { version });
+      return response.data || { success: true };
+    } catch (error) {
+      return { success: false, error: error.response?.data?.error || error.message };
+    }
+  }
+
+  /**
+   * Tell the backend this agent is going away (logout or uninstall) so the
+   * sticky agentInstalled flag is cleared and the web app's "Download Agent"
+   * button returns immediately. Best-effort: failures are ignored.
+   * @returns {Promise<Object>}
+   */
+  async notifyUninstall() {
+    try {
+      const response = await this.client.post('/api/agent/uninstall', {}, { timeout: 8000 });
       return response.data || { success: true };
     } catch (error) {
       return { success: false, error: error.response?.data?.error || error.message };

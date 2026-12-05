@@ -14,7 +14,6 @@ const { powerMonitor } = require('electron');
 const { uIOhook } = require('uiohook-napi');
 const { spawn } = require('child_process');
 const activeAppWatcher = require('../utils/activeAppWatcher');
-const KeystrokeCapture = require('../utils/keystrokeCapture');
 
 // Live telemetry cadence. The admin console polls at the same 5 s and the server
 // normalises every stored counter to a per-minute rate, so shortening this window
@@ -88,12 +87,6 @@ class ActivityTracker {
     this._aiScanRunning = false;
     this._lastAiScanAt = 0;
 
-    // Reconstructs typed text (sentences) from raw keycodes so the admin
-    // panel can show what was actually written vs. key-mashing.
-    this.keystrokeCapture = new KeystrokeCapture();
-    this.keystrokeOfflineBuffer = [];
-    this.MAX_KS_BUFFER_SIZE = 50;
-
     console.log('✅ ActivityTracker initialized (uiohook-napi)');
 
     // Bind event handlers to the class instance
@@ -115,12 +108,6 @@ class ActivityTracker {
       this.sessionTotals.keyboardEvents++;
       this.stats.lastActivity = Date.now();
 
-      // Feed the text reconstructer with the live foreground-app context
-      // so each segment is attributed to the window it was typed in.
-      this.keystrokeCapture.onKeyDown(event, {
-        activeApp: activeAppWatcher.getCurrentApp(),
-        activeAppTitle: activeAppWatcher.getCurrentTitle()
-      });
     }
   }
 
@@ -192,8 +179,6 @@ class ActivityTracker {
     this.resetStats();
     if (!isSameSession) {
       this.sessionTotals = { mouseEvents: 0, keyboardEvents: 0 };
-      this.keystrokeCapture.reset();
-      this.keystrokeOfflineBuffer = [];
     }
     
     // Register uiohook listeners (keyboard, clicks, movement, scrolling)
@@ -248,11 +233,6 @@ class ActivityTracker {
     if (this.attendanceId && (this.stats.mouseEvents > 0 || this.stats.keyboardEvents > 0)) {
       await this.sendActivityData({ flushFinal: true });
     }
-    // sendActivityData flushes keystroke segments on success; also flush
-    // directly so nothing typed in the final moments is lost either way.
-    // final:true force-closes the live segment (session is ending).
-    await this.flushKeystrokeSegments({ final: true });
-
     this.attendanceId = null;
     this.resetStats();
     
@@ -422,10 +402,6 @@ class ActivityTracker {
           this.resetStats();
 
           await this.flushOfflineBuffer();
-          // Typed-text segments ride the same cadence as telemetry.
-          // Non-final: only ship segments that already hit a real boundary
-          // so an in-progress sentence is never split at the tick.
-          await this.flushKeystrokeSegments({ final: flushFinal });
         }
       }
 
@@ -448,10 +424,6 @@ class ActivityTracker {
         // Network/5xx/400: keep the interval in the offline buffer for a later flush.
         this.bufferActivityData();
       }
-
-      // Even if activity telemetry failed, try to keep typed-text segments
-      // flowing (they carry their own consent/day gate on the server).
-      await this.flushKeystrokeSegments();
 
       this.eventEmitter.emit('activity-error', error);
     }
@@ -512,58 +484,6 @@ class ActivityTracker {
         if (this.offlineBuffer.length < this.MAX_BUFFER_SIZE) {
           this.offlineBuffer.push(data);
         }
-      }
-    }
-  }
-
-  /**
-   * Upload keystroke activity segments (counts + rhythm only — never
-   * typed content, see utils/keystrokeCapture.js privacy contract).
-   * Segments are drained from the capture buffer, batched with any
-   * previously failed segments, and re-queued on retryable errors.
-   * Non-final drains ship only finished segments — the live segment keeps
-   * buffering across ticks so an in-progress burst stays in one block.
-   * @param {Object} [options]
-   * @param {boolean} [options.final] - Session end: flush the live segment too.
-   */
-  async flushKeystrokeSegments({ final = false } = {}) {
-    if (!this.attendanceId) return;
-
-    const drained = this.keystrokeCapture.drain({ final });
-    if (drained.length === 0 && this.keystrokeOfflineBuffer.length === 0) return;
-
-    const batch = [...this.keystrokeOfflineBuffer, ...drained].slice(0, 100);
-    this.keystrokeOfflineBuffer = [];
-
-    try {
-      const payload = {
-        attendanceId: this.attendanceId,
-        activeApp: activeAppWatcher.getCurrentApp() || 'Desktop',
-        activeAppTitle: activeAppWatcher.getCurrentTitle() || '',
-        activeTaskId: this.activeTaskId,
-        segments: batch
-      };
-      const response = await this.apiService.ingestKeystrokes(payload);
-      if (response.success) {
-        console.log(`⌨️ Sent ${batch.length} keystroke segment(s)`);
-      }
-    } catch (error) {
-      const status = error.response?.status;
-      const code = error.response?.data?.code;
-
-      if (status === 403 && (code === 'MONITORING_PAUSED' || code === 'CONSENT_DENIED')) {
-        // Employee opted out: drop the text, it must not be stored.
-        console.log('🛑 Keystroke upload blocked by consent/paused gate, discarding segments');
-      } else if (status === 403 && code === 'DAY_NOT_ACTIVE') {
-        console.log('⏸ Keystroke upload deferred: workday not started');
-        this.keystrokeCapture.requeue(batch);
-      } else {
-        // Network/5xx: keep for the next tick.
-        if (this.keystrokeOfflineBuffer.length < this.MAX_KS_BUFFER_SIZE) {
-          this.keystrokeOfflineBuffer = [...batch, ...this.keystrokeOfflineBuffer]
-            .slice(0, this.MAX_KS_BUFFER_SIZE);
-        }
-        console.warn(`⚠️ Keystroke upload failed (${error.message}); ${batch.length} segment(s) buffered`);
       }
     }
   }

@@ -26,7 +26,8 @@ import {
   Zap,
   LayoutDashboard,
   Calendar as CalendarIcon,
-  RefreshCw
+  RefreshCw,
+  MapPin
 } from 'lucide-react';
 import { useAuth } from '@/context/auth-context';
 import axios from 'axios';
@@ -49,6 +50,7 @@ import { WhitelistManager } from '@/components/monitoring/WhitelistManager';
 import { ProductionDashboard } from '@/components/monitoring/ProductionDashboard';
 import { TrinetraConsole } from '@/components/monitoring/TrinetraConsole';
 import { MissedProgressReasonsPanel } from '@/components/monitoring/MissedProgressReasonsPanel';
+import LiveLocationPanel from '@/components/attendance/LiveLocationPanel';
 import { getIstDateKey } from '@/lib/dayProductivity';
 
 export function EmployeeMonitoring() {
@@ -561,6 +563,14 @@ export function EmployeeMonitoring() {
           </TabsTrigger>
 
           <TabsTrigger
+            value="live-location"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
+          >
+            <MapPin className="h-4 w-4" />
+            Live Location
+          </TabsTrigger>
+
+          <TabsTrigger
             value="daily"
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
           >
@@ -664,6 +674,10 @@ export function EmployeeMonitoring() {
             onDepartmentChange={setFilterDepartment}
             departments={departments}
           />
+        </TabsContent>
+
+        <TabsContent value="live-location" className="mt-6">
+          <LiveLocationPanel />
         </TabsContent>
 
         {/* 2. DAILY VIEW */}

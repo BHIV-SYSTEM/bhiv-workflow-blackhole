@@ -73,19 +73,34 @@ export function ProductionDashboard({ employee }) {
           params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
           headers: { Authorization: `Bearer ${getAuthToken()}` }
         }),
-        axios.get(`${API_URL}/monitoring/activity/${employee._id}`, {
+        axios.get(`${API_URL}/monitoring/employees/${employee._id}/activity`, {
           params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
           headers: { Authorization: `Bearer ${getAuthToken()}` }
         }),
-        axios.get(`${API_URL}/monitoring/alerts/${employee._id}`, {
-          params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
+        axios.get(`${API_URL}/monitoring/alerts`, {
+          params: {
+            employeeId: employee._id,
+            startDate: startDate.toISOString(),
+            endDate: endDate.toISOString(),
+            status: 'all'
+          },
           headers: { Authorization: `Bearer ${getAuthToken()}` }
         })
       ]);
 
       setDashboardData({
         screenshots: screenshotsRes.data.screenshots || [],
-        activities: activitiesRes.data.activities || [],
+        // V2 rows carry active_application/app_category; map them onto the
+        // legacy display fields (the window title includes the depth data —
+        // e.g. "Chrome — Video - YouTube - Google Chrome").
+        activities: (activitiesRes.data.activities || []).map((activity) => ({
+          ...activity,
+          activity_type: activity.app_category || 'Activity',
+          application_name:
+            activity.active_application?.title ||
+            activity.active_application?.name ||
+            'Unknown Application'
+        })),
         alerts: alertsRes.data.alerts || []
       });
     } catch (error) {
@@ -102,16 +117,34 @@ export function ProductionDashboard({ employee }) {
 
   const fetchKeystrokeData = async () => {
     try {
-      const endDate = new Date();
-      const startDate = new Date();
-      startDate.setDate(startDate.getDate() - (timeRange === '1day' ? 1 : timeRange === '7days' ? 7 : 30));
-
-      const response = await axios.get(`${API_URL}/monitoring/keystroke/${employee._id}`, {
-        params: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
+      const response = await axios.get(`${API_URL}/monitoring/employees/${employee._id}/keystrokes`, {
         headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
-      setKeystrokeData(response.data.analytics || []);
+      // V2 collects keystroke COUNTS (no typed text): derive typing speed and
+      // correction rate from key_count / duration / backspaces, and use the
+      // application name in place of the removed content classification.
+      const segments = response.data.segments || [];
+      const mapped = segments
+        .slice()
+        .reverse() // oldest → newest so the chart reads left to right
+        .map((segment) => {
+          const capture = segment.capture || {};
+          const durationMin = (capture.duration_ms || 0) / 60000;
+          const keys = capture.key_count || 0;
+          const backspaces = capture.backspace_count || 0;
+          const wpm = durationMin > 0 ? Math.round(keys / durationMin) : 0;
+          const accuracy = keys > 0
+            ? Math.max(0, Math.min(100, Math.round(100 * (1 - backspaces / keys))))
+            : 0;
+          return {
+            timestamp: segment.timestamp,
+            keystroke_data: { typing_speed_wpm: wpm, typing_accuracy: accuracy },
+            content_analysis: { estimated_content_type: segment.application_name || 'Unknown' }
+          };
+        });
+
+      setKeystrokeData(mapped);
     } catch (error) {
       console.error('Error fetching keystroke data:', error);
     }
@@ -546,7 +579,7 @@ export function ProductionDashboard({ employee }) {
                               </span>
                             </div>
                             <div className="flex justify-between">
-                              <span className="text-sm text-muted-foreground">Content</span>
+                              <span className="text-sm text-muted-foreground">Application</span>
                               <Badge variant="outline" className="text-xs">
                                 {data.content_analysis?.estimated_content_type || 'Unknown'}
                               </Badge>

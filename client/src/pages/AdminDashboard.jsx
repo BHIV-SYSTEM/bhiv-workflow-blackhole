@@ -7,9 +7,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter }
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { Building2, Users, Plus, Trash2, RefreshCw, Search, Edit, UserPlus, UserCog, KeyRound, Eye, EyeOff, Target, AlertCircle, BarChart3 } from "lucide-react"
+import { Building2, Users, Plus, Trash2, RefreshCw, Search, Edit, UserPlus, UserCog, KeyRound, Eye, EyeOff, Target, AlertCircle, BarChart3, MapPin } from "lucide-react"
 import AdminChatbot from "@/components/admin/admin-chatbot"
 import LiveAttendanceAdminPanel from "@/components/admin/LiveAttendanceAdminPanel"
+import LiveLocationPanel from "@/components/attendance/LiveLocationPanel"
 import SetAimsPanel from "@/components/admin/SetAimsPanel"
 import OverdueTasks from "@/components/admin/OverdueTasks"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -730,7 +731,7 @@ const AdminDashboard = () => {
 
       {/* Premium Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className={`w-full mx-auto ${isAdminOrManager ? 'max-w-6xl grid-cols-5' : 'max-w-md grid-cols-2'} grid bg-muted/50 p-1 rounded-lg`}>
+        <TabsList className={`w-full mx-auto ${isAdminOrManager ? 'max-w-7xl grid-cols-6' : 'max-w-md grid-cols-2'} grid bg-muted/50 p-1 rounded-lg`}>
           <TabsTrigger value="departments" className="text-sm font-medium rounded-md data-[state=active]:gradient-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-lg transition-all duration-300">
             <Building2 className="mr-2 h-4 w-4" /> Departments
           </TabsTrigger>
@@ -747,6 +748,9 @@ const AdminDashboard = () => {
               </TabsTrigger>
               <TabsTrigger value="live-attendance" className="text-sm font-medium rounded-md data-[state=active]:bg-green-500 data-[state=active]:text-white data-[state=active]:shadow-lg transition-all duration-300">
                 🔴 Live Attendance
+              </TabsTrigger>
+              <TabsTrigger value="live-location" className="text-sm font-medium rounded-md data-[state=active]:bg-blue-500 data-[state=active]:text-white data-[state=active]:shadow-lg transition-all duration-300">
+                <MapPin className="mr-2 h-4 w-4" /> Live Location
               </TabsTrigger>
             </>
           )}
@@ -1262,6 +1266,12 @@ const AdminDashboard = () => {
             {isAdminOrManager && (
               <TabsContent value="live-attendance" className="mt-6">
                 <LiveAttendanceAdminPanel />
+              </TabsContent>
+            )}
+
+            {isAdminOrManager && (
+              <TabsContent value="live-location" className="mt-6">
+                <LiveLocationPanel />
               </TabsContent>
             )}
           </Tabs>

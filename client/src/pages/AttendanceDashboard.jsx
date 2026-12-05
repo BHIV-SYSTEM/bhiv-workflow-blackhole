@@ -855,7 +855,9 @@ const AttendanceDashboard = () => {
                 </CardContent>
               </Card>
             )}
-            <LiveAttendanceMap attendance={filteredAttendance.filter(a => a.hasLocation)} />
+            <div id="live-map">
+              <LiveAttendanceMap attendance={filteredAttendance.filter(a => a.hasLocation)} />
+            </div>
           </TabsContent>
 
           <TabsContent value="location-review" className="space-y-6">

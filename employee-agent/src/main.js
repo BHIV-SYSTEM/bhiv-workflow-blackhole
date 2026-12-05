@@ -322,7 +322,11 @@ ipcMain.handle('logout', async () => {
     attendancePoller.stop();
   }
   stopAgentHeartbeat();
-  
+
+  // Notify the backend BEFORE dropping the token: clearing agentInstalled is
+  // what makes the web app's "Download Agent" button come back after logout.
+  try { await apiService.notifyUninstall(); } catch (e) { /* best-effort */ }
+
   if (appState.isDayStarted) {
     await Promise.resolve(endTracking());
     appState.isDayStarted = false;
@@ -778,6 +782,18 @@ function startLocalStatusServer() {
           // can surface a mismatch instead of silently showing no records.
           backend: apiService ? apiService.getBaseUrl() : null
         }));
+      } else if (req.url === '/shutdown' || req.url === '/shutdown/') {
+        // Called by the NSIS uninstaller: notify the backend (so the web
+        // app's Download Agent button returns), then quit gracefully.
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.end(JSON.stringify({ status: 'shutting_down' }));
+        (async () => {
+          try {
+            if (appState.isLoggedIn && apiService) await apiService.notifyUninstall();
+          } catch (e) { /* best-effort */ }
+          setTimeout(() => { try { app.quit(); } catch (e) { /* ignore */ } }, 300);
+        })();
       } else {
         res.statusCode = 404;
         res.end();

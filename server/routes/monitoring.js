@@ -101,14 +101,21 @@ function dayProductivityFor(activities, options = {}) {
   }
 }
 
-// Browser tab titles are never exposed: monitoring shows the application name
-// only (e.g. "Google Chrome"). Other apps keep their window title.
-const BROWSER_APP_PATTERN = /\b(chrome|edge|firefox|brave|opera|chromium|vivaldi|msedge)\b/i;
+// Activity titles are shown in full — including the browser's active tab
+// (e.g. "Some Video - YouTube - Google Chrome") so the Live Team Overview
+// reports what people are actually working on. The one exception is privacy:
+// windows matching the privacy patterns (messengers, mail, photos, drives)
+// are redacted to "<App> — Private" and their titles never leave the API.
+// Raw URLs are still never accepted as a display value.
+const { isPrivacyWindow } = require('../utils/privacyPatterns');
 function safeWindowTitle(appName, windowTitle) {
   const app = String(appName || '').trim();
   const title = String(windowTitle || '').trim();
-  if (BROWSER_APP_PATTERN.test(`${app} ${title}`)) return app || 'Browser';
-  return [app, title].filter(Boolean).join(' — ') || 'No active session log';
+  if (isPrivacyWindow(app, title)) return app ? `${app} — Private` : 'Private';
+  if (!title) return app || 'No active session log';
+  // Idempotent: some callers already pass an "App — Title" string.
+  if (app && (title === app || title.startsWith(`${app} — `))) return title;
+  return [app, title].join(' — ');
 }
 
 // Sanitize live service snapshots at the route boundary. The tracking services
@@ -485,17 +492,89 @@ router.get('/employees/:id/activity', async (req, res) => {
   }
 });
 
-// Note: Keystroke text capture and screenshot endpoints excised under Monitoring V2 Privacy Boundaries.
+// Note: Keystroke TEXT capture stays excised under Monitoring V2 Privacy
+// Boundaries. Periodic screenshot LISTING is restored below.
+
+// GET /api/monitoring/screenshots/:employeeId?startDate=&endDate=&limit=
+// Screen captures for one employee over a date range (dashboard count/export
+// and gallery callers). Captures of privacy windows (messengers, mail, photos,
+// drives) are blocked at ingest and filtered again here as defense in depth,
+// so records from before the blocklist can never surface.
+router.get('/screenshots/:employeeId', async (req, res) => {
+  try {
+    const mongoose = require('mongoose');
+    const { employeeId } = req.params;
+    const { startDate, endDate } = req.query;
+    const limit = Math.min(Number.parseInt(req.query.limit, 10) || 200, 500);
+
+    if (!mongoose.Types.ObjectId.isValid(String(employeeId))) {
+      return res.status(400).json({ error: 'Invalid employee id' });
+    }
+
+    // RBAC: Admin/Manager may inspect anyone; employees only their own captures.
+    const isManagerRole = req.user && (req.user.role === 'Admin' || req.user.role === 'Manager');
+    if (!isManagerRole && String(req.user.id) !== String(employeeId)) {
+      return res.status(403).json({ error: 'Not authorized to view these screenshots' });
+    }
+
+    const fallbackStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const parsedStart = startDate ? new Date(startDate) : fallbackStart;
+    const parsedEnd = endDate ? new Date(endDate) : new Date();
+    const query = {
+      employee: employeeId,
+      timestamp: {
+        $gte: Number.isNaN(parsedStart.getTime()) ? fallbackStart : parsedStart,
+        $lte: Number.isNaN(parsedEnd.getTime()) ? new Date() : parsedEnd
+      }
+    };
+
+    const captures = await ScreenCapture.find(query)
+      .sort({ timestamp: -1 })
+      .limit(limit)
+      .select('timestamp file_size active_application metadata.monitor_label capture_trigger is_flagged')
+      .lean();
+
+    const visible = captures.filter(
+      (capture) => !isPrivacyWindow(capture.active_application?.name, capture.active_application?.title)
+    );
+
+    res.json({
+      screenshots: visible.map((capture) => ({
+        id: String(capture._id),
+        timestamp: capture.timestamp,
+        app: (capture.active_application && capture.active_application.name) || null,
+        title: (capture.active_application && capture.active_application.title) || null,
+        file_size: capture.file_size,
+        flagged: capture.is_flagged,
+        trigger: capture.capture_trigger,
+        monitor_label: capture.metadata?.monitor_label || null,
+        url: `/api/trinetra/screenshots/${capture._id}`
+      })),
+      totalCount: visible.length
+    });
+  } catch (error) {
+    console.error('Error fetching screenshots:', error);
+    res.status(500).json({ error: 'Failed to fetch screenshots' });
+  }
+});
 
 // Get monitoring alerts
 router.get('/alerts', async (req, res) => {
   try {
-    const { employeeId, severity, status = 'active', limit = 100 } = req.query;
+    const { employeeId, severity, status = 'active', startDate, endDate, limit = 100 } = req.query;
 
     const query = {};
     if (employeeId) query.employee = employeeId;
     if (severity) query.severity = severity;
-    if (status) query.status = status;
+    // `status=all` (used by range views) skips the status filter entirely.
+    if (status && status !== 'all') query.status = status;
+    if (startDate && endDate) {
+      const start = new Date(startDate);
+      const end = new Date(endDate);
+      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
+        query.timestamp = { $gte: start, $lte: end };
+      }
+    }
 
     const alerts = await MonitoringAlert.find(query)
       .sort({ timestamp: -1 })
@@ -784,52 +863,16 @@ router.get('/intelligent/stats', async (req, res) => {
   }
 });
 
-// GET /api/monitoring/employees/:id/keystrokes
-router.get('/employees/:id/keystrokes', auth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { date, classification } = req.query;
-    const KeystrokeLog = require('../models/KeystrokeLog');
-
-    const query = { employee: id };
-    if (date) {
-      const d = new Date(date);
-      const nextD = new Date(d);
-      nextD.setDate(nextD.getDate() + 1);
-      query.timestamp = { $gte: d, $lt: nextD };
-    }
-
-    const ALLOWED_CLASSIFICATIONS = ['valuable', 'key_mashing', 'neutral', 'low_value', 'insufficient', 'suspicious'];
-    if (classification && ALLOWED_CLASSIFICATIONS.includes(classification)) {
-      query['quality.classification'] = classification;
-    }
-
-    const segments = await KeystrokeLog.find(query)
-      .sort({ timestamp: -1 })
-      .limit(100)
-      .select('timestamp text application_name window_title capture quality wpm session_id')
-      .lean();
-
-    const summary = {
-      total: segments.length,
-      valuable: segments.filter(s => s.quality?.classification === 'valuable').length,
-      key_mashing: segments.filter(s => s.quality?.classification === 'key_mashing').length,
-      totalChars: segments.reduce((acc, s) => acc + (s.capture?.char_count || (s.text ? s.text.length : 0)), 0),
-      avgWpm: segments.length > 0 ? Math.round(segments.reduce((acc, s) => acc + (s.wpm || 0), 0) / segments.length) : 0,
-    };
-
-    return res.status(200).json({
-      success: true,
-      segments,
-      summary,
-    });
-  } catch (error) {
-    console.error('Error fetching keystrokes:', error);
-    return res.status(500).json({ success: false, error: 'Failed to fetch keystrokes' });
-  }
+// Keystroke-level data is not available to the dashboard. Aggregate keyboard
+// event counts remain part of activity telemetry, but no per-segment history
+// or typed content can be read back.
+router.get('/employees/:id/keystrokes', (_req, res) => {
+  res.status(410).json({
+    success: false,
+    error: 'Keystroke history has been retired under the privacy policy',
+    code: 'KEYSTROKE_HISTORY_RETIRED'
+  });
 });
-
-// Note: /keystroke/:employeeId endpoints excised under Monitoring V2 Privacy Boundaries.
 
 // Get productivity summary
 router.get('/productivity/:employeeId', async (req, res) => {

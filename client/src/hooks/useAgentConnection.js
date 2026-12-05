@@ -86,9 +86,19 @@ export function useAgentConnection() {
     }
 
     const localConnected = Boolean(local && local.loggedIn);
+    // A reachable local status server that says the agent is signed out is
+    // authoritative for this dashboard. The server's installed flag is a
+    // heartbeat-backed cache and can remain true briefly when the sign-out
+    // notification is unavailable; it must not keep Download hidden.
+    const localSignedOut = Boolean(local && !local.loggedIn);
     const remoteOnline = Boolean(remote && remote.online);
-    const connected = localConnected || remoteOnline;
-    const installed = Boolean((remote && remote.installed) || local);
+    const connected = localSignedOut ? false : (localConnected || remoteOnline);
+    // Installed = server says so, OR a signed-in agent answers on loopback.
+    // A running-but-logged-out agent does NOT count: the documented contract
+    // is that the Download button returns after uninstall or agent logout.
+    const installed = localSignedOut
+      ? false
+      : Boolean((remote && remote.installed) || localConnected);
     const version = resolveInstalledVersion(local, remote);
     // Only advertise an update when the artifact is actually available to serve.
     const latestVersion = installerInfo?.available === true

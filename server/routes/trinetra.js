@@ -44,6 +44,7 @@ const engine = require('../services/trinetraEngine');
 // by hand below (see attachDepartments).
 const Department = require('../models/Department');
 const { formatEmployeeId } = require('../utils/employeeId');
+const { isPrivacyWindow } = require('../utils/privacyPatterns');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
 const { getIstDayBounds } = require('../utils/telemetryMetrics');
 
@@ -376,11 +377,10 @@ router.put('/config', auth, requireAdmin, async (req, res) => {
 
 // GET /api/trinetra/agent/config — capture policy for the desktop agent.
 //
-// PRIVACY: screenshots are permanently disabled. The policy is forced off
-// here (not only in the agent) so ANY already-installed agent build stops
-// capturing on its next 5-minute policy poll: `allowed:false` makes older
-// builds stop their capture engine outright, and the cadence flags being
-// false stop scheduled ticks on builds that only honour them.
+// Screenshots are ON, gated by the monitoring consent gate and the open
+// workday. Privacy windows (messengers, mail, photos, drives) are blocked
+// through PRIVACY patterns that config cannot switch off — they are unioned
+// into every policy we hand out.
 router.get('/agent/config', auth, async (req, res) => {
   try {
     const settings = await TrinetraConfig.getSettings();
@@ -390,19 +390,20 @@ router.get('/agent/config', auth, async (req, res) => {
 
     res.json({
       success: true,
-      allowed: false,
-      reason: 'SCREENSHOTS_DISABLED',
+      allowed: gate.allowed,
+      reason: gate.reason || null,
       day_active: !!openDay,
       capture: {
-        periodic_enabled: false,
-        mode: 'off',
+        // The agent only captures on its own when the mode explicitly includes periodic.
+        periodic_enabled: screenshot.mode === 'periodic' || screenshot.mode === 'both',
+        mode: screenshot.mode,
         interval_minutes: screenshot.interval_minutes,
         jitter_minutes: screenshot.jitter_minutes,
         dedupe_distance: screenshot.dedupe_distance,
         max_per_hour: screenshot.max_per_hour,
-        capture_when_idle: false,
-        capture_windows: false,
-        max_windows_per_capture: 0,
+        capture_when_idle: screenshot.capture_when_idle === true,
+        capture_windows: screenshot.capture_windows === true,
+        max_windows_per_capture: screenshot.max_windows_per_capture || 5,
         jpeg_quality: screenshot.jpeg_quality,
         max_upload_bytes: screenshot.max_upload_bytes,
         blocked_title_patterns: screenshot.blocked_title_patterns || []
@@ -462,8 +463,406 @@ router.get('/agent/tasks', auth, async (req, res) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Agent ingest: periodic screenshot EXCISED under V2 Privacy        */
+/* Agent ingest: periodic screenshot                                    */
 /* ------------------------------------------------------------------ */
+
+// POST /api/trinetra/agent/screenshot
+router.post('/agent/screenshot', auth, async (req, res) => {
+  try {
+    const employeeId = req.user.id;
+    if (!isValidObjectId(employeeId)) {
+      return res.status(401).json({ success: false, error: 'Invalid session identity' });
+    }
+
+    const {
+      image,
+      signature,
+      capturedAt,
+      activeApp,
+      windowTitle,
+      sessionId,
+      trigger,
+      monitorIndex,
+      monitorLabel,
+      captureScope
+    } = req.body || {};
+
+    if (!image || typeof image !== 'string') {
+      return res.status(400).json({ success: false, error: 'image (base64) is required' });
+    }
+
+    const gate = await getMonitoringGate(employeeId);
+    if (!gate.allowed) {
+      return res.status(403).json({
+        success: false,
+        error: gate.reason === 'monitoring_paused'
+          ? 'Monitoring is paused for this employee'
+          : 'Monitoring consent is not active for this employee',
+        code: 'MONITORING_BLOCKED',
+        reason: gate.reason
+      });
+    }
+
+    const openDay = await findOpenAttendance(employeeId);
+    if (!openDay) {
+      return res.status(403).json({
+        success: false,
+        error: 'Cannot accept captures: workday not started',
+        code: 'DAY_NOT_ACTIVE'
+      });
+    }
+
+    const settings = await TrinetraConfig.getSettings();
+    const policy = settings.screenshot;
+
+    // Privacy hard-stop (messengers, mail, photos, drives) + admin patterns.
+    const blockedPatterns = (policy.blocked_title_patterns || []).filter((p) => {
+      const needle = String(p || '').toLowerCase().trim();
+      return needle.length > 0;
+    });
+    const blockedByPattern = blockedPatterns.some((pattern) => {
+      const needle = String(pattern).toLowerCase();
+      return `${String(windowTitle || '').toLowerCase()} ${String(activeApp || '').toLowerCase()}`.includes(needle);
+    });
+    if (blockedByPattern || isPrivacyWindow(activeApp, windowTitle)) {
+      return res.status(202).json({
+        success: true,
+        stored: false,
+        skipped: 'privacy_blocked',
+        message: 'Window matched a blocked/privacy title pattern; capture discarded'
+      });
+    }
+
+    const base64Payload = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
+    let buffer;
+    try {
+      buffer = Buffer.from(base64Payload, 'base64');
+    } catch (error) {
+      return res.status(400).json({ success: false, error: 'Invalid base64 image payload' });
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return res.status(400).json({ success: false, error: 'Empty image payload' });
+    }
+
+    const maxBytes = Math.min(MAX_IMAGE_BYTES, policy.max_upload_bytes || MAX_IMAGE_BYTES);
+    if (buffer.length > maxBytes) {
+      return res.status(413).json({
+        success: false,
+        error: `Image exceeds the configured limit of ${Math.round(maxBytes / 1024)}KB`
+      });
+    }
+
+    // Server-side rate limit so a misconfigured agent cannot flood storage.
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const capturesLastHour = await ScreenCapture.countDocuments({
+      employee: employeeId,
+      capture_trigger: 'scheduled',
+      timestamp: { $gte: hourAgo }
+    });
+    if (capturesLastHour >= (policy.max_per_hour || 8)) {
+      return res.status(429).json({
+        success: false,
+        error: 'Hourly capture budget exhausted',
+        code: 'CAPTURE_RATE_LIMIT',
+        max_per_hour: policy.max_per_hour
+      });
+    }
+
+    // Server-side dedupe: authoritative dHash computed from the bytes we received.
+    let serverHash = null;
+    try {
+      serverHash = await computeDHash(buffer);
+    } catch (error) {
+      console.warn('[trinetra] dHash computation failed, continuing without server signature:', error.message);
+    }
+
+    const previous = await ScreenCapture.findOne({ employee: employeeId })
+      .sort({ timestamp: -1 })
+      .select('timestamp file_hash metadata.screen_signature')
+      .lean();
+
+    if (previous && serverHash) {
+      const previousSignature = (previous.metadata && previous.metadata.screen_signature) || null;
+      const distance = previousSignature ? hammingDistance(serverHash, previousSignature) : 64;
+      const withinWindow = previous.timestamp
+        ? Date.now() - new Date(previous.timestamp).getTime() <= 30 * 60 * 1000
+        : false;
+
+      if (withinWindow && distance <= (policy.dedupe_distance || 5)) {
+        return res.json({
+          success: true,
+          stored: false,
+          skipped: 'duplicate_frame',
+          distance,
+          signature: serverHash,
+          message: 'Screen unchanged since the last capture'
+        });
+      }
+    }
+
+    let processed;
+    try {
+      processed = await sharp(buffer)
+        .jpeg({ quality: Math.min(policy.jpeg_quality || 70, 85), mozjpeg: true })
+        .toBuffer({ resolveWithObject: true });
+    } catch (error) {
+      return res.status(400).json({ success: false, error: 'Unsupported or corrupt image data' });
+    }
+
+    const dateStr = new Date().toISOString().split('T')[0];
+    const dirPath = path.join(SCREENSHOT_BASE_PATH, String(employeeId), 'trinetra', dateStr);
+    await fs.mkdir(dirPath, { recursive: true });
+
+    const stamp = new Date();
+    const filename = `trinetra_${stamp.getTime()}_${crypto.randomBytes(3).toString('hex')}.jpg`;
+    const filePath = path.join(dirPath, filename);
+    await fs.writeFile(filePath, processed.data);
+
+    const fileHash = crypto.createHash('sha256').update(processed.data).digest('hex');
+
+    // Upload to Cloudinary as persistent storage so ephemeral cloud containers never lose snapshots
+    let cloudUpload = null;
+    if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
+      try {
+        cloudUpload = await uploadRegularScreenshot(processed.data, String(employeeId), {
+          application: activeApp || 'Unknown'
+        });
+      } catch (cloudErr) {
+        console.warn('[trinetra] Cloudinary upload skipped (using local disk):', cloudErr.message);
+      }
+    }
+
+    const capture = await ScreenCapture.create({
+      employee: employeeId,
+      timestamp: capturedAt ? new Date(capturedAt) : stamp,
+      file_path: filePath,
+      file_size: processed.info.size,
+      file_hash: fileHash,
+      compression_ratio: buffer.length > 0 ? buffer.length / processed.info.size : 1,
+      screen_resolution: { width: processed.info.width, height: processed.info.height },
+      is_delta: !!previous,
+      previous_capture: previous ? previous._id : undefined,
+      active_application: {
+        name: activeApp || 'Unknown',
+        title: windowTitle || ''
+      },
+      session_id: sessionId || String(openDay._id),
+      capture_trigger: 'scheduled',
+      is_flagged: false,
+      metadata: {
+        blur_applied: false,
+        privacy_level: 'full',
+        intelligent_capture: false,
+        trinetra_mode: 'periodic',
+        screen_signature: serverHash || signature || null,
+        app_category: engine.categorizeActivity(
+          { active_application: { name: activeApp, title: windowTitle } },
+          settings.app_rules
+        ).category,
+        client_signature: signature || null,
+        requested_trigger: trigger || 'scheduled',
+        cloudinary_url: cloudUpload ? cloudUpload.cloudinary_url : null,
+        cloudinary_public_id: cloudUpload ? cloudUpload.cloudinary_public_id : null,
+        monitor_index: Number.isFinite(Number(monitorIndex)) ? Number(monitorIndex) : 0,
+        monitor_label: monitorLabel ? String(monitorLabel) : null,
+        capture_scope: captureScope ? String(captureScope) : 'screen',
+        ocr_analysis: null
+      }
+    });
+
+    // Async OCR extraction so TRINETRA can read on-screen text without blocking ingest.
+    try {
+      const ocrService = require('../services/ocrAnalysisService');
+      ocrService.extractTextFromScreenshot(filePath).then((ocrResult) => {
+        if (ocrResult && ocrResult.success) {
+          ScreenCapture.findByIdAndUpdate(capture._id, {
+            $set: {
+              'metadata.ocr_analysis': {
+                text: ocrResult.text,
+                confidence: ocrResult.confidence,
+                extractedAt: ocrResult.extractedAt
+              }
+            }
+          }).catch(() => {});
+        }
+      }).catch(() => {});
+    } catch (ocrErr) {
+      // OCR is optional; never fail the capture.
+    }
+
+    // Real-time live feed to connected clients (admins/managers).
+    if (req.io) {
+      try {
+        req.io.emit('trinetra:screenshot:new', {
+          screenshot_id: String(capture._id),
+          employee_id: String(employeeId),
+          captured_at: capture.timestamp,
+          active_app: activeApp || 'Unknown',
+          window_title: windowTitle || '',
+          monitor_index: Number.isFinite(Number(monitorIndex)) ? Number(monitorIndex) : 0,
+          monitor_label: monitorLabel ? String(monitorLabel) : null,
+          capture_scope: captureScope ? String(captureScope) : 'screen',
+          file_size: processed.info.size,
+          signature: serverHash
+        });
+      } catch (socketErr) {
+        // Socket broadcast is best-effort.
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      stored: true,
+      screenshot_id: String(capture._id),
+      file_size: processed.info.size,
+      signature: serverHash,
+      duplicates_skipped: 0
+    });
+  } catch (error) {
+    console.error('[trinetra] screenshot ingest failed:', error);
+    res.status(500).json({ success: false, error: 'Failed to store screenshot' });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Screenshot gallery (admin/manager read)                             */
+/* ------------------------------------------------------------------ */
+
+// GET /api/trinetra/screenshots?employeeId=&date=&type=periodic|violation|all
+router.get('/screenshots', auth, async (req, res) => {
+  try {
+    const scope = resolveScope(req, req.query.employeeId);
+    if (scope.error) {
+      return res.status(scope.status).json({ success: false, error: scope.error });
+    }
+
+    const { start, end } = engine.getDayBounds(parseDateParam(req.query.date));
+    const type = String(req.query.type || 'periodic').toLowerCase();
+    const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+
+    const query = {
+      timestamp: { $gte: start, $lte: end }
+    };
+
+    // Managers may omit employeeId for a team-wide gallery; `employee: null`
+    // would match nothing, so only filter when a subject is in scope.
+    if (scope.employeeId) {
+      query.employee = scope.employeeId;
+    }
+
+    if (type === 'periodic') {
+      query['metadata.trinetra_mode'] = 'periodic';
+    } else if (type === 'violation') {
+      query['metadata.intelligent_capture'] = true;
+    }
+
+    const [captures, total] = await Promise.all([
+      ScreenCapture.find(query)
+        .sort({ timestamp: -1 })
+        .skip(offset)
+        .limit(limit)
+        .select('-metadata.encryption_key')
+        .lean(),
+      ScreenCapture.countDocuments(query)
+    ]);
+
+    res.json({
+      success: true,
+      employee_id: scope.employeeId,
+      date: start,
+      type,
+      total,
+      limit,
+      offset,
+      screenshots: captures.map((capture) => ({
+        id: String(capture._id),
+        timestamp: capture.timestamp,
+        trigger: capture.capture_trigger,
+        flagged: capture.is_flagged,
+        flag_reason: capture.flag_reason || null,
+        app: (capture.active_application && capture.active_application.name) || null,
+        title: (capture.active_application && capture.active_application.title) || null,
+        category: (capture.metadata && capture.metadata.app_category) || null,
+        signature: (capture.metadata && capture.metadata.screen_signature) || null,
+        monitor_index: (capture.metadata && capture.metadata.monitor_index) || 0,
+        monitor_label: (capture.metadata && capture.metadata.monitor_label) || null,
+        capture_scope: (capture.metadata && capture.metadata.capture_scope) || 'screen',
+        ocr_text: (capture.metadata && capture.metadata.ocr_analysis && capture.metadata.ocr_analysis.text) || null,
+        ocr_confidence: (capture.metadata && capture.metadata.ocr_analysis && capture.metadata.ocr_analysis.confidence) || null,
+        file_size: capture.file_size,
+        url: `/api/trinetra/screenshots/${capture._id}`
+      }))
+    });
+  } catch (error) {
+    console.error('[trinetra] screenshot list failed:', error);
+    res.status(500).json({ success: false, error: 'Failed to list screenshots' });
+  }
+});
+
+// GET /api/trinetra/screenshots/:screenshotId — RBAC-guarded file/redirect.
+router.get('/screenshots/:screenshotId', auth, async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.screenshotId)) {
+      return res.status(400).json({ success: false, error: 'Invalid screenshot id' });
+    }
+
+    const capture = await ScreenCapture.findById(req.params.screenshotId).lean();
+    if (!capture) {
+      return res.status(404).json({ success: false, error: 'Screenshot not found' });
+    }
+
+    if (!isManager(req) && String(capture.employee) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Not authorized to view this screenshot' });
+    }
+
+    await writeAudit(req.user.id, 'trinetra_screenshot_view', 'trinetra/screenshot', capture._id);
+
+    let imageBuffer = null;
+
+    if (capture.file_path) {
+      try {
+        imageBuffer = await fs.readFile(capture.file_path);
+      } catch (diskErr) {
+        // Disk file missing (e.g. ephemeral container restart); fall back to Cloudinary below
+      }
+    }
+
+    if (!imageBuffer && capture.metadata && (capture.metadata.cloudinary_public_id || capture.metadata.cloudinary_url)) {
+      try {
+        const cloudUrl = capture.metadata.cloudinary_public_id
+          ? generateOptimizedScreenshotUrl(capture.metadata.cloudinary_public_id, {
+              width: 1600,
+              height: 1000,
+              quality: 'auto:good',
+              format: 'jpg'
+            })
+          : capture.metadata.cloudinary_url;
+        const imgResp = await axios.get(cloudUrl, { responseType: 'arraybuffer', timeout: 15000 });
+        imageBuffer = Buffer.from(imgResp.data);
+      } catch (cloudErr) {
+        console.warn('[trinetra] Cloudinary proxy failed:', cloudErr.message);
+      }
+    }
+
+    if (!imageBuffer) {
+      return res.status(404).json({
+        success: false,
+        error: 'Screenshot file is no longer on disk',
+        message: 'It may have been purged by the retention policy'
+      });
+    }
+
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.setHeader('Content-Disposition', `inline; filename="trinetra_${capture._id}.jpg"`);
+    return res.send(imageBuffer);
+  } catch (error) {
+    console.error('[trinetra] screenshot fetch failed:', error);
+    res.status(500).json({ success: false, error: 'Failed to serve screenshot' });
+  }
+});
 
 
 /* ------------------------------------------------------------------ */

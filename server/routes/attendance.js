@@ -65,8 +65,47 @@ const upload = multer({
 const MAX_WORKING_HOURS = parseInt(process.env.MAX_WORKING_HOURS) || 10;
 const AUTO_END_DAY_ENABLED = process.env.AUTO_END_DAY_ENABLED === 'true';
 
+// The server, not the browser, is authoritative for network addresses. Do not
+// trust a client-supplied address; honour a forwarding header only when Express
+// has been configured to trust its reverse proxy.
+const getClientIp = (req) => {
+  const forwarded = req.app?.get('trust proxy') && req.headers['x-forwarded-for'];
+  const address = forwarded
+    ? String(forwarded).split(',')[0].trim()
+    : (req.ip || req.socket?.remoteAddress || '');
+  return String(address).replace(/^::ffff:/, '');
+};
+
+const isLoopbackIp = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+const hasOfficeNetworkConfiguration = () => Boolean(String(process.env.OFFICE_IPS || '').trim());
+const isOfficeIp = (ip) => {
+  if (!ip || isLoopbackIp(ip)) return false;
+  const configuredIps = String(process.env.OFFICE_IPS || '')
+    .split(',')
+    .map((value) => value.trim().replace(/^::ffff:/, ''))
+    .filter(Boolean);
+  return configuredIps.includes(ip);
+};
+
 router.get('/office-geofence', auth, (req, res) => {
   res.json(geolocationService.getOfficeConfiguration());
+});
+
+// Shows the address observed by the backend for the signed-in employee. In
+// local development a Vite/localhost proxy appears as ::1, which is not the
+// employee's Wi-Fi address and must not be treated as office verification.
+router.get('/office-network', auth, (req, res) => {
+  const observedIp = getClientIp(req) || null;
+  const localProxy = isLoopbackIp(observedIp);
+  res.json({
+    success: true,
+    data: {
+      configured: hasOfficeNetworkConfiguration(),
+      ipAddress: localProxy ? null : observedIp,
+      onOfficeNetwork: !localProxy && isOfficeIp(observedIp),
+      addressUnavailableReason: localProxy ? 'LOCAL_PROXY_ADDRESS' : null
+    }
+  });
 });
 
 const getStartLocationDetails = async (reading, result) => {
@@ -1609,7 +1648,9 @@ router.get('/verify/:userId', auth, async (req, res) => {
 });
 
 // Get live attendance data for dashboard
-router.get('/live', adminAuth, async (req, res) => {
+// Authenticate before the role check. Without `auth`, adminAuth never receives
+// req.user and would reject every Administrator/Manager with a false 403.
+router.get('/live', auth, adminAuth, async (req, res) => {
   try {
     const { date, department, status } = req.query;
     const targetDate = date ? new Date(date) : new Date();
@@ -1676,13 +1717,23 @@ router.get('/live', adminAuth, async (req, res) => {
       const workSession = workSessionMap.get(userId);
       
       if (attendanceRecord) {
+        const latestLiveLocation = attendanceRecord.locationHistory?.length
+          ? attendanceRecord.locationHistory[attendanceRecord.locationHistory.length - 1]
+          : null;
+        const currentLocation = latestLiveLocation || attendanceRecord.startDayLocation || null;
         // User has attendance record
         return {
           ...attendanceRecord,
           status: attendanceRecord.isPresent ? 
             (attendanceRecord.isLate ? 'late' : 'present') :
             (attendanceRecord.isLeave ? 'on-leave' : 'absent'),
-          workSession: workSession || null // Include work session info
+          workSession: workSession || null, // Include work session info
+          currentLocation,
+          distanceFromOffice: Number.isFinite(latestLiveLocation?.distanceFromOffice)
+            ? latestLiveLocation.distanceFromOffice
+            : (Number.isFinite(attendanceRecord.locationDistanceFromOffice) ? attendanceRecord.locationDistanceFromOffice : null),
+          currentIpAddress: attendanceRecord.deviceInfo?.ipAddress || null,
+          workLocationType: attendanceRecord.workLocationType || workSession?.workLocation || null
         };
       } else {
         // User has no attendance - mark as absent
@@ -1700,7 +1751,11 @@ router.get('/live', adminAuth, async (req, res) => {
           hoursWorked: 0,
           workPattern: null,
           source: null,
-          workSession: workSession || null // Include work session info even for absent users
+          workSession: workSession || null, // Include work session info even for absent users
+          currentLocation: null,
+          distanceFromOffice: null,
+          currentIpAddress: null,
+          workLocationType: null
         };
       }
     });

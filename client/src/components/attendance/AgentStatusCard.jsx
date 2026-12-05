@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { AlertTriangle, ArrowRight, ArrowUpCircle, CheckCircle2, Download, Monitor, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ArrowUpCircle, CheckCircle2, Download, Monitor, RefreshCw, Wifi } from 'lucide-react'
 import { useAgentConnection } from '@/hooks/useAgentConnection'
 import { downloadAgentInstaller } from '@/services/agentInstallerDownload'
 import { useToast } from '@/hooks/use-toast'
+import api from '@/lib/api'
 
 /**
  * V1 employee-agent status and installer actions.
@@ -18,6 +19,7 @@ import { useToast } from '@/hooks/use-toast'
 export default function AgentStatusCard({ className = '' }) {
   const { toast } = useToast()
   const [isDownloading, setIsDownloading] = useState(false)
+  const [network, setNetwork] = useState({ checking: true, ipAddress: null, onOfficeNetwork: false, configured: false, unavailable: false, addressUnavailableReason: null })
   const {
     isAgentConnected,
     isAgentRunning,
@@ -32,6 +34,34 @@ export default function AgentStatusCard({ className = '' }) {
     checkAgent,
     openAgent,
   } = useAgentConnection()
+
+  useEffect(() => {
+    let active = true
+    const checkNetwork = async () => {
+      try {
+        const response = await api.get('/attendance/office-network')
+        const data = response?.data || response || {}
+        if (active) {
+          setNetwork({
+            checking: false,
+            ipAddress: data.ipAddress || null,
+            onOfficeNetwork: data.onOfficeNetwork === true,
+            configured: data.configured === true,
+            unavailable: false,
+            addressUnavailableReason: data.addressUnavailableReason || null,
+          })
+        }
+      } catch {
+        if (active) setNetwork({ checking: false, ipAddress: null, onOfficeNetwork: false, configured: false, unavailable: true, addressUnavailableReason: null })
+      }
+    }
+    checkNetwork()
+    const intervalId = setInterval(checkNetwork, 30000)
+    return () => {
+      active = false
+      clearInterval(intervalId)
+    }
+  }, [])
 
   const handleDownload = async () => {
     setIsDownloading(true)
@@ -103,6 +133,26 @@ export default function AgentStatusCard({ className = '' }) {
 
       <CardContent className="flex-1 flex flex-col justify-between gap-4 pt-5">
         <div className="space-y-4">
+          <div className={`rounded-lg border px-3 py-2.5 text-xs ${network.onOfficeNetwork ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-muted-foreground/25 bg-muted/40 text-muted-foreground'}`}>
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-1.5 font-semibold"><Wifi className="h-3.5 w-3.5" />Current network IP</span>
+              <span className="font-mono">{network.checking ? 'Checking…' : (network.ipAddress || (network.addressUnavailableReason === 'LOCAL_PROXY_ADDRESS' ? 'Local proxy detected' : 'Unavailable'))}</span>
+            </div>
+            {!network.checking && (
+              <p className="mt-1">
+                {network.onOfficeNetwork
+                  ? 'Office Wi-Fi/LAN verified.'
+                  : network.unavailable
+                    ? 'The server has not yet loaded the IP verification endpoint. Restart the backend, then refresh this dashboard.'
+                    : network.addressUnavailableReason === 'LOCAL_PROXY_ADDRESS'
+                      ? 'The app is running through localhost, so the server cannot see your Wi-Fi public IP. Use the deployed server or configure its reverse proxy to forward the client IP.'
+                    : network.configured
+                    ? 'Not on the configured office Wi-Fi/LAN.'
+                    : 'Office Wi-Fi verification is not configured.'}
+              </p>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <Badge
               variant="outline"

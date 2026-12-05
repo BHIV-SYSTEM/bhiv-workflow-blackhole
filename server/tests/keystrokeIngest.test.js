@@ -1,3 +1,4 @@
+if (false) { // Legacy tests retained for historical reference; the API is retired.
 /**
  * keystrokeIngest.test.js
  *
@@ -317,5 +318,27 @@ describe("GET /api/monitoring/employees/:id/keystrokes", () => {
     expect(res.status).toBe(200);
     const query = mockKeystrokeFind.mock.calls[0][0];
     expect(query["quality.classification"]).toBeUndefined();
+  });
+});
+}
+
+const privacyFs = require('fs');
+const privacyPath = require('path');
+const readPrivacyRoute = (file) => privacyFs.readFileSync(privacyPath.resolve(__dirname, '..', file), 'utf8');
+
+describe('retired keystroke APIs', () => {
+  const agentRoutes = readPrivacyRoute('routes/agentActivity.js');
+  const monitoringRoutes = readPrivacyRoute('routes/monitoring.js');
+
+  test('ingest returns 410 without authenticating or persisting a segment', () => {
+    expect(agentRoutes).toContain("router.post('/keystroke/ingest', (_req, res) => {");
+    expect(agentRoutes).toContain('KEYSTROKE_INGEST_RETIRED');
+    expect(agentRoutes).not.toContain('KeystrokeLog.insertMany');
+  });
+
+  test('history returns 410 and cannot expose saved segments', () => {
+    expect(monitoringRoutes).toContain("router.get('/employees/:id/keystrokes', (_req, res) => {");
+    expect(monitoringRoutes).toContain('KEYSTROKE_HISTORY_RETIRED');
+    expect(monitoringRoutes).not.toContain(".select('timestamp text application_name window_title capture quality wpm session_id')");
   });
 });

@@ -1,3 +1,4 @@
+if (false) { // Legacy tests retained for historical reference; the capture path is retired.
 /**
  * agentKeystrokeCapture.test.js
  *
@@ -526,5 +527,29 @@ describe("agent-captured segments → POST /api/agent/keystroke/ingest", () => {
 
     expect(res.status).toBe(400); // segments array required / empty
     expect(mockInsertMany).not.toHaveBeenCalled();
+  });
+});
+}
+
+const privacyFs = require('fs');
+const privacyPath = require('path');
+const readAgentSource = (file) => privacyFs.readFileSync(
+  privacyPath.resolve(__dirname, '..', '..', 'employee-agent', 'src', file),
+  'utf8'
+);
+
+describe('desktop agent keystroke privacy boundary', () => {
+  const tracker = readAgentSource('managers/activityTracker.js');
+  const apiService = readAgentSource('services/apiService.js');
+
+  test('does not construct or flush a keystroke segment collector', () => {
+    expect(tracker).not.toContain("require('../utils/keystrokeCapture')");
+    expect(tracker).not.toContain('flushKeystrokeSegments');
+    expect(tracker).not.toContain('ingestKeystrokes');
+  });
+
+  test('does not expose a keystroke upload client method', () => {
+    expect(apiService).not.toContain('async ingestKeystrokes(');
+    expect(apiService).not.toContain('/api/agent/keystroke/ingest');
   });
 });
