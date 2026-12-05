@@ -97,9 +97,12 @@ const CompletedTasks = () => {
     checkParikshakStatus()
   }, [checkParikshakStatus])
 
-  const handleRunParikshak = async (submission) => {
+  const handleRunParikshak = async (submission, task = null) => {
     if (!submission || isEvaluating) return
-    setEvaluatingSubmission(submission)
+    const resolvedTask =
+      task ||
+      (submission?.task && typeof submission.task === "object" && submission.task.title ? submission.task : null)
+    setEvaluatingSubmission(resolvedTask ? { ...submission, task: resolvedTask } : submission)
     setParikshakModalOpen(true)
     setIsEvaluating(true)
     setParikshakData(null)
@@ -276,6 +279,38 @@ const [isReviewing, setIsReviewing] = useState(false)
 
   const getSubmissionForTask = useCallback((task) => task.submission ?? null, [])
 
+  const getTaskForSubmission = useCallback((submission, fallbackTask = null) => {
+    if (fallbackTask && fallbackTask.title) return fallbackTask
+    if (submission?.task && typeof submission.task === "object" && submission.task.title) {
+      return submission.task
+    }
+    const taskId = typeof submission?.task === "string" ? submission.task : submission?.task?._id
+    return (
+      tasks.find((t) => (taskId && t._id === taskId) || t.submission?._id === submission?._id) ||
+      null
+    )
+  }, [tasks])
+
+  const openReviewDialog = useCallback((submission, task = null, overrideReview = null) => {
+    if (!submission) return
+    const resolvedTask = getTaskForSubmission(submission, task)
+    setSelectedSubmission(resolvedTask ? { ...submission, task: resolvedTask } : submission)
+    setReviewData({
+      status: overrideReview?.status ?? submission.status ?? "Approved",
+      feedback: overrideReview?.feedback ?? submission.feedback ?? "",
+    })
+    setReviewDialogOpen(true)
+  }, [getTaskForSubmission])
+
+  const formatSafeHost = (rawUrl) => {
+    if (!rawUrl) return ""
+    try {
+      return new URL(rawUrl).hostname.replace(/^www\./, "")
+    } catch {
+      return rawUrl
+    }
+  }
+
   const getSubmissionStatusBadge = (status) => {
     switch (status) {
       case "Approved":
@@ -320,11 +355,16 @@ const [isReviewing, setIsReviewing] = useState(false)
   // Filters are server-side — tasks is already the filtered+paginated result
   const filteredTasks = tasks
 
-  // Memoize document details for the selected submission in the dialog
+  // Memoize document & task details for the selected submission in the dialog
   const selectedDocumentDetails = useMemo(() => {
     if (!selectedSubmission?.documentLink) return null
     return getDocumentDetails(selectedSubmission.documentLink, selectedSubmission.fileType)
   }, [selectedSubmission])
+
+  const selectedTask = useMemo(
+    () => (selectedSubmission ? getTaskForSubmission(selectedSubmission) : null),
+    [selectedSubmission, getTaskForSubmission]
+  )
 
   if (isLoading) {
     return (
@@ -354,8 +394,8 @@ const [isReviewing, setIsReviewing] = useState(false)
         </div>
 
         {/* Parikshak AI Live Status Badge Indicator */}
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-border/60 bg-card/90 text-card-foreground shadow-sm shrink-0 self-start sm:self-auto transition-colors">
-          <div className="p-2 rounded-xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-500">
+        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-border/70 bg-card/95 text-card-foreground shadow-sm shrink-0 self-start sm:self-auto transition-colors">
+          <div className="p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
             <Cpu className="h-4 w-4 animate-pulse" />
           </div>
           <div className="flex flex-col">
@@ -406,21 +446,21 @@ const [isReviewing, setIsReviewing] = useState(false)
           size="sm" 
           onClick={() => fetchData(page, debouncedSearch, selectedDepartment, submissionFilter)}
           disabled={isPageLoading}
-          className="h-9 hover:bg-green-50 hover:border-green-300 transition-colors"
+          className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors"
         >
           {isPageLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Clock className="mr-2 h-4 w-4" />} Refresh
         </Button>
         <Button 
           variant="outline" 
           size="sm" 
-          className="h-9 hover:bg-green-50 hover:border-green-300 transition-colors"
+          className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors"
           onClick={() => setShowStats(!showStats)}
         >
           {showStats ? "Hide Stats" : "Show Stats"}
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="h-9 hover:bg-green-50 hover:border-green-300 transition-colors">
+            <Button variant="outline" size="sm" className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors">
               <Filter className="mr-2 h-4 w-4" /> View
             </Button>
           </DropdownMenuTrigger>
@@ -496,17 +536,17 @@ const [isReviewing, setIsReviewing] = useState(false)
 
       {/* ========== TABS SECTION ========== */}
       <Tabs defaultValue="tasks" className="w-full">
-        <TabsList className="h-auto p-0 bg-transparent flex gap-1 mb-6">
+        <TabsList className="h-auto p-1 bg-muted/40 border border-border/60 rounded-xl inline-flex gap-1 mb-6">
           <TabsTrigger 
             value="tasks" 
-            className="flex items-center gap-2 py-2 px-4 rounded-lg border-2 border-muted data-[state=active]:bg-green-500 data-[state=active]:border-green-500 data-[state=active]:text-white hover:bg-green-50 hover:border-green-300 transition-all duration-200"
+            className="flex items-center gap-2 py-2 px-4 rounded-lg text-sm font-medium data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm hover:text-foreground transition-all duration-200"
           >
             <Check className="h-4 w-4" />
             <span>Tasks</span>
           </TabsTrigger>
           <TabsTrigger 
             value="submissions" 
-            className="flex items-center gap-2 py-2 px-4 rounded-lg border-2 border-muted data-[state=active]:bg-green-500 data-[state=active]:border-green-500 data-[state=active]:text-white hover:bg-green-50 hover:border-green-300 transition-all duration-200"
+            className="flex items-center gap-2 py-2 px-4 rounded-lg text-sm font-medium data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm hover:text-foreground transition-all duration-200"
           >
             <Github className="h-4 w-4" />
             <span>Submissions</span>
@@ -527,17 +567,17 @@ const [isReviewing, setIsReviewing] = useState(false)
               </CardContent>
             </Card>
           ) : viewMode === "grid" ? (
-            <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
+            <div className={`grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
               {filteredTasks.map((task) => {
                 const submission = getSubmissionForTask(task)
                 const document = submission ? getDocumentDetails(submission.documentLink, submission.fileType) : null
                 return (
                   <Card
                     key={task._id}
-                    className="overflow-hidden transition-all hover:shadow-lg hover:border-green-500/50 dark:hover:shadow-green-500/10 border-l-4 border-l-green-500 group flex flex-col justify-between h-full"
+                    className="min-w-0 overflow-hidden rounded-xl border border-border/70 border-l-4 border-l-emerald-500 bg-card/95 transition-all duration-200 hover:shadow-xl hover:border-emerald-500/40 dark:hover:shadow-emerald-500/10 group flex flex-col justify-between h-full"
                   >
                     {/* ========== CARD HEADER ========== */}
-                    <CardHeader className="pb-3 bg-gradient-to-r from-green-500/5 to-transparent flex-shrink-0">
+                    <CardHeader className="pb-3 bg-gradient-to-r from-emerald-500/[0.06] to-transparent flex-shrink-0">
                       <div className="flex justify-between items-start gap-3 mb-2">
                         <div className="flex-1 min-w-0">
                           <CardTitle className="text-base font-semibold line-clamp-2 group-hover:text-green-600 dark:group-hover:text-green-400 transition-colors">
@@ -594,9 +634,9 @@ const [isReviewing, setIsReviewing] = useState(false)
                               </h4>
                             </div>
                             
-                            <div className="bg-muted/30 rounded-lg p-3 space-y-2.5 border border-muted">
+                            <div className="min-w-0 overflow-hidden bg-muted/30 rounded-xl p-3 space-y-2.5 border border-border/50">
                               {submission.githubLink && (
-                                <div className="flex items-start gap-2.5">
+                                <div className="flex items-start gap-2.5 min-w-0">
                                   <div className="mt-0.5 flex-shrink-0">
                                     <Github className="h-4 w-4 text-muted-foreground" />
                                   </div>
@@ -604,7 +644,7 @@ const [isReviewing, setIsReviewing] = useState(false)
                                     href={submission.githubLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="text-sm text-blue-600 dark:text-blue-400 hover:underline truncate flex items-center gap-1 flex-1 min-w-0"
+                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
                                     <span className="truncate">{submission.githubLink.replace(/^https?:\/\/(www\.)?github\.com\//, '')}</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
@@ -612,7 +652,7 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 </div>
                               )}
                               {submission.additionalLinks && (
-                                <div className="flex items-start gap-2.5">
+                                <div className="flex items-start gap-2.5 min-w-0">
                                   <div className="mt-0.5 flex-shrink-0">
                                     <Link2 className="h-4 w-4 text-muted-foreground" />
                                   </div>
@@ -620,15 +660,15 @@ const [isReviewing, setIsReviewing] = useState(false)
                                     href={submission.additionalLinks}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="text-sm text-blue-600 dark:text-blue-400 hover:underline truncate flex items-center gap-1 flex-1 min-w-0"
+                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
-                                    <span className="truncate">{new URL(submission.additionalLinks).hostname}</span>
+                                    <span className="truncate">{formatSafeHost(submission.additionalLinks)}</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
                                   </a>
                                 </div>
                               )}
                               {document?.url && (
-                                <div className="flex items-start gap-2.5">
+                                <div className="flex items-start gap-2.5 min-w-0">
                                   <div className="mt-0.5 flex-shrink-0">
                                     <FileText className="h-4 w-4 text-muted-foreground" />
                                   </div>
@@ -636,7 +676,7 @@ const [isReviewing, setIsReviewing] = useState(false)
                                     href={document.url}
                                     target={document.isImage ? "_self" : "_blank"}
                                     rel="noopener noreferrer"
-                                    className="text-sm text-blue-600 dark:text-blue-400 hover:underline truncate flex items-center gap-1 flex-1 min-w-0"
+                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
                                     <span className="truncate">{document.fileName} ({document.fileType})</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
@@ -644,9 +684,11 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 </div>
                               )}
                               {submission.notes && (
-                                <div className="pt-1 border-t border-muted">
-                                  <p className="text-xs font-medium text-muted-foreground mb-1.5">Notes:</p>
-                                  <p className="text-sm line-clamp-3 text-foreground/80">{submission.notes}</p>
+                                <div className="pt-2 border-t border-border/50 min-w-0">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">Notes</p>
+                                  <p className="text-xs sm:text-sm line-clamp-3 text-foreground/85 break-words [overflow-wrap:anywhere] leading-relaxed">
+                                    {submission.notes}
+                                  </p>
                                 </div>
                               )}
                             </div>
@@ -656,12 +698,12 @@ const [isReviewing, setIsReviewing] = useState(false)
                           {submission.aiReviewDetails ? (
                             <ParikshakReviewCard submission={submission} />
                           ) : (
-                            <div className="mt-3 p-3 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-dashed border-indigo-200 dark:border-indigo-800/50 flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs text-indigo-700 dark:text-indigo-300 font-medium">
-                                <Sparkles className="h-4 w-4 text-indigo-500 animate-pulse shrink-0" />
-                                <span>Ready for Parikshak AI Review</span>
+                            <div className="mt-3 p-3 bg-emerald-500/[0.06] rounded-xl border border-dashed border-emerald-500/30 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium min-w-0">
+                                <Sparkles className="h-4 w-4 text-emerald-500 animate-pulse shrink-0" />
+                                <span className="truncate">Ready for Parikshak AI Review</span>
                               </div>
-                              <Badge variant="outline" className="text-[10px] bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700">
+                              <Badge variant="outline" className="text-[10px] shrink-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
                                 Pending AI Check
                               </Badge>
                             </div>
@@ -677,54 +719,59 @@ const [isReviewing, setIsReviewing] = useState(false)
                     </CardContent>
 
                     {/* ========== CARD FOOTER - ACTIONS ========== */}
-                    <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/20 p-3 mt-auto">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <CardFooter className="flex flex-col items-stretch gap-3 border-t border-border/60 bg-muted/20 p-3.5 mt-auto">
+                      <div className="flex items-center justify-between gap-2 w-full min-w-0">
                         {task.assignee ? (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Avatar className="h-6 w-6 ring-1 ring-green-500/20 shrink-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <Avatar className="h-6 w-6 ring-1 ring-emerald-500/30 shrink-0">
                               <AvatarImage src={task.assignee.avatar || "/placeholder.svg"} />
-                              <AvatarFallback className="text-[10px] bg-green-500/10 text-green-600 dark:text-green-400 font-medium">
+                              <AvatarFallback className="text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
                                 {task.assignee.name
                                   .split(" ")
                                   .map((n) => n[0])
                                   .join("")}
                               </AvatarFallback>
                             </Avatar>
-                            <span className="text-xs font-medium truncate max-w-[100px] sm:max-w-[120px]">{task.assignee.name}</span>
+                            <span className="text-xs font-medium text-foreground truncate">{task.assignee.name}</span>
                           </div>
                         ) : (
                           <span className="text-xs text-muted-foreground italic truncate">Unassigned</span>
                         )}
+                        {submission?.createdAt && (
+                          <span className="text-[11px] text-muted-foreground shrink-0 tabular-nums">
+                            {formatDate(submission.createdAt)}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 w-full">
                         {submission && (
                           <Button
                             size="sm"
                             disabled={isEvaluating}
-                            className="h-7 px-2.5 text-xs bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white shrink-0 flex items-center gap-1 font-medium shadow-sm"
-                            onClick={() => handleRunParikshak(submission)}
+                            className="flex-1 min-w-[96px] h-8 px-2.5 text-xs bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 disabled:opacity-50 flex items-center justify-center gap-1.5 font-semibold rounded-lg transition-colors"
+                            onClick={() => handleRunParikshak(submission, task)}
                           >
-                            <Sparkles className="h-3.5 w-3.5 text-indigo-200" />
-                            Parikshak
+                            {isEvaluating && evaluatingSubmission?._id === submission._id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>Parikshak</span>
                           </Button>
                         )}
                         <Button 
                           variant="outline" 
                           size="sm" 
                           onClick={() => navigate(`/tasks/${task._id}`)} 
-                          className="h-7 px-2.5 text-xs hover:bg-green-50 hover:border-green-300 dark:hover:bg-green-950/20"
+                          className="flex-1 min-w-[68px] h-8 px-2.5 text-xs font-medium rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40"
                         >
                           View
                         </Button>
                         {submission && isAdmin && (
                           <Button
                             size="sm"
-                            className="h-7 px-2.5 text-xs bg-green-500 hover:bg-green-600 text-white shrink-0"
-                            onClick={() => {
-                              setSelectedSubmission(submission)
-                              setReviewData({ status: submission.status || "Approved", feedback: submission.feedback || "" })
-                              setReviewDialogOpen(true)
-                            }}
+                            className="flex-1 min-w-[84px] h-8 px-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow-sm"
+                            onClick={() => openReviewDialog(submission, task)}
                           >
                             {submission.status === "Pending" ? "Review" : "Re-review"}
                           </Button>
@@ -847,10 +894,10 @@ const [isReviewing, setIsReviewing] = useState(false)
                                   <Button
                                     size="sm"
                                     disabled={isEvaluating}
-                                    className="h-8 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center gap-1 text-xs"
-                                    onClick={() => handleRunParikshak(submission)}
+                                    className="h-8 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 disabled:opacity-50 flex items-center gap-1 text-xs rounded-lg"
+                                    onClick={() => handleRunParikshak(submission, task)}
                                   >
-                                    <Sparkles className="h-3.5 w-3.5 text-indigo-200" />
+                                    <Sparkles className="h-3.5 w-3.5" />
                                     Parikshak
                                   </Button>
                                 )}
@@ -858,19 +905,15 @@ const [isReviewing, setIsReviewing] = useState(false)
                                   variant="outline"
                                   size="sm"
                                   onClick={() => navigate(`/tasks/${task._id}`)}
-                                  className="h-8"
+                                  className="h-8 rounded-lg"
                                 >
                                   View
                                 </Button>
                                 {submission && isAdmin && (
                                   <Button
                                     size="sm"
-                                    className="h-8"
-                                    onClick={() => {
-                                      setSelectedSubmission(submission)
-                                      setReviewData({ status: submission.status || "Approved", feedback: submission.feedback || "" })
-                                      setReviewDialogOpen(true)
-                                    }}
+                                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+                                    onClick={() => openReviewDialog(submission, task)}
                                   >
                                     {submission.status === "Pending" ? "Review" : "Re-review"}
                                   </Button>
@@ -1018,12 +1061,8 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 {isAdmin && (
                                   <Button
                                     size="sm"
-                                    className="h-8"
-                                    onClick={() => {
-                                      setSelectedSubmission(submission)
-                                      setReviewData({ status: submission.status || "Approved", feedback: submission.feedback || "" })
-                                      setReviewDialogOpen(true)
-                                    }}
+                                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+                                    onClick={() => openReviewDialog(submission, task)}
                                   >
                                     {submission.status === "Pending" ? "Review" : "Re-review"}
                                   </Button>
@@ -1042,75 +1081,112 @@ const [isReviewing, setIsReviewing] = useState(false)
       </Tabs>
 
       <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
-        <DialogContent className="sm:max-w-[700px] max-h-[92vh] overflow-hidden bg-card text-card-foreground border border-border/70 rounded-2xl shadow-2xl p-0">
-          {/* Hidden title for accessibility */}
-          <DialogTitle className="sr-only">
-            {selectedSubmission?.status === "Pending" ? "Review Task Submission" : "Re-review Task Submission"}
-          </DialogTitle>
+        <DialogContent className="sm:max-w-[700px] max-h-[92vh] overflow-hidden bg-card text-card-foreground border border-border/70 rounded-2xl shadow-2xl p-0 flex flex-col gap-0">
+          <DialogHeader className="px-6 py-4 border-b border-border/60 bg-muted/30 text-left space-y-1">
+            <div className="flex items-center justify-between gap-3 pr-7">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                  <CheckCircle className="h-4 w-4 text-emerald-500" />
+                </div>
+                <div className="min-w-0">
+                  <DialogTitle className="text-base sm:text-lg font-bold tracking-tight truncate">
+                    {selectedSubmission?.status === "Pending" ? "Review Task Submission" : "Re-review Task Submission"}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground">
+                    Inspect task context, repository deliverables, and record your decision
+                  </DialogDescription>
+                </div>
+              </div>
+              {selectedSubmission && (
+                <div className="shrink-0">
+                  {getSubmissionStatusBadge(selectedSubmission.status)}
+                </div>
+              )}
+            </div>
+          </DialogHeader>
 
           {/* Scrollable Content Area */}
-          <div className="px-6 sm:px-7 pt-6 pb-6 overflow-y-auto max-h-[calc(92vh-120px)] scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent">
+          <div className="flex-1 min-h-0 px-6 sm:px-7 pt-5 pb-6 overflow-y-auto scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent">
             {selectedSubmission && (
-              <div className="grid gap-6">
+              <div className="grid gap-5">
                 {/* Task Information */}
-                <div className="grid gap-2.5">
-                  <Label className="text-sm font-bold text-foreground flex items-center gap-1.5">
-                    <div className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse"></div>
+                <div className="grid gap-2">
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
                     Task Information
                   </Label>
-                  <div className="relative overflow-hidden bg-muted/40 border border-border/60 rounded-2xl p-5 transition-all duration-200 hover:border-primary/40">
-                    <div className="relative">
-                      <h4 className="font-bold text-lg text-foreground mb-2 tracking-tight">{selectedSubmission.task?.title}</h4>
+                  <div className="relative overflow-hidden bg-muted/35 border border-border/60 rounded-xl p-4 space-y-2 transition-colors hover:border-emerald-500/40">
+                    <h4 className="font-semibold text-base sm:text-lg text-foreground tracking-tight leading-snug">
+                      {selectedTask?.title || "Task Details"}
+                    </h4>
+                    {selectedTask?.description && (
                       <p className="text-sm text-muted-foreground leading-relaxed line-clamp-3">
-                        {selectedSubmission.task?.description}
+                        {selectedTask.description}
                       </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted-foreground">
+                      {selectedTask?.assignee?.name && (
+                        <Badge variant="outline" className="text-[11px] bg-background/60 border-border/60">
+                          Assignee: {selectedTask.assignee.name}
+                        </Badge>
+                      )}
+                      {selectedTask?.department?.name && (
+                        <Badge variant="outline" className="text-[11px] bg-background/60 border-border/60">
+                          {selectedTask.department.name}
+                        </Badge>
+                      )}
+                      {selectedTask?.productContext && (
+                        <Badge variant="outline" className="text-[11px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30">
+                          {selectedTask.productContext}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 </div>
 
                 {/* Submission Details */}
-                <div className="grid gap-2.5">
-                  <Label className="text-sm font-bold text-foreground flex items-center gap-1.5">
-                    <div className="h-1.5 w-1.5 rounded-full bg-secondary animate-pulse"></div>
+                <div className="grid gap-2">
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-sky-500"></span>
                     Submission Details
                   </Label>
-                  <div className="relative overflow-hidden bg-muted/40 border border-border/60 rounded-2xl p-5 space-y-3">
+                  <div className="relative overflow-hidden bg-muted/35 border border-border/60 rounded-xl p-4 space-y-3">
                     {selectedSubmission.githubLink && (
-                      <div className="relative overflow-hidden flex flex-wrap items-start gap-2.5 p-3.5 bg-card/80 rounded-xl border border-border/60 transition-all duration-200 hover:border-primary/40 group">
-                        <Github className="h-4 w-4 text-foreground flex-shrink-0 mt-0.5 transition-transform duration-200 group-hover:scale-110" />
+                      <div className="flex items-start gap-2.5 p-3 bg-card/80 rounded-xl border border-border/60 transition-colors hover:border-emerald-500/40 group">
+                        <Github className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
                         <a
                           href={selectedSubmission.githubLink}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-primary hover:underline flex items-center gap-1.5 flex-1 min-w-0 break-all text-sm font-semibold transition-colors"
+                          className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-start gap-1.5 flex-1 min-w-0 break-all text-sm font-medium"
                         >
-                          <span className="truncate">{selectedSubmission.githubLink}</span>
-                          <ExternalLink className="h-3.5 w-3.5 flex-shrink-0" />
+                          <span className="break-all">{selectedSubmission.githubLink}</span>
+                          <ExternalLink className="h-3.5 w-3.5 flex-shrink-0 mt-1" />
                         </a>
                       </div>
                     )}
                     {selectedSubmission.additionalLinks && (
-                      <div className="relative overflow-hidden flex flex-wrap items-start gap-2.5 p-3.5 bg-muted/40 rounded-xl border border-border/60 transition-all duration-200 hover:border-secondary/40 hover:shadow-sm group">
-                        <Link2 className="h-4 w-4 text-foreground flex-shrink-0 mt-0.5 transition-transform duration-200 group-hover:scale-110" />
+                      <div className="flex items-start gap-2.5 p-3 bg-card/80 rounded-xl border border-border/60 transition-colors hover:border-sky-500/40 group">
+                        <Link2 className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
                         <a
                           href={selectedSubmission.additionalLinks}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-primary hover:underline flex items-center gap-1.5 flex-1 min-w-0 break-all text-sm font-semibold transition-colors"
+                          className="text-sky-600 dark:text-sky-400 hover:underline flex items-start gap-1.5 flex-1 min-w-0 break-all text-sm font-medium"
                         >
-                          <span className="truncate">{selectedSubmission.additionalLinks}</span>
-                          <ExternalLink className="h-3.5 w-3.5 flex-shrink-0" />
+                          <span className="break-all">{selectedSubmission.additionalLinks}</span>
+                          <ExternalLink className="h-3.5 w-3.5 flex-shrink-0 mt-1" />
                         </a>
                       </div>
                     )}
                     {selectedDocumentDetails?.url && (
-                      <div className="relative overflow-hidden flex flex-wrap items-start gap-2.5 p-3.5 bg-muted/40 rounded-xl border border-border/60 transition-all duration-200 hover:border-accent/40 hover:shadow-sm group">
-                        <FileText className="h-4 w-4 text-foreground flex-shrink-0 mt-0.5 transition-transform duration-200 group-hover:scale-110" />
+                      <div className="flex items-start gap-2.5 p-3 bg-card/80 rounded-xl border border-border/60 transition-colors hover:border-emerald-500/40 group">
+                        <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0 mt-0.5" />
                         <a
                           href={selectedDocumentDetails.url}
                           target={selectedDocumentDetails.isImage ? "_self" : "_blank"}
                           rel="noopener noreferrer"
-                          className="text-primary hover:underline flex items-center gap-1.5 flex-1 min-w-0 break-all text-sm font-semibold transition-colors"
+                          className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0 break-all text-sm font-medium"
                         >
                           <span className="truncate">
                             {selectedDocumentDetails.fileName} 
@@ -1121,18 +1197,20 @@ const [isReviewing, setIsReviewing] = useState(false)
                       </div>
                     )}
                     {selectedSubmission.notes && (
-                      <div className="relative overflow-hidden bg-accent/15 border border-accent/40 rounded-2xl p-4 mt-3 transition-all duration-200">
-                        <div className="flex items-center gap-2 mb-2">
-                          <svg className="h-4 w-4 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <div className="relative overflow-hidden bg-amber-500/[0.08] border border-amber-500/30 rounded-xl p-3.5 transition-colors">
+                        <div className="flex items-center gap-2 mb-1.5">
+                          <svg className="h-4 w-4 text-amber-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
                           </svg>
-                          <h4 className="text-sm font-bold text-foreground">Notes from Submitter:</h4>
+                          <h4 className="text-xs font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400">Notes from Submitter</h4>
                         </div>
-                        <p className="text-sm text-foreground/90 whitespace-pre-line leading-relaxed">{selectedSubmission.notes}</p>
+                        <p className="text-sm text-foreground/90 whitespace-pre-line break-words [overflow-wrap:anywhere] leading-relaxed">
+                          {selectedSubmission.notes}
+                        </p>
                       </div>
                     )}
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground pt-3 mt-2 border-t border-border/60">
-                      <Clock className="h-4 w-4 text-muted-foreground" />
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground pt-2 border-t border-border/50">
+                      <Clock className="h-3.5 w-3.5 text-muted-foreground" />
                       <span className="font-medium">Submitted on {formatDateTime(selectedSubmission.createdAt)}</span>
                     </div>
                   </div>
@@ -1225,30 +1303,28 @@ const [isReviewing, setIsReviewing] = useState(false)
           </div>
 
           <DialogFooter className="relative px-6 py-4 border-t border-border/60 bg-muted/30">
-            <div className="relative flex items-center gap-3 w-full sm:w-auto sm:ml-auto">
+            <div className="relative flex items-center justify-end gap-2.5 w-full">
               <Button 
                 variant="outline" 
                 onClick={() => setReviewDialogOpen(false)} 
-                className="flex-1 sm:flex-none h-11 px-5 rounded-xl font-semibold"
+                className="flex-1 sm:flex-none h-10 px-4 rounded-xl font-medium border-border/70"
               >
-                <svg className="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <XCircle className="h-4 w-4 mr-1.5" />
                 Cancel
               </Button>
               <Button 
                 onClick={handleReviewSubmission} 
                 disabled={isReviewing} 
-                className="flex-1 sm:flex-none h-12 px-8 rounded-xl bg-gradient-to-r from-primary via-primary to-primary/90 hover:from-primary/90 hover:via-primary hover:to-primary text-primary-foreground shadow-xl shadow-primary/40 hover:shadow-2xl hover:shadow-primary/50 transition-all duration-300 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100 disabled:hover:shadow-xl font-bold text-base backdrop-blur-lg"
+                className="flex-1 sm:flex-none h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20 transition-all duration-200 disabled:opacity-50 font-semibold text-sm"
               >
                 {isReviewing ? (
-                  <span className="flex items-center gap-2.5">
-                    <div className="h-4 w-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin"></div>
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
                     Processing...
                   </span>
                 ) : (
-                  <span className="flex items-center gap-2.5">
-                    <CheckCircle className="h-5 w-5" />
+                  <span className="flex items-center gap-2">
+                    <CheckCircle className="h-4 w-4" />
                     Submit Review
                   </span>
                 )}
@@ -1268,9 +1344,10 @@ const [isReviewing, setIsReviewing] = useState(false)
         onReject={() => {
           setParikshakModalOpen(false);
           if (evaluatingSubmission) {
-            setSelectedSubmission(evaluatingSubmission);
-            setReviewData({ status: "Rejected", feedback: parikshakData?.missingWork || "Submission requires revisions." });
-            setReviewDialogOpen(true);
+            openReviewDialog(evaluatingSubmission, evaluatingSubmission.task || null, {
+              status: "Rejected",
+              feedback: parikshakData?.missingWork || "Submission requires revisions.",
+            });
           }
         }}
       />
