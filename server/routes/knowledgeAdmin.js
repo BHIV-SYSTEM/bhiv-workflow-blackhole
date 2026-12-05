@@ -214,6 +214,35 @@ async function resolveCallerIdentity(reqUser) {
 }
 
 /**
+ * Builds a MongoDB ownership filter scoping queries to the authenticated user's own contexts
+ * within their tenant (matches by ObjectId user or any of their employee identifiers).
+ */
+function buildCallerOwnerFilter(caller, { includeTenant = true } = {}) {
+    const matchCriteria = [];
+    if (caller.userId && mongoose.Types.ObjectId.isValid(caller.userId)) {
+        matchCriteria.push({ user: caller.userId });
+    }
+    const empIds = Array.from(new Set(
+        [caller.canonicalEmployeeId, caller.employeeId, caller.effectiveEmployeeId]
+            .filter(Boolean)
+            .map((id) => String(id).trim())
+    ));
+    if (empIds.length === 1) {
+        matchCriteria.push({ employeeId: empIds[0] });
+    } else if (empIds.length > 1) {
+        matchCriteria.push({ employeeId: { $in: empIds } });
+    }
+    if (matchCriteria.length === 0 && caller.userId) {
+        matchCriteria.push({ user: caller.userId });
+    }
+
+    const ownerClause = matchCriteria.length > 0 ? { $or: matchCriteria } : {};
+    return includeTenant
+        ? { tenantId: caller.tenantId, ...ownerClause }
+        : ownerClause;
+}
+
+/**
  * Resolves a target employee for admin per-employee context CRUD.
  * Ensures `user` ObjectId & `employeeId` belong to the target employee (never the admin).
  */
@@ -368,7 +397,7 @@ router.get('/contexts', auth, async (req, res) => {
             }
         }
 
-        // Multi-tenant boundary check
+        // Multi-tenant & ownership boundary check
         const isPriv = isAdminCaller(req.user);
         const caller = await resolveCallerIdentity(req.user);
         const callerTenant = caller.tenantId;
@@ -386,16 +415,33 @@ router.get('/contexts', auth, async (req, res) => {
             filter.tenantId = callerTenant;
         }
 
+        // Non-privileged callers must only see their own contexts
+        const andClauses = [];
+        if (!isPriv) {
+            const ownerFilter = buildCallerOwnerFilter(caller, { includeTenant: false });
+            if (ownerFilter.$or) {
+                andClauses.push({ $or: ownerFilter.$or });
+            }
+        }
+
         // Search query across productName, productId, employeeId, content, summary
         if (search && search.trim()) {
             const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            filter.$or = [
-                { productName: { $regex: escaped, $options: 'i' } },
-                { productId: { $regex: escaped, $options: 'i' } },
-                { employeeId: { $regex: escaped, $options: 'i' } },
-                { content: { $regex: escaped, $options: 'i' } },
-                { summary: { $regex: escaped, $options: 'i' } }
-            ];
+            andClauses.push({
+                $or: [
+                    { productName: { $regex: escaped, $options: 'i' } },
+                    { productId: { $regex: escaped, $options: 'i' } },
+                    { employeeId: { $regex: escaped, $options: 'i' } },
+                    { content: { $regex: escaped, $options: 'i' } },
+                    { summary: { $regex: escaped, $options: 'i' } }
+                ]
+            });
+        }
+
+        if (andClauses.length === 1) {
+            filter.$or = andClauses[0].$or;
+        } else if (andClauses.length > 1) {
+            filter.$and = andClauses;
         }
 
         const rawLimit = String(limit ?? '').trim().toLowerCase();
@@ -928,9 +974,12 @@ router.get('/compliance', auth, async (req, res) => {
     try {
         const caller = await resolveCallerIdentity(req.user);
         const isPriv = isAdminCaller(req.user);
-        const userQuery = isPriv
-            ? { stillExist: { $ne: 0 } }
-            : { stillExist: { $ne: 0 }, tenantId: caller.tenantId };
+        let userQuery = { stillExist: { $ne: 0 } };
+        if (!isPriv) {
+            userQuery = caller.userId && mongoose.Types.ObjectId.isValid(caller.userId)
+                ? { _id: caller.userId, tenantId: caller.tenantId }
+                : { stillExist: { $ne: 0 }, tenantId: caller.tenantId, email: caller.email };
+        }
 
         let users = [];
         try {
@@ -1088,24 +1137,7 @@ router.get('/my-contexts', auth, async (req, res) => {
     try {
         const caller = await resolveCallerIdentity(req.user);
         const isPriv = isAdminCaller(req.user);
-
-        const matchCriteria = [];
-        if (caller.userId && mongoose.Types.ObjectId.isValid(caller.userId)) {
-            matchCriteria.push({ user: caller.userId });
-        }
-        if (caller.canonicalEmployeeId) {
-            matchCriteria.push({ employeeId: caller.canonicalEmployeeId });
-        }
-        if (caller.employeeId && caller.employeeId !== caller.canonicalEmployeeId) {
-            matchCriteria.push({ employeeId: caller.employeeId });
-        }
-        if (caller.effectiveEmployeeId && caller.effectiveEmployeeId !== caller.canonicalEmployeeId && caller.effectiveEmployeeId !== caller.employeeId) {
-            matchCriteria.push({ employeeId: caller.effectiveEmployeeId });
-        }
-
-        const query = isPriv
-            ? { $or: matchCriteria.length > 0 ? matchCriteria : [{ user: caller.userId }] }
-            : { tenantId: caller.tenantId, $or: matchCriteria.length > 0 ? matchCriteria : [{ user: caller.userId }] };
+        const query = buildCallerOwnerFilter(caller, { includeTenant: !isPriv });
 
         if (req.query.includeDeleted !== 'true') {
             query.isDeleted = { $ne: true };
@@ -1133,7 +1165,7 @@ router.get('/stats', auth, async (req, res) => {
     try {
         const caller = await resolveCallerIdentity(req.user);
         const isPriv = isAdminCaller(req.user);
-        const baseFilter = isPriv ? {} : { tenantId: caller.tenantId };
+        const baseFilter = isPriv ? {} : buildCallerOwnerFilter(caller, { includeTenant: true });
         const activeFilter = { ...baseFilter, isDeleted: { $ne: true }, status: { $ne: 'DELETED' } };
 
         const [total, deletedCount, products] = await Promise.all([

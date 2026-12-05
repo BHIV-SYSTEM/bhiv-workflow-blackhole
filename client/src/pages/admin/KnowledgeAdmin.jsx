@@ -336,36 +336,47 @@ const KnowledgeAdmin = () => {
         });
     };
 
-    // Fetch My Contexts & All Contexts
+    // Fetch My Contexts & (for Admins) All Contexts + Directory Compliance
     const fetchContextData = useCallback(async () => {
+        if (!user) return;
         setLoading(true);
         try {
             const headers = getAuthHeaders();
-            const [myRes, allRes, compRes, statsRes] = await Promise.allSettled([
+            const requests = [
                 axios.get(`${API_URL}/knowledge/my-contexts`, { headers }),
-                axios.get(`${API_URL}/knowledge/contexts?limit=100`, { headers }),
-                axios.get(`${API_URL}/knowledge/compliance`, { headers }),
-                axios.get(`${API_URL}/knowledge/stats`, { headers })
-            ]);
+                axios.get(`${API_URL}/knowledge/stats`, { headers }),
+            ];
+            if (isAdmin) {
+                requests.push(
+                    axios.get(`${API_URL}/knowledge/contexts?limit=100`, { headers }),
+                    axios.get(`${API_URL}/knowledge/compliance`, { headers })
+                );
+            }
 
-            if (myRes.status === 'fulfilled' && myRes.value.data?.contexts) {
+            const [myRes, statsRes, allRes, compRes] = await Promise.allSettled(requests);
+
+            if (myRes?.status === 'fulfilled' && myRes.value.data?.contexts) {
                 setMyContexts(myRes.value.data.contexts);
             }
-            if (allRes.status === 'fulfilled' && allRes.value.data?.items) {
-                setAllContexts(allRes.value.data.items);
-            }
-            if (compRes.status === 'fulfilled' && compRes.value.data?.users) {
-                setComplianceData(compRes.value.data);
-            }
-            if (statsRes.status === 'fulfilled' && statsRes.value.data?.stats) {
+            if (statsRes?.status === 'fulfilled' && statsRes.value.data?.stats) {
                 setStats(statsRes.value.data.stats);
+            }
+            if (allRes?.status === 'fulfilled' && allRes.value.data?.items) {
+                setAllContexts(allRes.value.data.items);
+            } else if (!isAdmin) {
+                setAllContexts([]);
+            }
+            if (compRes?.status === 'fulfilled' && compRes.value.data?.users) {
+                setComplianceData(compRes.value.data);
+            } else if (!isAdmin) {
+                setComplianceData({ users: [], departments: [] });
             }
         } catch (err) {
             console.warn("Failed loading context data:", err.message);
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [isAdmin, user]);
 
     useEffect(() => {
         fetchContextData();
@@ -392,12 +403,55 @@ const KnowledgeAdmin = () => {
 
     // Active displayed contexts for the current view
     const targetContexts = useMemo(() => {
-        if (selectedDirectoryMember) {
+        if (selectedDirectoryMember && isAdmin) {
             const empId = (selectedDirectoryMember.canonicalEmployeeId || selectedDirectoryMember.employeeId || '').toUpperCase();
             return allContexts.filter(c => (c.employeeId || '').toUpperCase() === empId);
         }
         return myContexts;
-    }, [myContexts, allContexts, selectedDirectoryMember]);
+    }, [myContexts, allContexts, selectedDirectoryMember, isAdmin]);
+
+    // Scoped telemetry: Users always see only their own context counts; Admins see Global in Directory, Member in inspection, or Global/Personal cleanly
+    const displayedStats = useMemo(() => {
+        const computeFromList = (list) => {
+            const items = Array.isArray(list) ? list : [];
+            const active = items.filter((c) => {
+                const st = String(c.status || 'ACTIVE').toUpperCase();
+                return st === 'ACTIVE' || st === 'APPROVED' || st === 'PENDING_APPROVAL';
+            }).length;
+            const rejected = items.filter((c) => String(c.status || '').toUpperCase() === 'REJECTED').length;
+            const products = Array.from(new Set(items.map((c) => (c.productId || '').toUpperCase()).filter(Boolean)));
+            return {
+                totalContexts: items.length,
+                approved: active,
+                pendingApproval: 0,
+                rejected,
+                products
+            };
+        };
+
+        if (!isAdmin) {
+            return computeFromList(myContexts);
+        }
+        if (selectedDirectoryMember) {
+            return computeFromList(targetContexts);
+        }
+        if (activeTab === 'MY_PRODUCTS') {
+            return computeFromList(myContexts);
+        }
+        return stats;
+    }, [isAdmin, activeTab, selectedDirectoryMember, myContexts, targetContexts, stats]);
+
+    // Dynamic product filter options combining standard products and user/member custom products
+    const availableFilterProducts = useMemo(() => {
+        const byId = new Map(STANDARD_PRODUCTS.map((p) => [p.id, p]));
+        targetContexts.forEach((c) => {
+            const id = (c.productId || '').trim().toUpperCase();
+            if (id && !byId.has(id)) {
+                byId.set(id, { id, name: c.productName || id });
+            }
+        });
+        return Array.from(byId.values());
+    }, [targetContexts]);
 
     // Filtered directory members
     const filteredDirectoryUsers = useMemo(() => {
@@ -691,103 +745,167 @@ const KnowledgeAdmin = () => {
         <div className="min-h-screen bg-background text-foreground p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
             
             {/* Top Navigation Bar */}
-            <div className="rounded-2xl border border-white/10 bg-gradient-to-r from-zinc-900/95 via-zinc-900/80 to-emerald-950/30 p-5 shadow-lg flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-                <div className="flex items-start sm:items-center gap-3.5">
-                    <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-inner shrink-0">
-                        <Database className="w-6 h-6" />
+            <div className="rounded-2xl border border-border/70 bg-card/90 backdrop-blur-sm p-4 sm:p-5 shadow-sm flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                    <div className="h-11 w-11 rounded-xl bg-emerald-500/12 text-emerald-500 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                        <Database className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                         <div className="flex items-center gap-2.5 flex-wrap">
-                            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-foreground">
+                            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
                                 Knowledge Admin
                             </h1>
-                            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-[10px] font-mono gap-1.5 py-0.5 px-2">
-                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[10px] font-mono gap-1.5 py-0.5 px-2 whitespace-nowrap">
+                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                 LIVE SYNC
                             </Badge>
+                            {!isAdmin && (
+                                <Badge variant="outline" className="bg-sky-500/10 text-sky-600 dark:text-sky-300 border-sky-500/30 text-[10px] font-semibold py-0.5 px-2 whitespace-nowrap">
+                                    My Contexts Only
+                                </Badge>
+                            )}
                         </div>
-                        <p className="text-xs text-zinc-400 mt-1">
+                        <p className="text-xs sm:text-sm text-muted-foreground mt-1">
                             Multi-product grounding specifications, version lineage, and real-time Parikshak context synchronization.
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 flex-wrap justify-end w-full lg:w-auto">
-                    {/* Role-based Tab Switching */}
-                    <div className="flex items-center bg-zinc-950/80 p-1 rounded-xl border border-white/10">
-                        <button
-                            onClick={() => { setSelectedDirectoryMember(null); setActiveTab('MY_PRODUCTS'); }}
-                            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                                activeTab === 'MY_PRODUCTS' && !selectedDirectoryMember
-                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm' 
-                                    : 'text-zinc-400 hover:text-zinc-100'
-                            }`}
-                        >
-                            My Product Contexts
-                        </button>
-
-                        {isAdmin && (
+                <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap justify-start xl:justify-end w-full xl:w-auto shrink-0">
+                    {/* Role-based Tab Switching (Admins get both tabs; Users only see their personal contexts) */}
+                    {isAdmin && (
+                        <div className="inline-flex items-center bg-muted/50 p-1 rounded-xl border border-border/70 shrink-0">
                             <button
+                                type="button"
+                                onClick={() => { setSelectedDirectoryMember(null); setActiveTab('MY_PRODUCTS'); }}
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                                    activeTab === 'MY_PRODUCTS' && !selectedDirectoryMember
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 shadow-sm' 
+                                        : 'text-muted-foreground hover:text-foreground border border-transparent'
+                                }`}
+                            >
+                                My Product Contexts
+                            </button>
+
+                            <button
+                                type="button"
                                 onClick={() => { setSelectedDirectoryMember(null); setActiveTab('DIRECTORY'); }}
-                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                                    activeTab === 'DIRECTORY'
-                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm' 
-                                        : 'text-zinc-400 hover:text-zinc-100'
+                                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                                    activeTab === 'DIRECTORY' && !selectedDirectoryMember
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35 shadow-sm' 
+                                        : 'text-muted-foreground hover:text-foreground border border-transparent'
                                 }`}
                             >
                                 All Members Directory
                             </button>
-                        )}
-                    </div>
+                        </div>
+                    )}
 
                     <Button 
+                        type="button"
                         variant="outline" 
                         size="sm" 
                         onClick={fetchContextData}
                         disabled={loading}
-                        className="h-9 px-3 gap-1.5 text-xs border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200"
+                        className="h-9 px-3.5 gap-1.5 text-xs font-medium rounded-xl border-border/80 bg-background/70 hover:bg-muted text-foreground hover:scale-100 whitespace-nowrap shrink-0"
                     >
-                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
-                        Sync
+                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-emerald-500' : ''}`} />
+                        <span>{loading ? 'Syncing...' : 'Sync'}</span>
                     </Button>
                 </div>
             </div>
 
-            {/* Global Telemetry Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                <Card className="border border-white/10 bg-zinc-900/60 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-white/20 transition-colors">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Total Contexts</span>
-                    <span className="text-2xl font-black tabular-nums text-foreground">{stats.totalContexts}</span>
-                </Card>
-                <Card className="border border-emerald-500/20 bg-emerald-950/15 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-emerald-500/40 transition-colors">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Active / Approved
-                    </span>
-                    <span className="text-2xl font-black tabular-nums text-emerald-400">{stats.approved}</span>
-                </Card>
-                <Card className="border border-amber-500/20 bg-amber-950/10 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-amber-500/40 transition-colors">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5" /> Pending Review
-                    </span>
-                    <span className="text-2xl font-black tabular-nums text-amber-400">{stats.pendingApproval}</span>
-                </Card>
-                <Card className="border border-rose-500/20 bg-rose-950/10 rounded-xl p-4 flex flex-col justify-between gap-2 hover:border-rose-500/40 transition-colors">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
-                        <XCircle className="w-3.5 h-3.5" /> Rejected
-                    </span>
-                    <span className="text-2xl font-black tabular-nums text-rose-400">{stats.rejected}</span>
-                </Card>
-                <Card className="border border-white/10 bg-zinc-900/60 rounded-xl p-4 flex flex-col justify-between gap-2 col-span-2 sm:col-span-1 hover:border-white/20 transition-colors">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                        <Layers className="w-3.5 h-3.5" /> Products Covered
-                    </span>
-                    <span className="text-2xl font-black tabular-nums text-foreground">{stats.products?.length || 0}</span>
-                </Card>
+            {/* Scoped Telemetry Metrics */}
+            <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+                {[
+                    {
+                        key: 'ALL',
+                        label: 'Total Contexts',
+                        count: displayedStats.totalContexts,
+                        icon: Database,
+                        color: 'text-foreground',
+                        iconBg: 'bg-sky-500/12 text-sky-500 border-sky-500/25',
+                        active: 'border-emerald-500/60 bg-emerald-500/[0.07] ring-1 ring-emerald-500/25',
+                        clickable: activeTab === 'MY_PRODUCTS' || Boolean(selectedDirectoryMember)
+                    },
+                    {
+                        key: 'ACTIVE',
+                        label: 'Active / Ready',
+                        count: displayedStats.approved,
+                        icon: CheckCircle2,
+                        color: 'text-emerald-500',
+                        iconBg: 'bg-emerald-500/12 text-emerald-500 border-emerald-500/25',
+                        active: 'border-emerald-500/60 bg-emerald-500/[0.07] ring-1 ring-emerald-500/25',
+                        clickable: activeTab === 'MY_PRODUCTS' || Boolean(selectedDirectoryMember)
+                    },
+                    {
+                        key: 'PENDING_APPROVAL',
+                        label: 'Pending Review',
+                        count: displayedStats.pendingApproval,
+                        icon: Clock,
+                        color: 'text-amber-500',
+                        iconBg: 'bg-amber-500/12 text-amber-500 border-amber-500/25',
+                        active: 'border-amber-500/60 bg-amber-500/[0.07] ring-1 ring-amber-500/25',
+                        clickable: false
+                    },
+                    {
+                        key: 'REJECTED',
+                        label: 'Rejected',
+                        count: displayedStats.rejected,
+                        icon: XCircle,
+                        color: 'text-rose-500',
+                        iconBg: 'bg-rose-500/12 text-rose-500 border-rose-500/25',
+                        active: 'border-rose-500/60 bg-rose-500/[0.07] ring-1 ring-rose-500/25',
+                        clickable: false
+                    },
+                    {
+                        key: 'PRODUCTS',
+                        label: 'Products Covered',
+                        count: displayedStats.products?.length || 0,
+                        icon: Layers,
+                        color: 'text-foreground',
+                        iconBg: 'bg-purple-500/12 text-purple-500 border-purple-500/25',
+                        active: 'border-purple-500/60 bg-purple-500/[0.07] ring-1 ring-purple-500/25',
+                        clickable: false,
+                        spanFullOnMobile: true
+                    }
+                ].map((tile) => {
+                    const Icon = tile.icon;
+                    const isSelected = tile.clickable && statusFilter === tile.key;
+                    return (
+                        <button
+                            type="button"
+                            key={tile.key}
+                            onClick={() => {
+                                if (tile.clickable) setStatusFilter(tile.key);
+                            }}
+                            className={`text-left rounded-2xl border p-3.5 lg:p-3 xl:p-4 flex flex-col justify-between gap-2.5 transition-all duration-200 overflow-hidden ${
+                                tile.spanFullOnMobile ? 'col-span-2 sm:col-span-1' : ''
+                            } ${tile.clickable ? 'cursor-pointer' : 'cursor-default'} ${
+                                isSelected
+                                    ? `${tile.active} shadow-sm`
+                                    : 'border-border/70 bg-card/85 hover:border-border hover:bg-card'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                                <span className="text-[10px] xl:text-[11px] font-semibold uppercase tracking-normal xl:tracking-wide text-muted-foreground whitespace-nowrap">
+                                    {tile.label}
+                                </span>
+                                <div className={`h-6 w-6 xl:h-7 xl:w-7 rounded-lg border flex items-center justify-center shrink-0 ${tile.iconBg}`}>
+                                    <Icon className="h-3 w-3 xl:h-3.5 xl:w-3.5" />
+                                </div>
+                            </div>
+                            <p className={`text-2xl font-bold tabular-nums leading-none ${tile.color}`}>
+                                {tile.count}
+                            </p>
+                        </button>
+                    );
+                })}
             </div>
 
             {/* Back Button if Inspecting a Directory Member */}
             {selectedDirectoryMember && (
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-3 text-xs text-emerald-300 font-medium">
+                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
                     <div className="flex items-center gap-2">
                         <Eye className="w-4 h-4 shrink-0" />
                         <span>
@@ -795,10 +913,11 @@ const KnowledgeAdmin = () => {
                         </span>
                     </div>
                     <Button 
+                        type="button"
                         variant="outline" 
                         size="sm" 
                         onClick={() => setSelectedDirectoryMember(null)}
-                        className="h-8 text-xs border-emerald-500/30 bg-zinc-950/60 hover:bg-zinc-900 text-emerald-200"
+                        className="h-8 text-xs border-emerald-500/35 bg-background/70 hover:bg-muted text-foreground hover:scale-100"
                     >
                         ← Return to Directory
                     </Button>
@@ -812,32 +931,32 @@ const KnowledgeAdmin = () => {
                 <div className="space-y-5">
 
                     {/* Filter, Search & Add Context Toolbar */}
-                    <div className="rounded-2xl border border-white/10 bg-zinc-900/50 p-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 flex-1 flex-wrap">
+                    <div className="rounded-2xl border border-border/70 bg-card/85 backdrop-blur-sm p-3.5 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 flex-1 flex-wrap">
                             <div className="relative flex-1 min-w-[220px]">
-                                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+                                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                                 <Input
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
                                     placeholder="Search product name, ID, or specification..."
-                                    className="pl-9 h-9 text-xs bg-zinc-950/70 border-white/10 focus-visible:ring-emerald-500/40"
+                                    className="pl-9 h-9 text-xs bg-background/70 border-border/70 rounded-xl focus-visible:ring-emerald-500/40"
                                 />
                             </div>
 
                             <Select value={productFilter} onValueChange={setProductFilter}>
-                                <SelectTrigger className="w-[155px] h-9 text-xs bg-zinc-950/70 border-white/10">
+                                <SelectTrigger className="w-[165px] h-9 text-xs bg-background/70 border-border/70 rounded-xl">
                                     <SelectValue placeholder="All Products" />
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="ALL">All Products</SelectItem>
-                                    {STANDARD_PRODUCTS.map(p => (
+                                    {availableFilterProducts.map(p => (
                                         <SelectItem key={p.id} value={p.id}>{p.id}</SelectItem>
                                     ))}
                                 </SelectContent>
                             </Select>
 
                             <Select value={statusFilter} onValueChange={setStatusFilter}>
-                                <SelectTrigger className="w-[155px] h-9 text-xs bg-zinc-950/70 border-white/10">
+                                <SelectTrigger className="w-[155px] h-9 text-xs bg-background/70 border-border/70 rounded-xl">
                                     <SelectValue placeholder="All Statuses" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -855,14 +974,15 @@ const KnowledgeAdmin = () => {
                                     <Tooltip>
                                         <TooltipTrigger asChild>
                                             <Button
+                                                type="button"
                                                 variant="outline"
                                                 size="sm"
                                                 onClick={() => handleCopyAIPrompt(productFilter !== 'ALL' ? productFilter : undefined)}
-                                                className="h-9 px-3 gap-1.5 text-xs font-medium border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200"
+                                                className="h-9 px-3.5 gap-1.5 text-xs font-medium rounded-xl border-border/80 bg-background/70 hover:bg-muted text-foreground hover:scale-100 whitespace-nowrap"
                                                 title="Copy prompt for Agentic IDE"
                                             >
-                                                {copiedPrompt ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                                                Copy AI Prompt
+                                                {copiedPrompt ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                                                <span>Copy AI Prompt</span>
                                             </Button>
                                         </TooltipTrigger>
                                         <TooltipContent side="top" className="text-xs max-w-xs">
@@ -872,11 +992,14 @@ const KnowledgeAdmin = () => {
                                 </TooltipProvider>
 
                                 <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
                                     onClick={() => handleOpenAddContext(productFilter !== 'ALL' ? productFilter : 'BHIV', selectedDirectoryMember)}
-                                    className="h-9 px-4 gap-1.5 text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-md shadow-emerald-500/20"
+                                    className="h-9 px-4 gap-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 shadow-sm hover:scale-100 whitespace-nowrap"
                                 >
                                     <Plus className="w-4 h-4" />
-                                    Add Context
+                                    <span>Add Context</span>
                                 </Button>
                             </div>
                         )}
@@ -884,7 +1007,7 @@ const KnowledgeAdmin = () => {
 
                     {/* Product Cards Grid */}
                     {paginatedContexts.length === 0 ? (
-                        <Card className="border-dashed border-2 border-border/80 p-12 text-center bg-card/50 rounded-2xl">
+                        <Card className="border-dashed border-2 border-border/80 p-12 text-center bg-card/60 rounded-2xl">
                             <div className="w-12 h-12 rounded-full bg-muted mx-auto flex items-center justify-center text-muted-foreground mb-3">
                                 <BookOpen className="w-6 h-6" />
                             </div>
@@ -895,7 +1018,13 @@ const KnowledgeAdmin = () => {
                                     : "You have not registered contexts for any product yet. Register your technical context to ground Parikshak task evaluations."}
                             </p>
                             {(!selectedDirectoryMember || isAdmin) && (
-                                <Button size="sm" onClick={() => handleOpenAddContext('BHIV', selectedDirectoryMember)} className="gap-1.5 text-xs">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleOpenAddContext('BHIV', selectedDirectoryMember)}
+                                    className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border-emerald-500/70 rounded-xl hover:scale-100"
+                                >
                                     <Plus className="w-3.5 h-3.5" />
                                     {selectedDirectoryMember ? `Add Context for ${selectedDirectoryMember.name}` : 'Add Your First Product Context'}
                                 </Button>
@@ -909,23 +1038,23 @@ const KnowledgeAdmin = () => {
                                 return (
                                     <Card
                                         key={cardKey}
-                                        className="border border-white/10 bg-zinc-900/80 backdrop-blur-sm rounded-2xl flex flex-col justify-between shadow-xl hover:border-emerald-500/40 transition-all overflow-hidden"
+                                        className="border border-border/70 bg-card/90 backdrop-blur-sm rounded-2xl flex flex-col justify-between shadow-sm hover:border-emerald-500/45 transition-all overflow-hidden"
                                     >
                                         <div className="h-1 w-full bg-gradient-to-r from-emerald-500/80 via-teal-400/50 to-transparent" />
-                                        <CardHeader className="px-5 py-4 border-b border-white/10 bg-white/[0.02]">
+                                        <CardHeader className="px-5 py-4 border-b border-border/60 bg-muted/25">
                                             <div className="flex items-start justify-between gap-3">
                                                 <div className="flex items-start gap-3 min-w-0 flex-1">
-                                                    <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0 mt-0.5">
+                                                    <div className="p-2 rounded-lg bg-emerald-500/12 border border-emerald-500/25 text-emerald-500 shrink-0 mt-0.5">
                                                         <Layers className="w-4 h-4" />
                                                     </div>
                                                     <div className="min-w-0 flex-1">
                                                         <div className="flex items-center gap-2 flex-wrap">
-                                                            <span className="font-black text-base tracking-tight text-foreground">{ctx.productId}</span>
-                                                            <Badge variant="secondary" className="text-[11px] font-mono py-0.5 px-2 bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                                            <span className="font-bold text-base tracking-tight text-foreground">{ctx.productId}</span>
+                                                            <Badge variant="outline" className="text-[11px] font-mono py-0.5 px-2 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300 border-emerald-500/30">
                                                                 {ctx.version || 'v1.0'}
                                                             </Badge>
                                                         </div>
-                                                        <h4 className="text-xs text-zinc-400 font-medium mt-1 truncate">
+                                                        <h4 className="text-xs text-muted-foreground font-medium mt-1 truncate">
                                                             {ctx.productName || ctx.productId}
                                                         </h4>
                                                     </div>
@@ -936,57 +1065,59 @@ const KnowledgeAdmin = () => {
 
                                         <CardContent className="px-5 py-4 space-y-3.5 flex-1 text-xs">
                                             {(ctx.status === 'ACTIVE' || ctx.status === 'APPROVED') && (
-                                                <div className="px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 flex items-center justify-between gap-2 text-[11px] font-medium">
+                                                <div className="px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 text-[11px] font-medium">
                                                     <span className="flex items-center gap-1.5">
                                                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                                         Active &amp; Ready for Parikshak
                                                     </span>
-                                                    <span className="text-zinc-400 font-mono shrink-0">
+                                                    <span className="text-muted-foreground font-mono shrink-0">
                                                         Updated {ctx.updatedAt ? new Date(ctx.updatedAt).toLocaleDateString() : 'Active'}
                                                     </span>
                                                 </div>
                                             )}
 
                                             {ctx.summary && (
-                                                <div className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-zinc-300">
-                                                    <span className="text-zinc-500 font-semibold mr-1.5">Summary:</span>
+                                                <div className="px-3 py-2 rounded-lg bg-muted/35 border border-border/60 text-[11px] text-foreground/85 leading-relaxed">
+                                                    <span className="text-muted-foreground font-semibold mr-1.5">Summary:</span>
                                                     {ctx.summary}
                                                 </div>
                                             )}
 
                                             <div className="space-y-2">
-                                                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400 font-medium">
+                                                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground font-medium">
                                                     <div className="flex items-center gap-2">
-                                                        <span className="uppercase tracking-wider text-[10px] font-semibold text-zinc-400">
+                                                        <span className="uppercase tracking-wider text-[10px] font-semibold">
                                                             Grounding Specification
                                                         </span>
-                                                        <span className="text-[10px] font-mono text-zinc-500">
+                                                        <span className="text-[10px] font-mono">
                                                             ({(ctx.content || '').length} chars)
                                                         </span>
                                                     </div>
                                                     <div className="flex items-center gap-1.5">
                                                         <Button
-                                                            size="xs"
+                                                            type="button"
+                                                            size="sm"
                                                             variant="ghost"
                                                             onClick={() => setExpandedCardId(isExpanded ? null : cardKey)}
-                                                            className="h-6 text-[11px] gap-1 px-2 text-zinc-300 hover:text-white hover:bg-white/10"
+                                                            className="h-7 text-[11px] gap-1 px-2 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg hover:scale-100"
                                                         >
                                                             <Eye className="w-3 h-3" />
                                                             {isExpanded ? 'Compact' : 'Expand'}
                                                         </Button>
                                                         <Button
-                                                            size="xs"
+                                                            type="button"
+                                                            size="sm"
                                                             variant="ghost"
                                                             onClick={() => handleCopy(ctx.content, ctx.contextId)}
-                                                            className="h-6 text-[11px] gap-1 px-2 text-zinc-300 hover:text-white hover:bg-white/10"
+                                                            className="h-7 text-[11px] gap-1 px-2 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg hover:scale-100"
                                                         >
-                                                            {copiedId === ctx.contextId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                                            {copiedId === ctx.contextId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                                                             {copiedId === ctx.contextId ? 'Copied' : 'Copy'}
                                                         </Button>
                                                     </div>
                                                 </div>
                                                 <div
-                                                    className={`p-3.5 rounded-xl bg-zinc-950/80 border border-white/10 text-[12px] text-zinc-200 font-mono leading-relaxed overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words [color-scheme:dark] scrollbar-thin transition-all ${
+                                                    className={`p-3.5 rounded-xl bg-muted/45 dark:bg-zinc-950/75 border border-border/70 text-[12px] text-foreground/90 font-mono leading-relaxed overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words custom-scrollbar transition-all ${
                                                         isExpanded ? 'max-h-[420px]' : 'max-h-52'
                                                     }`}
                                                 >
@@ -994,18 +1125,19 @@ const KnowledgeAdmin = () => {
                                                 </div>
                                             </div>
 
-                                            <div className="text-[11px] text-zinc-400 flex items-center justify-between pt-1 border-t border-white/5">
+                                            <div className="text-[11px] text-muted-foreground flex items-center justify-between pt-1.5 border-t border-border/50">
                                                 <span>Submitted: {ctx.submittedAt ? new Date(ctx.submittedAt).toLocaleDateString() : 'Recent'}</span>
                                                 <span className="font-mono">Versions: {ctx.versionHistory?.length || 1}</span>
                                             </div>
                                         </CardContent>
 
-                                        <CardFooter className="px-5 py-3 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2">
+                                        <CardFooter className="px-5 py-3 border-t border-border/60 bg-muted/20 flex flex-wrap items-center justify-between gap-2">
                                             <Button
+                                                type="button"
                                                 size="sm"
                                                 variant="ghost"
                                                 onClick={() => { setHistoryContext(ctx); setHistoryModalOpen(true); }}
-                                                className="h-8 px-2.5 text-xs gap-1.5 text-zinc-300 hover:text-white hover:bg-white/10 shrink-0"
+                                                className="h-8 px-2.5 text-xs gap-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg hover:scale-100 shrink-0"
                                             >
                                                 <History className="w-3.5 h-3.5" />
                                                 History ({ctx.versionHistory?.length || 1})
@@ -1015,19 +1147,21 @@ const KnowledgeAdmin = () => {
                                                 {(!selectedDirectoryMember || isAdmin) && (
                                                     <>
                                                         <Button
+                                                            type="button"
                                                             size="sm"
                                                             variant="outline"
                                                             onClick={() => handleOpenUpdateContext(ctx)}
-                                                            className="h-8 px-3 text-xs gap-1.5 border-white/15 bg-white/5 hover:bg-white/10 text-zinc-100"
+                                                            className="h-8 px-3 text-xs gap-1.5 border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
                                                         >
                                                             <Edit3 className="w-3.5 h-3.5" />
                                                             Update
                                                         </Button>
                                                         <Button
+                                                            type="button"
                                                             size="sm"
                                                             variant="ghost"
                                                             onClick={() => handleOpenDeleteModal(ctx)}
-                                                            className="h-8 px-3 text-xs gap-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 font-medium"
+                                                            className="h-8 px-3 text-xs gap-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-medium rounded-lg hover:scale-100"
                                                             title="Delete / Withdraw Context"
                                                         >
                                                             <Trash2 className="w-3.5 h-3.5" />
@@ -1049,11 +1183,12 @@ const KnowledgeAdmin = () => {
                             <span>Showing {paginatedContexts.length} of {filteredContexts.length} product contexts</span>
                             <div className="flex items-center gap-1.5">
                                 <Button
+                                    type="button"
                                     variant="outline"
                                     size="sm"
                                     onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
                                     disabled={currentPage === 1}
-                                    className="h-8 text-xs"
+                                    className="h-8 text-xs hover:scale-100"
                                 >
                                     Previous
                                 </Button>
@@ -1061,11 +1196,12 @@ const KnowledgeAdmin = () => {
                                     Page {currentPage} of {totalPages}
                                 </span>
                                 <Button
+                                    type="button"
                                     variant="outline"
                                     size="sm"
                                     onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
                                     disabled={currentPage === totalPages}
-                                    className="h-8 text-xs"
+                                    className="h-8 text-xs hover:scale-100"
                                 >
                                     Next
                                 </Button>
@@ -1078,15 +1214,18 @@ const KnowledgeAdmin = () => {
             {/* ========================================================================= */}
             {/* VIEW 2: GLOBAL ALL-MEMBERS DIRECTORY (ADMIN OVERVIEW & FULL CRUD)         */}
             {/* ========================================================================= */}
-            {activeTab === 'DIRECTORY' && !selectedDirectoryMember && (
+            {isAdmin && activeTab === 'DIRECTORY' && !selectedDirectoryMember && (
                 <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div>
-                            <h2 className="text-lg font-black text-foreground flex items-center gap-2">
-                                <Users className="w-5 h-5 text-primary" />
+                            <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
+                                <Users className="w-5 h-5 text-emerald-500" />
                                 All Members Directory
+                                <Badge variant="outline" className="text-[10px] font-mono border-border/70 text-muted-foreground">
+                                    {filteredDirectoryUsers.length}
+                                </Badge>
                             </h2>
-                            <p className="text-xs text-muted-foreground">
+                            <p className="text-xs text-muted-foreground mt-0.5">
                                 Lists every employee, their Parikshak context status, product IDs, and direct CRUD controls.
                             </p>
                         </div>
@@ -1096,89 +1235,99 @@ const KnowledgeAdmin = () => {
                                 value={directorySearch}
                                 onChange={(e) => setDirectorySearch(e.target.value)}
                                 placeholder="Search employee name, ID, email..."
-                                className="pl-9 h-9 text-xs"
+                                className="pl-9 h-9 text-xs bg-card/80 border-border/70 rounded-xl"
                             />
                         </div>
                     </div>
 
-                    <Card className="border-border bg-card overflow-hidden">
+                    <Card className="border border-border/70 bg-card/90 rounded-2xl shadow-sm overflow-hidden">
                         <div className="overflow-x-auto">
-                            <table className="w-full text-xs text-left">
-                                <thead className="bg-muted/40 text-muted-foreground border-b border-border font-medium">
+                            <table className="w-full text-xs text-left border-collapse">
+                                <thead className="bg-muted/45 text-muted-foreground border-b border-border/70 text-[11px] uppercase tracking-wider font-semibold">
                                     <tr>
-                                        <th className="p-3">Employee ID</th>
-                                        <th className="p-3">Employee Name</th>
-                                        <th className="p-3">Department</th>
-                                        <th className="p-3">Has Context</th>
-                                        <th className="p-3">Product IDs</th>
-                                        <th className="p-3 text-right">Actions</th>
+                                        <th className="px-4 py-3 whitespace-nowrap">Employee ID</th>
+                                        <th className="px-4 py-3 whitespace-nowrap">Employee Name</th>
+                                        <th className="px-4 py-3 whitespace-nowrap">Department</th>
+                                        <th className="px-4 py-3 whitespace-nowrap">Has Context</th>
+                                        <th className="px-4 py-3 whitespace-nowrap">Product IDs</th>
+                                        <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-border">
-                                    {filteredDirectoryUsers.map((u) => {
-                                        const count = u.contextCount || 0;
-                                        const prods = u.contextsByProduct ? Object.keys(u.contextsByProduct) : [];
-                                        return (
-                                            <tr key={u.id || u.employeeId} className="hover:bg-muted/20 transition-colors">
-                                                <td className="p-3 font-mono font-bold text-foreground">
-                                                    {u.canonicalEmployeeId || u.employeeId}
-                                                </td>
-                                                <td className="p-3">
-                                                    <div className="font-medium text-foreground">{u.name}</div>
-                                                    {u.email && <div className="text-[11px] text-muted-foreground">{u.email}</div>}
-                                                </td>
-                                                <td className="p-3 text-muted-foreground">
-                                                    {u.department}
-                                                </td>
-                                                <td className="p-3">
-                                                    {count > 0 ? (
-                                                        <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 text-[10px]">
-                                                            Yes ({count})
-                                                        </Badge>
-                                                    ) : (
-                                                        <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/30 text-[10px]">
-                                                            Missing
-                                                        </Badge>
-                                                    )}
-                                                </td>
-                                                <td className="p-3">
-                                                    <div className="flex items-center gap-1 flex-wrap">
-                                                        {prods.length > 0 ? (
-                                                            prods.map(p => (
-                                                                <Badge key={p} variant="secondary" className="text-[10px] py-0 px-1.5 font-mono">
-                                                                    {p}
-                                                                </Badge>
-                                                            ))
+                                <tbody className="divide-y divide-border/60">
+                                    {filteredDirectoryUsers.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={6} className="px-4 py-10 text-center text-muted-foreground text-xs">
+                                                No employees matched your search query.
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        filteredDirectoryUsers.map((u) => {
+                                            const count = u.contextCount || 0;
+                                            const prods = u.contextsByProduct ? Object.keys(u.contextsByProduct) : [];
+                                            return (
+                                                <tr key={u.id || u.employeeId} className="hover:bg-muted/30 transition-colors">
+                                                    <td className="px-4 py-3 font-mono font-bold text-foreground whitespace-nowrap">
+                                                        {u.canonicalEmployeeId || u.employeeId}
+                                                    </td>
+                                                    <td className="px-4 py-3 min-w-[180px]">
+                                                        <div className="font-semibold text-foreground">{u.name}</div>
+                                                        {u.email && <div className="text-[11px] text-muted-foreground">{u.email}</div>}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                                                        {u.department || "General"}
+                                                    </td>
+                                                    <td className="px-4 py-3 whitespace-nowrap">
+                                                        {count > 0 ? (
+                                                            <Badge variant="outline" className="bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[10px] font-semibold">
+                                                                Yes ({count})
+                                                            </Badge>
                                                         ) : (
-                                                            <span className="text-muted-foreground italic text-[11px]">None</span>
+                                                            <Badge variant="outline" className="bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/30 text-[10px] font-semibold">
+                                                                Missing
+                                                            </Badge>
                                                         )}
-                                                    </div>
-                                                </td>
-                                                <td className="p-3 text-right">
-                                                    <div className="flex items-center justify-end gap-1.5">
-                                                        <Button
-                                                            size="xs"
-                                                            variant="default"
-                                                            onClick={() => handleOpenAddContext('BHIV', u)}
-                                                            className="h-7 text-[11px] gap-1"
-                                                        >
-                                                            <Plus className="w-3 h-3" />
-                                                            Add
-                                                        </Button>
-                                                        <Button
-                                                            size="xs"
-                                                            variant="outline"
-                                                            onClick={() => setSelectedDirectoryMember(u)}
-                                                            className="h-7 text-[11px] gap-1"
-                                                        >
-                                                            <Eye className="w-3 h-3" />
-                                                            Manage ({count})
-                                                        </Button>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        <div className="flex items-center gap-1.5 flex-wrap max-w-[260px]">
+                                                            {prods.length > 0 ? (
+                                                                prods.map(p => (
+                                                                    <Badge key={p} variant="outline" className="text-[10px] py-0.5 px-2 font-mono bg-sky-500/10 text-sky-600 dark:text-sky-300 border-sky-500/30">
+                                                                        {p}
+                                                                    </Badge>
+                                                                ))
+                                                            ) : (
+                                                                <span className="text-muted-foreground italic text-[11px]">None</span>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                                                        <div className="inline-flex items-center justify-end gap-2">
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                onClick={() => handleOpenAddContext('BHIV', u)}
+                                                                className="h-7 px-2.5 text-[11px] font-semibold gap-1 bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100 shrink-0"
+                                                            >
+                                                                <Plus className="w-3.5 h-3.5" />
+                                                                <span>Add</span>
+                                                            </Button>
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="outline"
+                                                                onClick={() => setSelectedDirectoryMember(u)}
+                                                                className="h-7 px-2.5 text-[11px] font-medium gap-1 border-border/80 bg-background/80 hover:bg-muted text-foreground rounded-lg hover:scale-100 shrink-0"
+                                                            >
+                                                                <Eye className="w-3.5 h-3.5" />
+                                                                <span>Manage ({count})</span>
+                                                            </Button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
+                                    )}
                                 </tbody>
                             </table>
                         </div>
@@ -1226,9 +1375,9 @@ const KnowledgeAdmin = () => {
                                     <Button
                                         type="button"
                                         variant="outline"
-                                        size="xs"
+                                        size="sm"
                                         onClick={handleLoadSampleText}
-                                        className="h-7 text-[11px] gap-1.5 px-2.5 font-medium border-border hover:bg-muted/60"
+                                        className="h-7 text-[11px] gap-1.5 px-2.5 font-medium border-border hover:bg-muted/60 hover:scale-100"
                                         title="Load sample template text into the specification field"
                                     >
                                         <FileText className="w-3.5 h-3.5" />
@@ -1239,10 +1388,10 @@ const KnowledgeAdmin = () => {
                                             <TooltipTrigger asChild>
                                                 <Button
                                                     type="button"
-                                                    variant="secondary"
-                                                    size="xs"
+                                                    variant="outline"
+                                                    size="sm"
                                                     onClick={() => handleCopyAIPrompt()}
-                                                    className="h-7 text-[11px] gap-1.5 px-2.5 font-semibold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all shadow-xs"
+                                                    className="h-7 text-[11px] gap-1.5 px-2.5 font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border-emerald-500/30 transition-all hover:scale-100"
                                                     title="Copy context generation prompt for your Agentic IDE"
                                                 >
                                                     {copiedPrompt ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1330,9 +1479,9 @@ const KnowledgeAdmin = () => {
                                     <Button
                                         type="button"
                                         variant="ghost"
-                                        size="xs"
+                                        size="sm"
                                         onClick={handleLoadSampleText}
-                                        className="h-6 text-[10px] gap-1 px-1.5 text-muted-foreground hover:text-foreground"
+                                        className="h-6 text-[10px] gap-1 px-1.5 text-muted-foreground hover:text-foreground hover:scale-100"
                                         title="Load sample template text into the specification field"
                                     >
                                         <FileText className="w-3 h-3" />
@@ -1344,9 +1493,9 @@ const KnowledgeAdmin = () => {
                                                 <Button
                                                     type="button"
                                                     variant="ghost"
-                                                    size="xs"
+                                                    size="sm"
                                                     onClick={() => handleCopyAIPrompt()}
-                                                    className="h-6 text-[10px] gap-1 px-1.5 text-primary hover:text-primary font-medium"
+                                                    className="h-6 text-[10px] gap-1 px-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 font-medium hover:scale-100"
                                                     title="Copy context generation prompt for your Agentic IDE"
                                                 >
                                                     {copiedPrompt ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
@@ -1476,11 +1625,18 @@ const KnowledgeAdmin = () => {
                                 </div>
                                 <div className="flex items-center justify-between text-muted-foreground">
                                     <span>Product ID: <strong className="text-foreground">{contextToDelete.productId}</strong></span>
-                                    <Badge className={
-                                        contextToDelete.status === 'APPROVED' ? 'bg-emerald-600 text-white' :
-                                        contextToDelete.status === 'PENDING_APPROVAL' ? 'bg-amber-500 text-white' :
-                                        contextToDelete.status === 'REJECTED' ? 'bg-rose-500 text-white' : 'bg-slate-500 text-white'
-                                    }>
+                                    <Badge
+                                        variant="outline"
+                                        className={
+                                            contextToDelete.status === 'APPROVED' || contextToDelete.status === 'ACTIVE'
+                                                ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                                                : contextToDelete.status === 'PENDING_APPROVAL'
+                                                    ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                                                    : contextToDelete.status === 'REJECTED'
+                                                        ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                                                        : 'bg-muted text-muted-foreground border-border'
+                                        }
+                                    >
                                         {contextToDelete.status}
                                     </Badge>
                                 </div>
