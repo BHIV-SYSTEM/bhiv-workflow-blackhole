@@ -17,6 +17,7 @@ import {
 } from "../ui/dropdown-menu"
 import { MoreHorizontal, Eye, Edit, Trash, Loader2, Search, X } from 'lucide-react'
 import { TaskDetailsDialog } from "./task-details-dialog"
+import { ProductSelect } from "./ProductSelect"
 import { useToast } from "../../hooks/use-toast"
 import { api, API_URL, getAuthToken } from "../../lib/api"
 import { STANDARD_TASK_PRODUCTS, mergeAvailableProducts, fetchAvailableTaskProducts } from "../../lib/taskProducts"
@@ -146,22 +147,14 @@ function EditTaskDialog({ task, open, onOpenChange, onTaskUpdated }) {
             </div>
             <div className="space-y-2">
               <Label htmlFor="product" className="text-sm font-semibold text-foreground">Product Context</Label>
-              <Select
+              <ProductSelect
+                id="product"
                 value={formData.product || "BHIV"}
-                onValueChange={(value) => handleSelectChange("product", value)}
-              >
-                <SelectTrigger id="product" className="bg-background border-border/70 text-foreground rounded-xl shadow-sm">
-                  <SelectValue placeholder="Select product context" />
-                </SelectTrigger>
-                <SelectContent className="z-[70] bg-popover text-popover-foreground border-border/70 rounded-xl max-h-60 overflow-y-auto">
-                  {productOptions.map((prod) => (
-                    <SelectItem key={prod.id} value={prod.id}>
-                      <span className="font-mono font-semibold text-primary">{prod.id}</span>
-                      <span className="text-muted-foreground"> — {prod.name}</span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                onChange={(value) => handleSelectChange("product", value)}
+                options={productOptions}
+                triggerClassName="bg-background border-border/70 text-foreground rounded-xl shadow-sm"
+                contentClassName="z-[70] bg-popover text-popover-foreground border-border/70 rounded-xl max-h-60 overflow-y-auto"
+              />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import axios from "axios"
 import { Loader2, Package, Sparkles } from "lucide-react"
 import { API_URL, getAuthToken } from "@/lib/api"
-import { fetchAvailableTaskProducts, STANDARD_TASK_PRODUCTS } from "@/lib/taskProducts"
+import { normalizeProductCode } from "@/lib/taskProducts"
 import { useToast } from "@/hooks/use-toast"
 import {
   Dialog,
@@ -16,32 +16,24 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
+import { ProductSelect } from "./ProductSelect"
 
 export function EditTaskProductDialog({ open, onOpenChange, task, onProductUpdated }) {
   const { toast } = useToast()
-  const [availableProducts, setAvailableProducts] = useState(STANDARD_TASK_PRODUCTS)
   const [selectedProduct, setSelectedProduct] = useState("BHIV")
   const [isSaving, setIsSaving] = useState(false)
 
   useEffect(() => {
     if (!open || !task) return
-    const current = (task.product || task.productId || "BHIV").toString().trim().toUpperCase() || "BHIV"
+    const current = normalizeProductCode(task.product || task.productId || "BHIV") || "BHIV"
     setSelectedProduct(current)
-
-    const token = getAuthToken()
-    fetchAvailableTaskProducts({ apiUrl: API_URL, token }).then((list) => {
-      if (Array.isArray(list) && list.length > 0) {
-        const hasCurrent = list.some((p) => p.id === current)
-        setAvailableProducts(hasCurrent ? list : [...list, { id: current, name: current }])
-      }
-    })
   }, [open, task])
 
   const handleSave = async () => {
     if (!task?._id || !selectedProduct) return
-    const normalized = selectedProduct.trim().toUpperCase()
+    const normalized = normalizeProductCode(selectedProduct)
+    if (!normalized) return
     try {
       setIsSaving(true)
       const token = getAuthToken()
@@ -79,7 +71,7 @@ export function EditTaskProductDialog({ open, onOpenChange, task, onProductUpdat
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px] bg-card text-card-foreground border border-border/70 rounded-2xl shadow-2xl">
+      <DialogContent className="sm:max-w-[480px] bg-card text-card-foreground border border-border/70 rounded-2xl shadow-2xl">
         <DialogHeader>
           <div className="flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
@@ -88,7 +80,7 @@ export function EditTaskProductDialog({ open, onOpenChange, task, onProductUpdat
             <div>
               <DialogTitle className="text-base font-bold">Change Product Context</DialogTitle>
               <DialogDescription className="text-xs">
-                Assign the right product so Parikshak evaluates this task with the correct knowledge base.
+                Choose an existing product or add a custom product code for this task.
               </DialogDescription>
             </div>
           </div>
@@ -112,23 +104,12 @@ export function EditTaskProductDialog({ open, onOpenChange, task, onProductUpdat
               <Label htmlFor="task-product-select" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Product Context *
               </Label>
-              <Select value={selectedProduct} onValueChange={setSelectedProduct}>
-                <SelectTrigger id="task-product-select" className="h-10 rounded-xl bg-background/70 border-border/70">
-                  <SelectValue placeholder="Select product context" />
-                </SelectTrigger>
-                <SelectContent className="max-h-[260px]">
-                  {availableProducts.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold">{p.id}</span>
-                        {p.name && p.name !== p.id && (
-                          <span className="text-xs text-muted-foreground">— {p.name}</span>
-                        )}
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ProductSelect
+                id="task-product-select"
+                value={selectedProduct}
+                onChange={setSelectedProduct}
+                showContextStatus
+              />
               <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
                 <Sparkles className="h-3 w-3 text-emerald-500 shrink-0" />
                 Future submissions and Parikshak evaluations on this task will immediately use {selectedProduct}.
@@ -168,4 +149,3 @@ export function EditTaskProductDialog({ open, onOpenChange, task, onProductUpdat
     </Dialog>
   )
 }
-

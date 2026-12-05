@@ -30,7 +30,7 @@ import { useAuth } from "@/context/auth-context";
 import { formatDate } from "@/lib/dateFormat";
 import { getUserTasks } from "@/lib/user-api";
 import { isValidOrgEmail } from "@/lib/orgEmail";
-import { STANDARD_TASK_PRODUCTS } from "@/lib/taskProducts";
+import { ProductSelect } from "./ProductSelect";
 
 export function CreateTaskDialog({ open, onOpenChange, defaultAssignee = null, onTaskCreated }) {
   const { user } = useAuth();
@@ -617,28 +617,13 @@ export function CreateTaskDialog({ open, onOpenChange, defaultAssignee = null, o
                     <div className="h-1.5 w-1.5 rounded-full bg-primary shadow-lg shadow-primary/50"></div>
                     Product Context <span className="text-destructive ml-0.5">*</span>
                   </Label>
-                  <Select
+                  <ProductSelect
+                    id="task-product"
                     value={formData.product || "BHIV"}
-                    onValueChange={(val) => setFormData((prev) => ({ ...prev, product: val }))}
-                  >
-                    <SelectTrigger id="task-product" className="h-12 px-4 bg-background/70 border border-border/70 hover:border-border focus:border-primary focus:ring-4 focus:ring-primary/20 rounded-xl transition-all duration-200 text-base font-medium text-foreground">
-                      <SelectValue placeholder="Select target product..." />
-                    </SelectTrigger>
-                    <SelectContent className="bg-popover/95 backdrop-blur-xl border border-border/70 rounded-2xl shadow-2xl max-h-64 overflow-y-auto">
-                      {STANDARD_TASK_PRODUCTS.map((prod) => (
-                        <SelectItem
-                          key={prod.id}
-                          value={prod.id}
-                          className="my-1 mx-2 px-3 py-2.5 rounded-lg hover:bg-primary/15 cursor-pointer transition-all duration-200 font-medium text-foreground"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold font-mono text-primary">{prod.id}</span>
-                            <span className="text-muted-foreground">— {prod.name}</span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onChange={(val) => setFormData((prev) => ({ ...prev, product: val }))}
+                    triggerClassName="h-12 px-4 bg-background/70 border border-border/70 hover:border-border focus:border-primary focus:ring-4 focus:ring-primary/20 rounded-xl transition-all duration-200 text-base font-medium text-foreground"
+                    contentClassName="bg-popover/95 backdrop-blur-xl border border-border/70 rounded-2xl shadow-2xl max-h-64 overflow-y-auto"
+                  />
                 </div>
 
                 {/* Department and Assignee Row */}

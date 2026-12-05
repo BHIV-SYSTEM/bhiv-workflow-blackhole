@@ -49,6 +49,16 @@ export function detectProductFromText(text) {
   return /\bBHIV\b/i.test(raw) ? "BHIV" : null;
 }
 
+export function normalizeProductCode(raw) {
+  return (raw || "")
+    .toString()
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 32);
+}
+
 /**
  * Fetches dynamic product IDs from /knowledge/products and merges with STANDARD_TASK_PRODUCTS.
  */

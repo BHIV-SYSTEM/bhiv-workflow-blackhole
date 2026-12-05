@@ -635,6 +635,23 @@ router.get("/:id/tasks", auth, async (req, res) => {
       .limit(100) // Limit to 100 most recent tasks
       .lean() // Use lean for better performance
 
+    if (tasks.length > 0) {
+      const taskIds = tasks.map((t) => t._id)
+      const subs = await TaskSubmission.find({ task: { $in: taskIds } })
+        .sort({ createdAt: -1 })
+        .lean()
+      const latestSubByTaskId = new Map()
+      for (const s of subs) {
+        const key = String(s.task)
+        if (!latestSubByTaskId.has(key)) {
+          latestSubByTaskId.set(key, s)
+        }
+      }
+      for (const t of tasks) {
+        t.submission = latestSubByTaskId.get(String(t._id)) || null
+      }
+    }
+
     res.json(tasks)
   } catch (error) {
     console.error("Error fetching user tasks:", error)

@@ -22,6 +22,7 @@ import { Badge } from "../ui/badge";
 import { useToast } from "../../hooks/use-toast";
 import api, { API_URL, getAuthToken } from "@/lib/api";
 import { STANDARD_TASK_PRODUCTS, fetchAvailableTaskProducts, detectProductFromText } from "@/lib/taskProducts";
+import { ProductSelect } from "./ProductSelect";
 import {
   MessageSquare,
   ShieldAlert,
@@ -329,23 +330,14 @@ OBJECTIVE: Implement a workflow where every team member must register their assi
               </div>
 
               <div className="sm:col-span-2">
-                <Label className="text-xs text-foreground">Product Context *</Label>
-                <Select
+                <Label className="text-xs text-foreground mb-1 block">Product Context *</Label>
+                <ProductSelect
                   value={formData.product || "BHIV"}
-                  onValueChange={(val) => handleChange("product", val)}
-                >
-                  <SelectTrigger className="mt-1 bg-background border-border/70 text-xs rounded-xl">
-                    <SelectValue placeholder="Select target product..." />
-                  </SelectTrigger>
-                  <SelectContent className="bg-popover border-border/70 text-popover-foreground text-xs rounded-xl max-h-60 overflow-y-auto">
-                    {productOptions.map((prod) => (
-                      <SelectItem key={prod.id} value={prod.id} className="text-xs">
-                        <span className="font-mono font-semibold text-primary">{prod.id}</span>
-                        <span className="text-muted-foreground"> — {prod.name}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  onChange={(val) => handleChange("product", val)}
+                  options={productOptions}
+                  triggerClassName="mt-1 bg-background border-border/70 text-xs rounded-xl"
+                  contentClassName="bg-popover border-border/70 text-popover-foreground text-xs rounded-xl max-h-60 overflow-y-auto"
+                />
               </div>
 
               <div>

@@ -360,7 +360,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Loader2, Calendar, CheckCircle2, AlertCircle, Upload, X, Image as ImageIcon, MessageSquare, PlusCircle } from 'lucide-react';
 import { api, API_URL, getAuthToken } from "../lib/api";
-import { STANDARD_TASK_PRODUCTS } from "../lib/taskProducts";
+import { ProductSelect } from "../components/tasks/ProductSelect";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { useAuth } from "../context/auth-context";
@@ -827,22 +827,12 @@ function Progress() {
                       <Label htmlFor="whatsappProduct" className="text-xs font-semibold">
                         Product Context <span className="text-rose-500">*</span>
                       </Label>
-                      <Select
+                      <ProductSelect
+                        id="whatsappProduct"
                         value={whatsappProduct || "BHIV"}
-                        onValueChange={setWhatsappProduct}
-                      >
-                        <SelectTrigger id="whatsappProduct" className="h-9 bg-background">
-                          <SelectValue placeholder="Select target product..." />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {STANDARD_TASK_PRODUCTS.map((prod) => (
-                            <SelectItem key={prod.id} value={prod.id}>
-                              <span className="font-mono font-semibold">{prod.id}</span>
-                              <span className="text-muted-foreground"> — {prod.name}</span>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                        onChange={setWhatsappProduct}
+                        triggerClassName="h-9 bg-background"
+                      />
                     </div>
 
                     <div className="space-y-1.5">
