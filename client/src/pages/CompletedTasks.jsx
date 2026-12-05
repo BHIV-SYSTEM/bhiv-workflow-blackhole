@@ -68,6 +68,7 @@ const CompletedTasks = () => {
   const [parikshakModalOpen, setParikshakModalOpen] = useState(false)
   const [isEvaluating, setIsEvaluating] = useState(false)
   const [parikshakData, setParikshakData] = useState(null)
+  const [parikshakError, setParikshakError] = useState(null)
   const [evaluatingSubmission, setEvaluatingSubmission] = useState(null)
   const [parikshakStatus, setParikshakStatus] = useState("checking") // 'checking' | 'online' | 'offline'
 
@@ -100,6 +101,7 @@ const CompletedTasks = () => {
     setParikshakModalOpen(true)
     setIsEvaluating(true)
     setParikshakData(null)
+    setParikshakError(null)
 
     try {
       const token = getAuthToken()
@@ -111,9 +113,11 @@ const CompletedTasks = () => {
       setParikshakData(res.data)
     } catch (err) {
       console.error("Error evaluating submission via Parikshak:", err)
+      const errMsg = err.response?.data?.error || "Failed to run Parikshak evaluation engine."
+      setParikshakError(errMsg)
       toast({
         title: "Parikshak Evaluation Error",
-        description: err.response?.data?.error || "Failed to run Parikshak evaluation engine.",
+        description: errMsg,
         variant: "destructive",
       })
     } finally {
@@ -1251,8 +1255,18 @@ const [isReviewing, setIsReviewing] = useState(false)
         isOpen={parikshakModalOpen}
         onClose={() => setParikshakModalOpen(false)}
         loading={isEvaluating}
+        error={parikshakError}
         evaluationData={parikshakData}
         onApproveAndAssign={handleApproveAndAssignNext}
+        onManualReview={isAdmin ? () => {
+          setParikshakModalOpen(false);
+          if (evaluatingSubmission) {
+            openReviewDialog(evaluatingSubmission, evaluatingSubmission.task || null, {
+              status: "Approved",
+              feedback: "",
+            });
+          }
+        } : undefined}
         onReject={() => {
           setParikshakModalOpen(false);
           if (evaluatingSubmission) {

@@ -14,36 +14,132 @@ import {
   ShieldCheck,
   RefreshCw,
   Edit3,
-  Loader2
+  Loader2,
+  User
 } from "lucide-react";
+
+const cleanHeadingText = (text = "") =>
+  String(text || "")
+    .replace(/\*\*/g, "")
+    .replace(/^#+\s*/, "")
+    .trim();
+
+const renderInlineTokens = (text = "") => {
+  const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-foreground">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 mx-0.5 rounded bg-muted/80 border border-border/60 font-mono text-[11px] text-foreground"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+};
+
+const FormattedBrief = ({ text }) => {
+  if (!text) return null;
+  const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+
+  return (
+    <div className="space-y-1.5 text-xs text-foreground/90 leading-relaxed break-words [overflow-wrap:anywhere]">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) {
+          return <div key={idx} className="h-1" />;
+        }
+        if (/^[-*_]{3,}$/.test(line)) {
+          return <hr key={idx} className="border-border/60 my-2" />;
+        }
+        if (/^#{1,3}\s+/.test(line)) {
+          const heading = line.replace(/^#{1,3}\s+/, "");
+          return (
+            <h4
+              key={idx}
+              className="text-xs font-bold text-foreground pt-1 flex items-center gap-1.5"
+            >
+              {renderInlineTokens(heading)}
+            </h4>
+          );
+        }
+        if (/^[-*•]\s+/.test(line)) {
+          const itemText = line.replace(/^[-*•]\s+/, "");
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500/80 shrink-0" />
+              <span className="flex-1">{renderInlineTokens(itemText)}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineTokens(line)}</p>;
+      })}
+    </div>
+  );
+};
 
 const ParikshakModal = ({ 
   isOpen, 
   onClose, 
   loading, 
+  error = null,
   evaluationData, 
   onApproveAndAssign, 
-  onReject 
+  onReject,
+  onManualReview
 }) => {
   const [nextTitle, setNextTitle] = useState("");
   const [nextDesc, setNextDesc] = useState("");
   const [priority, setPriority] = useState("Medium");
   const [isEditingTask, setIsEditingTask] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen || !loading) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, loading]);
 
   useEffect(() => {
     if (evaluationData?.nextTask) {
-      setNextTitle(evaluationData.nextTask.title || "");
+      setNextTitle(cleanHeadingText(evaluationData.nextTask.title || ""));
       setNextDesc(evaluationData.nextTask.description || "");
       setPriority(evaluationData.nextTask.priority || "Medium");
+      setIsEditingTask(false);
     }
   }, [evaluationData]);
 
   if (!isOpen) return null;
 
   const isOffline = evaluationData?.isOffline || evaluationData?.result === "OFFLINE";
+  const hasError = Boolean(error && !evaluationData);
   const isPass = !isOffline && (evaluationData?.result === "PASS" || evaluationData?.status === "PASS");
   const score = evaluationData?.score !== undefined && evaluationData?.score !== null ? evaluationData.score : null;
+  const assigneeLabel = evaluationData?.assigneeName || "Employee";
+  const loadingStage =
+    elapsedSeconds < 5
+      ? "Connecting to Parikshak Engine..."
+      : elapsedSeconds < 18
+        ? "Analyzing deliverables & product context..."
+        : elapsedSeconds < 40
+          ? "Running deterministic code & test checks..."
+          : "Finalizing evaluation verdict & next task proposal...";
 
   const handleConfirmApproval = async () => {
     setSubmitting(true);
@@ -66,11 +162,11 @@ const ParikshakModal = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-card text-foreground w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden border border-border/70 max-h-[90vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="bg-card text-foreground w-full max-w-3xl rounded-2xl shadow-2xl overflow-hidden border border-border/70 max-h-[90vh] flex flex-col">
         
         {/* Header */}
-        <div className="px-6 py-4 border-b border-border/60 flex justify-between items-center bg-muted/35">
+        <div className="px-6 py-4 border-b border-border/60 flex justify-between items-center gap-3 bg-muted/35 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="p-2.5 bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 rounded-xl shrink-0">
               <Cpu size={20} className={loading ? "animate-pulse" : ""} />
@@ -78,38 +174,77 @@ const ParikshakModal = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground truncate">Parikshak Evaluation & Next Task</h2>
-                <Badge className={`text-[10px] uppercase font-bold ${isOffline ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35'}`}>
-                  {isOffline ? 'Service Offline' : 'AI Review'}
+                <Badge
+                  variant="outline"
+                  className={`text-[10px] uppercase font-bold px-2 py-0.5 ${
+                    hasError
+                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35'
+                      : isOffline
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                  }`}
+                >
+                  {hasError ? 'Error' : isOffline ? 'Service Offline' : 'AI Review'}
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground truncate">
-                {isOffline ? 'Parikshak AI service is offline. Please review candidate submission manually.' : 'Evaluation results & proposed follow-up task assignment for candidate'}
+                {hasError
+                  ? 'Evaluation request encountered an error. You can retry or review manually.'
+                  : isOffline
+                    ? 'Parikshak AI service is offline. Please review candidate submission manually.'
+                    : 'Evaluation results & proposed follow-up task assignment for candidate'}
               </p>
             </div>
           </div>
           <button 
+            type="button"
             onClick={onClose}
-            disabled={loading || submitting}
-            className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-muted transition-colors disabled:opacity-50"
+            disabled={submitting}
+            title={loading ? "Close modal" : "Close"}
+            className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-muted transition-colors disabled:opacity-50 shrink-0"
           >
             <X size={20} />
           </button>
         </div>
 
         {/* Body Content */}
-        <div className="p-6 pb-7 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0 custom-scrollbar">
 
           {/* Loading State */}
           {loading ? (
-            <div className="py-14 text-center space-y-4">
-              <div className="inline-flex items-center justify-center relative p-3 bg-emerald-500/15 rounded-full border border-emerald-500/30 shadow-inner">
-                <Loader2 className="h-12 w-12 text-emerald-500 animate-spin" />
-                <Sparkles className="absolute inset-0 m-auto text-emerald-400 animate-pulse" size={20} />
+            <div className="py-12 px-4 text-center space-y-5">
+              <div className="inline-flex items-center justify-center relative p-3.5 bg-emerald-500/12 rounded-full border border-emerald-500/30 shadow-inner">
+                <Loader2
+                  data-spinner="true"
+                  className="h-12 w-12 text-emerald-500 animate-spin"
+                />
+                <Sparkles className="absolute inset-0 m-auto text-emerald-400" size={18} />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <h3 className="text-base font-extrabold text-foreground">Running Parikshak Evaluation Engine...</h3>
-                <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  Parsing deliverables, running deterministic checks, and generating recommended Next Task for candidate...
+                <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  {loadingStage}
+                </p>
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  Elapsed: {elapsedSeconds}s (repo clone & deterministic checks may take up to 1–2 min)
+                </p>
+              </div>
+              <div className="max-w-xs mx-auto h-1.5 rounded-full bg-muted overflow-hidden border border-border/50">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 rounded-full transition-all duration-700"
+                  style={{ width: `${Math.min(92, Math.max(12, elapsedSeconds * 2.5))}%` }}
+                />
+              </div>
+            </div>
+          ) : hasError ? (
+            <div className="py-8 px-6 bg-rose-500/[0.06] rounded-2xl border border-rose-500/30 text-center space-y-4 shadow-sm">
+              <div className="inline-flex items-center justify-center p-3 bg-rose-500/15 rounded-2xl border border-rose-500/30 text-rose-500">
+                <XCircle size={30} />
+              </div>
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <h3 className="text-base font-bold text-foreground">Parikshak Evaluation Failed</h3>
+                <p className="text-xs text-muted-foreground leading-relaxed break-words">
+                  {error}
                 </p>
               </div>
             </div>
@@ -125,7 +260,7 @@ const ParikshakModal = ({
                   The automated evaluation service is currently unreachable. AI scoring, failure reasons, recommendations, and next-task proposals are unavailable.
                 </p>
                 <div className="p-3 bg-amber-500/10 rounded-xl border border-amber-500/30 text-amber-700 dark:text-amber-200 text-xs font-medium">
-                  Candidate: <strong className="text-foreground">{evaluationData?.assigneeName || "Employee"}</strong> • Manual admin review is required.
+                  Candidate: <strong className="text-foreground">{assigneeLabel}</strong> • Manual admin review is required.
                 </div>
               </div>
             </div>
@@ -134,7 +269,7 @@ const ParikshakModal = ({
             <>
               {/* Evaluation Header Stats */}
               <div className="p-4 bg-muted/35 rounded-xl border border-border/60 space-y-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`p-2.5 rounded-xl border shrink-0 ${
                       isPass ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30' :
@@ -153,7 +288,7 @@ const ParikshakModal = ({
                         }`}>
                           {evaluationData.result || "PASS"}
                         </span>
-                        <span className="text-xs text-muted-foreground truncate">• Candidate: <strong className="text-foreground">{evaluationData.assigneeName || "Employee"}</strong></span>
+                        <span className="text-xs text-muted-foreground">• Candidate: <strong className="text-foreground">{assigneeLabel}</strong></span>
                       </div>
                     </div>
                   </div>
@@ -187,13 +322,11 @@ const ParikshakModal = ({
                     <ThumbsUp className="h-4 w-4 shrink-0" />
                     <span>What was done well</span>
                   </div>
-                  <p className="text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                    {evaluationData.doneWell}
-                  </p>
+                  <FormattedBrief text={evaluationData.doneWell} />
                 </div>
               )}
 
-              {/* Missing work / Recommendations */}
+              {/* Missing work / Feedback */}
               {evaluationData.missingWork && evaluationData.missingWork !== "None" && (
                 <div className={`rounded-xl p-3.5 border ${
                   evaluationData.result === 'FAIL'
@@ -208,9 +341,7 @@ const ParikshakModal = ({
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>Missing Work / Feedback</span>
                   </div>
-                  <p className="text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                    {evaluationData.missingWork}
-                  </p>
+                  <FormattedBrief text={evaluationData.missingWork} />
                 </div>
               )}
 
@@ -220,9 +351,7 @@ const ParikshakModal = ({
                     <Lightbulb className="h-4 w-4 shrink-0" />
                     <span>Recommendations & Readiness</span>
                   </div>
-                  <p className="text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                    {evaluationData.recommendations}
-                  </p>
+                  <FormattedBrief text={evaluationData.recommendations} />
                 </div>
               )}
 
@@ -232,7 +361,7 @@ const ParikshakModal = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Rocket className="h-4 w-4 text-emerald-500" />
+                    <Rocket className="h-4 w-4 text-emerald-500 shrink-0" />
                     <span className="text-xs font-bold text-foreground uppercase tracking-wider">Proposed Next Task</span>
                   </div>
                   <button 
@@ -260,7 +389,7 @@ const ParikshakModal = ({
                       <div>
                         <label className="text-[11px] font-semibold text-muted-foreground block mb-1">Description & Requirements</label>
                         <textarea 
-                          rows={4}
+                          rows={5}
                           value={nextDesc}
                           onChange={(e) => setNextDesc(e.target.value)}
                           className="w-full bg-background/70 border border-border/70 rounded-lg px-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-primary"
@@ -282,20 +411,21 @@ const ParikshakModal = ({
                     </div>
                   ) : (
                     <>
-                      <div className="flex justify-between items-start gap-2">
-                        <div>
-                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] uppercase font-bold mb-1.5">
-                            Assignee: {evaluationData.assigneeName || "Employee"}
-                          </Badge>
-                          <h3 className="text-sm font-bold text-foreground leading-snug">{nextTitle || "Phase 2 Next Task"}</h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-semibold">
+                          <User className="h-3.5 w-3.5 shrink-0" />
+                          <span>Assignee: {assigneeLabel}</span>
                         </div>
-                        <Badge variant="outline" className="text-[10px] border-border/70 text-muted-foreground shrink-0">
+                        <Badge variant="outline" className="text-[11px] border-border/70 bg-muted/40 text-foreground shrink-0">
                           Priority: {priority}
                         </Badge>
                       </div>
-                      <p className="text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] bg-card/80 p-3 rounded-lg border border-border/60">
-                        {nextDesc}
-                      </p>
+                      <h3 className="text-sm font-bold text-foreground leading-snug">
+                        {cleanHeadingText(nextTitle) || "Phase 2 Next Task"}
+                      </h3>
+                      <div className="bg-card/85 p-3.5 rounded-lg border border-border/60 max-h-60 overflow-y-auto custom-scrollbar">
+                        <FormattedBrief text={nextDesc} />
+                      </div>
                     </>
                   )}
                 </div>
@@ -305,9 +435,18 @@ const ParikshakModal = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 border-t border-border/60 bg-muted/40 flex flex-wrap items-center justify-between gap-3">
-          {isOffline ? (
-            <div className="w-full flex justify-end">
+        <div className="px-6 py-4 border-t border-border/60 bg-muted/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          {isOffline || hasError ? (
+            <div className="w-full flex flex-wrap items-center justify-end gap-2">
+              {onManualReview && (
+                <Button
+                  type="button"
+                  onClick={onManualReview}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 rounded-xl"
+                >
+                  Switch to Manual Review
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -334,7 +473,7 @@ const ParikshakModal = ({
                   type="button"
                   variant="outline"
                   onClick={onClose}
-                  disabled={loading || submitting}
+                  disabled={submitting}
                   className="border-border/70 text-muted-foreground hover:text-foreground text-xs font-medium rounded-xl"
                 >
                   Cancel
@@ -346,7 +485,7 @@ const ParikshakModal = ({
                   className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-emerald-600/20 flex items-center gap-1.5 px-5"
                 >
                   {submitting ? (
-                    <RefreshCw size={14} className="animate-spin" />
+                    <RefreshCw data-spinner="true" size={14} className="animate-spin" />
                   ) : (
                     <ShieldCheck size={16} />
                   )}

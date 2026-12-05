@@ -368,15 +368,18 @@ body.sidebar-open {
 
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *:not([data-spinner="true"]) {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 
   .animate-pulse,
-  .animate-spin,
   .animate-bounce {
+    animation: none !important;
+  }
+
+  .animate-spin:not([data-spinner="true"]) {
     animation: none !important;
   }
 }
