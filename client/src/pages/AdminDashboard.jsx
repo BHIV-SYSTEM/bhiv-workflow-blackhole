@@ -72,8 +72,10 @@ const AdminDashboard = () => {
   // Radix <Tabs onValueChange>, crashing the page ("_a.call is not a function").
   const [activeTab, setActiveTab] = useState("departments")
   
-  // Check if user is Admin or Manager
-  const isAdminOrManager = currentUser && (currentUser.role === "Admin" || currentUser.role === "Manager")
+  // Check if user is Admin or Manager (case-insensitive: the seeded admin
+  // user has role "admin", while registration creates "Admin").
+  const adminRoleLabel = String(currentUser?.role || "").trim().toLowerCase()
+  const isAdminOrManager = Boolean(currentUser) && (adminRoleLabel === "admin" || adminRoleLabel === "manager")
   
   // Debug: Log user role
   useEffect(() => {

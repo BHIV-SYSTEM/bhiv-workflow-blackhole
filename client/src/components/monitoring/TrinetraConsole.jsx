@@ -29,6 +29,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
@@ -148,9 +149,8 @@ export function TrinetraConsole({
 } = {}) {
   const { toast } = useToast();
   const { user: currentUser } = useAuth();
-  // Policy edits, rule runs, alert triage and exports are Admin-only;
-  // Managers get a read-only view of the same data.
-  const canManage = currentUser?.role === 'Admin';
+  // Admins and Managers are allowed by the server to manage the shared policy.
+  const canManage = ['Admin', 'Manager'].includes(currentUser?.role);
 
   const [range, setRange] = useState('daily');
   const [date, setDate] = useState(todayString);
@@ -408,6 +408,16 @@ const liveTimer = useRef(null);
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const updateConfigField = (section, field, value) => {
+    setConfig((previous) => ({
+      ...previous,
+      [section]: {
+        ...previous?.[section],
+        [field]: value
+      }
+    }));
   };
 
   /* ------------------------------ derived ------------------------------ */
@@ -1021,26 +1031,73 @@ const liveTimer = useRef(null);
                   <CardTitle className="text-sm font-bold flex items-center justify-between">
                     <span>Screenshot policy</span>
                     <Badge variant="outline" className="text-[10px]">
-                      permanently disabled
+                      source: {config.source || 'defaults'}
                     </Badge>
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-2">
+                <CardContent className="space-y-4">
                   <p className="text-xs text-muted-foreground">
-                    Screen capture is switched off in the desktop agent and in this console. Mode, interval, capture
-                    rate, dedupe, retention and idle-capture controls are unavailable because no screen frame is ever
-                    taken, uploaded or stored.
+                    Configure the agent capture schedule and retention policy. Privacy-protected apps remain blocked regardless of these settings.
                   </p>
-                  <p className="text-xs text-muted-foreground">
-                    Activity duration monitoring stays on: who is working, on which application, for how long.
-                  </p>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Mode</Label>
+                      <Select value={config.screenshot.mode} onValueChange={(value) => updateConfigField('screenshot', 'mode', value)} disabled={!canManage}>
+                        <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="intelligent">Intelligent (violations only)</SelectItem>
+                          <SelectItem value="periodic">Periodic only</SelectItem>
+                          <SelectItem value="both">Both</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Screenshot duration (minutes)</Label>
+                      <Input type="number" min={1} max={240} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.interval_minutes} onChange={(event) => updateConfigField('screenshot', 'interval_minutes', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Random delay (minutes)</Label>
+                      <Input type="number" min={0} max={60} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.jitter_minutes} onChange={(event) => updateConfigField('screenshot', 'jitter_minutes', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Maximum captures / hour</Label>
+                      <Input type="number" min={1} max={60} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.max_per_hour} onChange={(event) => updateConfigField('screenshot', 'max_per_hour', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Duplicate-frame threshold (0–64)</Label>
+                      <Input type="number" min={0} max={64} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.dedupe_distance} onChange={(event) => updateConfigField('screenshot', 'dedupe_distance', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Retention (days)</Label>
+                      <Input type="number" min={1} max={365} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.retention_days} onChange={(event) => updateConfigField('screenshot', 'retention_days', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">JPEG quality (30–95)</Label>
+                      <Input type="number" min={30} max={95} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.jpeg_quality} onChange={(event) => updateConfigField('screenshot', 'jpeg_quality', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Windows per capture</Label>
+                      <Input type="number" min={1} max={20} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.max_windows_per_capture} onChange={(event) => updateConfigField('screenshot', 'max_windows_per_capture', Number(event.target.value))} />
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-border p-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div><p className="text-xs font-semibold">Capture while idle</p><p className="text-[10px] text-muted-foreground">Include idle desktop time.</p></div>
+                        <Switch checked={config.screenshot.capture_when_idle === true} disabled={!canManage} onCheckedChange={(checked) => updateConfigField('screenshot', 'capture_when_idle', checked)} />
+                      </div>
+                      <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
+                        <div><p className="text-xs font-semibold">Capture app windows</p><p className="text-[10px] text-muted-foreground">Include visible top-level windows.</p></div>
+                        <Switch checked={config.screenshot.capture_windows === true} disabled={!canManage} onCheckedChange={(checked) => updateConfigField('screenshot', 'capture_windows', checked)} />
+                      </div>
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
 
               <div className="flex items-center justify-between gap-3">
+                <p className="text-[11px] text-muted-foreground">Changes apply when the desktop agent next refreshes its policy.</p>
                 <Button size="sm" className="h-9 text-xs font-semibold" onClick={handleSaveConfig} disabled={savingConfig || !canManage}>
                   {savingConfig ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
-                  {canManage ? 'Save policy' : 'Admin only'}
+                  {canManage ? 'Save policy' : 'Admin or Manager only'}
                 </Button>
               </div>
             </>

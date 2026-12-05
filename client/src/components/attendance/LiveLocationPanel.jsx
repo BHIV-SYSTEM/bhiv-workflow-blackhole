@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import axios from 'axios';
 import { MapPin, Navigation, RefreshCw, Users } from 'lucide-react';
-import api from '@/lib/api';
+import { API_URL, getAuthToken } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,8 +28,16 @@ export default function LiveLocationPanel() {
   const loadLocations = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
     try {
-      const response = await api.get('/attendance/live');
-      const payload = response?.data || response || {};
+      const token = getAuthToken();
+      const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
+      const response = await axios.get(`${API_URL}/attendance/live`, {
+        headers: {
+          'x-auth-token': token,
+          Authorization: `Bearer ${token}`,
+          ...(branch && branch !== 'all' ? { 'x-branch': branch } : {})
+        }
+      });
+      const payload = response.data || {};
       if (!payload.success) throw new Error(payload.message || payload.error || 'Unable to load live locations');
       setRecords(payload.data?.attendance || []);
       setUpdatedAt(new Date());

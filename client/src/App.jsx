@@ -87,7 +87,8 @@ function PageLoader() {
 
 function AppContent() {
   const { user, loading } = useAuth();
-  const isAdmin = user?.role === "Admin";
+  // Case-insensitive: DBs seeded with lowercase "admin" are the same role.
+  const isAdmin = String(user?.role || "").trim().toLowerCase() === "admin";
   const isProcurementAgent = user?.role === "Procurement Agent";
   const isTester = user?.role === "Tester";
 

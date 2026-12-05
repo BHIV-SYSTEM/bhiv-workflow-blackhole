@@ -22,7 +22,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       if (!user?.id) return;
 
       try {
-        if (user.role === "Tester") {
+        if (String(user.role || "").toLowerCase() === "tester") {
           const [notifications, testedTaskRows] = await Promise.all([
             api.get(`/user-notifications/${user.id}`),
             api.tester.getTestedTasksFeed(),
@@ -44,7 +44,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
           return;
         }
 
-        if (user.role === "Admin" || user.role === "Manager") {
+        if (["admin", "manager"].includes(String(user.role || "").toLowerCase())) {
           const testedTaskRows = await api.tester.getTestedTasksFeed();
           if (!mounted) return;
           setSidebarCounts((prev) => ({
@@ -76,9 +76,12 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
 
   // Unified navigation structure with sections
   const getNavigationSections = () => {
-    let role = user?.role;
+    // Role names are matched case-insensitively: databases seeded with
+    // lowercase "admin"/"manager" must render the same menus as the
+    // registration-form values "Admin"/"Manager".
+    const role = String(user?.role || "").trim().toLowerCase();
 
-    if (role === "User") {
+    if (role === "user") {
       return [
         {
           title: "Main",
@@ -100,7 +103,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "Procurement Agent") {
+    if (role === "procurement agent") {
       return [
         {
           title: "Main",
@@ -128,7 +131,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "Admin") {
+    if (role === "admin") {
       return [
         {
           title: "Main",
@@ -176,7 +179,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "Tester") {
+    if (role === "tester") {
       return [
         {
           title: "Main",
@@ -207,7 +210,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "Manager") {
+    if (role === "manager") {
       return [
         {
           title: "Main",

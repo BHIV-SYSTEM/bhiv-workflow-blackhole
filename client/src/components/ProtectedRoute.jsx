@@ -13,11 +13,16 @@ export const ProtectedRoute = ({ children, allowedRoles }) => {
     return <Navigate to="/login" state={{ from: location }} replace />
   }
 
-  if (Array.isArray(allowedRoles) && allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
-    return <Navigate to={user.role === "User" ? "/userdashboard" : "/dashboard"} replace />
+  // Role names are matched case-insensitively (DBs may store "admin" while
+  // route config uses "Admin"); the privileged sets are unchanged.
+  const roleLabel = String(user.role || "").trim().toLowerCase();
+
+  if (Array.isArray(allowedRoles) && allowedRoles.length > 0 &&
+      !allowedRoles.some((r) => String(r).trim().toLowerCase() === roleLabel)) {
+    return <Navigate to={roleLabel === "user" ? "/userdashboard" : "/dashboard"} replace />
   }
 
-  if (user.role === "User") {
+  if (roleLabel === "user") {
     const allowedPaths = [
       "/userdashboard",
       "/knowledge-admin",
@@ -40,7 +45,7 @@ export const ProtectedRoute = ({ children, allowedRoles }) => {
     }
   }
 
-  if (user.role === "Tester") {
+  if (roleLabel === "tester") {
     const testerAllowed = ["/tester-dashboard", "/tester-tasks", "/tester-evaluation", "/tester-alerts", "/tested-tasks", "/knowledge-admin", "/settings"]
     const isAllowed = testerAllowed.some(
       (p) => location.pathname === p || location.pathname.startsWith(p + "/")

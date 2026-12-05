@@ -87,6 +87,23 @@ const isOfficeIp = (ip) => {
   return configuredIps.includes(ip);
 };
 
+// Start Day integrity: starting as "Office" requires the request to arrive
+// from a configured office network address, so a spoofed office reading from
+// home cannot be verified as Office. The check only arms when OFFICE_IPS is
+// configured and the observed address is real (loopback/local dev proxies
+// cannot carry the employee's network address, so they skip the gate).
+const officeIpBlocksOfficeStart = (req, classification) => {
+  if (classification !== 'Office') return false;
+  const observedIp = getClientIp(req);
+  if (!hasOfficeNetworkConfiguration() || isLoopbackIp(observedIp)) return false;
+  return !isOfficeIp(observedIp);
+};
+
+const OFFICE_IP_REQUIRED_RESPONSE = {
+  error: 'Starting your day as Office requires the office network. Connect to the office network and retry, or start your day as Work From Home.',
+  code: 'OFFICE_IP_REQUIRED'
+};
+
 router.get('/office-geofence', auth, (req, res) => {
   res.json(geolocationService.getOfficeConfiguration());
 });
@@ -156,13 +173,32 @@ const getClassifiedLocationDetails = async (reading, result) => {
 
 const canAccessEmployeeAttendance = async (req, userId) => {
   if (String(req.user.id) === String(userId)) return true;
-  if (!['Admin', 'Manager'].includes(req.user.role)) return false;
+  const actorRole = String(req.user.role || '').toLowerCase();
+  if (!['admin', 'manager'].includes(actorRole)) return false;
 
   const [actor, employee] = await Promise.all([
     User.findById(req.user.id).select('tenantId').lean(),
     User.findById(userId).select('tenantId').lean()
   ]);
   return Boolean(actor && employee && actor.tenantId === employee.tenantId);
+};
+
+// Live team locations are sensitive. Resolve the requester's current role from
+// the user record instead of trusting a long-lived JWT role claim, so a
+// recently promoted Admin/Manager is not incorrectly denied until re-login.
+const requireLiveLocationAccess = async (req, res, next) => {
+  try {
+    const actor = await User.findById(req.user?.id).select('role isActive stillExist').lean();
+    const role = String(actor?.role || '').trim().toLowerCase();
+    const active = actor?.isActive !== false && actor?.stillExist !== 0;
+    if (!active || !['admin', 'manager'].includes(role)) {
+      return res.status(403).json({ success: false, error: 'Access denied. Admin or Manager only.' });
+    }
+    req.liveLocationActor = actor;
+    return next();
+  } catch (error) {
+    return res.status(500).json({ success: false, error: 'Unable to verify live-location access.' });
+  }
 };
 
 // Simple start day route for backward compatibility (used by test and simple clients)
@@ -183,7 +219,10 @@ router.post('/start', auth, async (req, res) => {
         code: 'LOCATION_CLASSIFICATION_OVERRIDE'
       });
     }
-    
+    if (officeIpBlocksOfficeStart(req, locationResult.classification)) {
+      return res.status(400).json(OFFICE_IP_REQUIRED_RESPONSE);
+    }
+    const observedIp = getClientIp(req);
     // Get today's date range
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -207,7 +246,17 @@ router.post('/start', auth, async (req, res) => {
 
     const startTime = new Date();
     const startLocation = await getStartLocationDetails(reading, locationResult);
-    const workLocationType = locationResult.classification;
+    let workLocationType = locationResult.classification;
+    // An explicit Work From Home choice is recorded as Remote; it never
+    // overrides a verified Office reading (rejected above).
+    if (workFromHome === true && workLocationType !== 'Office') {
+      workLocationType = 'Remote';
+    }
+    const startDeviceInfo = {
+      userAgent: req.headers['user-agent'] || null,
+      ipAddress: observedIp || null,
+      deviceType: /mobile|android|iphone|ipad/i.test(req.headers['user-agent'] || '') ? 'Mobile' : 'Desktop'
+    };
 
     if (existingRecord) {
       // Update existing record (restart after end-day)
@@ -219,6 +268,7 @@ router.post('/start', auth, async (req, res) => {
       existingRecord.locationVerificationReason = locationResult.reason;
       existingRecord.locationDistanceFromOffice = locationResult.distance;
       existingRecord.notes = notes || existingRecord.notes;
+      existingRecord.deviceInfo = startDeviceInfo;
       await existingRecord.save();
     } else {
       // Create new record with branch from header or user
@@ -233,6 +283,7 @@ router.post('/start', auth, async (req, res) => {
         locationVerificationReason: locationResult.reason,
         locationDistanceFromOffice: locationResult.distance,
         notes,
+        deviceInfo: startDeviceInfo,
         officeHours: 0,
         remoteHours: 0,
         branch: selectedBranch,
@@ -324,7 +375,11 @@ router.post('/start-day/:userId', auth, async (req, res) => {
         code: 'LOCATION_CLASSIFICATION_OVERRIDE'
       });
     }
-    
+    if (officeIpBlocksOfficeStart(req, locationResult.classification)) {
+      return res.status(400).json(OFFICE_IP_REQUIRED_RESPONSE);
+    }
+    const observedIp = getClientIp(req);
+
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     
@@ -361,8 +416,18 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     
     const startTime = new Date();
     const startLocation = await getStartLocationDetails(reading, locationResult);
-    const workLocationType = locationResult.classification;
-    
+    let workLocationType = locationResult.classification;
+    // An explicit Work From Home choice is recorded as Remote; it never
+    // overrides a verified Office reading (rejected above).
+    if (workFromHome === true && workLocationType !== 'Office') {
+      workLocationType = 'Remote';
+    }
+    const startDeviceInfo = {
+      userAgent: req.headers['user-agent'] || null,
+      ipAddress: observedIp || null,
+      deviceType: clientDeviceType === 'mobile' ? 'Mobile' : 'Desktop'
+    };
+
     // Create or update attendance record
     let attendanceRecord;
     
@@ -382,6 +447,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       existingRecord.source = 'StartDay';
       existingRecord.spamStatus = 'Valid';
       existingRecord.autoEnded = false;
+      existingRecord.deviceInfo = startDeviceInfo;
       attendanceRecord = existingRecord;
       await attendanceRecord.save();
     } else {
@@ -400,6 +466,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
         source: 'StartDay',
         spamStatus: 'Valid',
         autoEnded: false,
+        deviceInfo: startDeviceInfo,
         branch: selectedBranch
       });
       await attendanceRecord.save();
@@ -1647,10 +1714,50 @@ router.get('/verify/:userId', auth, async (req, res) => {
   }
 });
 
+// Reverse geocode a lat/lng into a human-readable address for the start/end-day
+// location snapshot. The web app calls this from EnhancedStartEndDay (6 places)
+// and LiveAttendanceMap; without this route every caller 404s and the UI can
+// only show raw coordinates. Results are cached in-memory (bounded) and the
+// provider's raw payload is stripped so it never reaches the browser.
+const GEOCODE_CACHE_MAX = 500;
+const geocodeCache = new Map();
+
+router.get('/reverse-geocode', auth, async (req, res) => {
+  try {
+    const latitude = Number(req.query.latitude);
+    const longitude = Number(req.query.longitude);
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error: 'Valid latitude and longitude query params are required' });
+    }
+
+    const key = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+    let address = geocodeCache.get(key);
+    if (!address) {
+      address = await reverseGeocode(latitude, longitude);
+      if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
+        geocodeCache.delete(geocodeCache.keys().next().value);
+      }
+      geocodeCache.set(key, address);
+    }
+
+    const { raw, ...data } = address || {};
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('Reverse geocode error:', error);
+    return res.status(500).json({ success: false, error: 'Reverse geocoding failed' });
+  }
+});
+
 // Get live attendance data for dashboard
-// Authenticate before the role check. Without `auth`, adminAuth never receives
-// req.user and would reject every Administrator/Manager with a false 403.
-router.get('/live', auth, adminAuth, async (req, res) => {
+// Authenticate first, then check the requester's current Admin/Manager role.
+router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
   try {
     const { date, department, status } = req.query;
     const targetDate = date ? new Date(date) : new Date();

@@ -92,8 +92,10 @@ const LiveAttendanceAdminPanel = () => {
   const fetchDepartments = async () => {
     try {
       const response = await api.get('/departments');
-      if (response.data?.success && response.data.data) {
-        setDepartments(response.data.data);
+      // fetchAPI resolves to the parsed JSON body (no axios-style .data wrapper).
+      const payload = response || {};
+      if (payload.success && payload.data) {
+        setDepartments(payload.data);
       }
     } catch (error) {
       console.error('Error fetching departments:', error);
@@ -117,10 +119,14 @@ const LiveAttendanceAdminPanel = () => {
       
       // Fetch from the /live endpoint which shows all employees
       const response = await api.get('/attendance/live', { params });
-      console.log('✅ Live attendance response:', response.data);
-      
-      if (response.data?.success && response.data.data) {
-        const { attendance, stats: serverStats } = response.data.data;
+      // fetchAPI resolves to the parsed JSON body ({ success, data }) — reading
+      // response.data.success here was always undefined, so the panel never
+      // populated even when the endpoint returned data.
+      console.log('✅ Live attendance response:', response);
+
+      const payload = response || {};
+      if (payload.success && payload.data) {
+        const { attendance, stats: serverStats = {} } = payload.data;
         
         setLiveUsers(attendance || []);
         setStats({

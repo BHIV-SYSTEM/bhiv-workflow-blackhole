@@ -29,6 +29,15 @@ import api from '../../lib/api';
 import { getFreshLocation } from '../../lib/geolocation';
 import { toast } from 'react-hot-toast';
 
+// Fallback office point used only if /attendance/office-geofence is
+// unreachable; the server (geolocationService) is the source of truth.
+const FALLBACK_OFFICE = {
+  latitude: 19.158751,
+  longitude: 72.838696,
+  radius: 1500
+};
+const OFFICE_ADDRESS = 'Blackhole Infiverse LLP, Road Number 3, near Hathi Circle, above Bright Connection, Kala Galli, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra';
+
 const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: propUser }) => {
   const { user: authUser } = useAuth();
   const user = propUser || authUser;
@@ -44,6 +53,11 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   const [reasonPrompt, setReasonPrompt] = useState({ open: false, previousDateLabel: '', minLength: 10 });
   const [previousDayReason, setPreviousDayReason] = useState('');
   const [agentStatus, setAgentStatus] = useState(null); // {installed, online} for desktop gating
+  const [workFromHome, setWorkFromHome] = useState(false);
+  const [isInOfficeRange, setIsInOfficeRange] = useState(false);
+  const [distanceFromOffice, setDistanceFromOffice] = useState(null);
+  const [officeConfig, setOfficeConfig] = useState(null); // {latitude, longitude, radius} from server
+  const [officeNetwork, setOfficeNetwork] = useState(null); // {configured, ipAddress, onOfficeNetwork}
 
   useEffect(() => {
     if (isOpen) {
@@ -51,6 +65,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       getDeviceInfo();
       getBatteryInfo();
       fetchAgentStatus();
+      fetchOfficeContext();
     }
   }, [isOpen]);
 
@@ -72,6 +87,9 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     setLoading(false);
     setLocation(null);
     setLocationError(null);
+    setWorkFromHome(false);
+    setIsInOfficeRange(false);
+    setDistanceFromOffice(null);
     setMonitoringConsent(true);
     setReasonPrompt({ open: false, previousDateLabel: '', minLength: 10 });
     setPreviousDayReason('');
@@ -119,6 +137,30 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     }
   };
 
+  // Office geofence (for distance chips) + the office-network address the
+  // backend observes for this connection (drives the Office-start IP gate).
+  const fetchOfficeContext = async () => {
+    try {
+      const cfg = await api.attendance.getOfficeGeofence();
+      if (cfg && Number.isFinite(cfg.latitude) && Number.isFinite(cfg.longitude)) {
+        setOfficeConfig(cfg);
+      }
+    } catch (_) {
+      // keep the fallback office point
+    }
+    try {
+      const res = await api.get('/attendance/office-network');
+      const data = res?.data || {};
+      setOfficeNetwork({
+        configured: data.configured === true,
+        ipAddress: data.ipAddress || null,
+        onOfficeNetwork: data.onOfficeNetwork === true
+      });
+    } catch (_) {
+      setOfficeNetwork(null);
+    }
+  };
+
   const getBatteryInfo = async () => {
     try {
       if ('getBattery' in navigator) {
@@ -133,8 +175,15 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   // Fallback: Get location from IP address (works when GPS fails)
   const getLocationFromIP = () => {
     return new Promise((resolve, reject) => {
-      // Try multiple free IP geolocation services
-      const services = [];
+      // Try multiple free IP geolocation services (HTTPS only — the app is
+      // served over https, so plain-http providers would be blocked as mixed
+      // content). Used when GPS yields no usable reading, so the dialog can
+      // still show coordinates/accuracy/distance and offer Work From Home.
+      const services = [
+        'https://ipapi.co/json/',
+        'https://ipwho.is/',
+        'https://freeipapi.com/api/json/'
+      ];
       
       let attempts = 0;
       
@@ -346,11 +395,48 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     try {
       setLoading(true);
       setLocationError(null);
-      const coords = await getFreshLocation();
+
+      let coords;
+      try {
+        coords = await getFreshLocation(); // GPS, accuracy ≤ 100 m
+      } catch (strictError) {
+        if (strictError?.code === 1) throw strictError; // permission denied — no fallback will help
+        try {
+          // Accept a rougher GPS reading rather than jumping straight to IP.
+          coords = await getFreshLocation({ maxAccuracy: 5000, maxAttempts: 1, timeout: 12000 });
+        } catch (_) {
+          coords = await getLocationFromIP(); // city-level fallback (~±5 km)
+        }
+      }
+
+      let office = officeConfig;
+      if (!office) {
+        try {
+          office = await api.attendance.getOfficeGeofence();
+          if (office && Number.isFinite(office.latitude)) setOfficeConfig(office);
+        } catch (_) {
+          office = null;
+        }
+      }
+      const officePoint = office && Number.isFinite(office.latitude) ? office : FALLBACK_OFFICE;
+
+      const distance = calculateDistance(
+        coords.latitude,
+        coords.longitude,
+        officePoint.latitude,
+        officePoint.longitude
+      );
+      const inRange = distance <= (Number.isFinite(officePoint.radius) ? officePoint.radius : FALLBACK_OFFICE.radius);
+
       setLocation(coords);
+      setDistanceFromOffice(distance);
+      setIsInOfficeRange(inRange);
+      setWorkFromHome(!inRange); // outside the geofence → Work From Home preselected
       setStep('validation');
     } catch (error) {
       setLocation(null);
+      setDistanceFromOffice(null);
+      setIsInOfficeRange(false);
       setLocationError(error.code === 1
         ? 'Location permission is required for verification.'
         : 'Location accuracy is insufficient. Retrying is available; attendance can still be recorded as pending.');
@@ -398,6 +484,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
           accuracy: location.accuracy,
           timestamp: location.timestamp
         } : {}),
+        workFromHome: Boolean(workFromHome),
         monitoringConsent: Boolean(monitoringConsent),
         deviceInfo: {
           ...deviceInfo,
@@ -454,6 +541,10 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
         toast.error('You are too far from office. Please go to office or select "Work From Home"', {
           duration: 6000,
         });
+      } else if (errorData?.code === 'OFFICE_IP_REQUIRED') {
+        toast.error('Starting as Office requires the office network. Connect to the office network, or start your day as Work From Home.', {
+          duration: 6000,
+        });
       } else if (errorData?.code === 'DAY_ALREADY_STARTED') {
         toast.error('Your day has already been started');
         onClose();
@@ -470,6 +561,32 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [isOpen]);
+
+  // Office start requires BOTH the office geofence and the office network
+  // address (the server enforces the IP side; this only shapes the UI).
+  const officeIpMissing = Boolean(
+    officeNetwork?.configured && officeNetwork.ipAddress && !officeNetwork.onOfficeNetwork
+  );
+  const canStartOffice = isInOfficeRange && !officeIpMissing;
+
+  const getLocationStatusColor = () => {
+    if (!location) return 'bg-gray-500';
+    if (workFromHome) return 'bg-blue-500';
+    if (isInOfficeRange) return 'bg-green-500';
+    return 'bg-red-500';
+  };
+
+  const getLocationStatusText = () => {
+    if (!location) return 'Location not detected';
+    if (workFromHome) return 'Work From Home';
+    if (isInOfficeRange) return 'At Blackhole Office';
+    return 'Outside office range';
+  };
+
+  const formatDistanceLabel = (meters) => {
+    if (!Number.isFinite(meters)) return '—';
+    return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${meters} m`;
+  };
 
   return (
     <>
@@ -581,26 +698,238 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                 exit={{ opacity: 0, x: -20 }}
                 className="space-y-4"
               >
-                <div className="text-center py-4">
-                  <MapPin className="w-12 h-12 text-blue-300 mx-auto mb-3" />
-                  <h3 className="text-xl font-semibold text-white">
-                    {location ? 'Location captured' : 'Attendance can be recorded pending verification'}
-                  </h3>
-                  <p className="text-sm text-gray-300 mt-2">
-                    {location
-                      ? `Accuracy ±${Math.round(location.accuracy)}m. The server will determine your work location.`
-                      : locationError || 'Location unavailable. You can retry or start with verification pending.'}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleGetLocation}
-                  disabled={loading}
-                  className="w-full border-gray-500/40 text-white"
-                >
-                  {loading ? 'Detecting your current location...' : 'Retry location detection'}
-                </Button>
+                {location ? (
+                  <>
+                    {/* Status header */}
+                    <div className="text-center py-4">
+                      <div className="relative inline-block mb-4">
+                        <div className={`absolute inset-0 ${getLocationStatusColor()} opacity-30 rounded-full blur-2xl animate-pulse`}></div>
+                        <div className={`relative w-20 h-20 ${getLocationStatusColor()} rounded-full flex items-center justify-center shadow-2xl`}>
+                          {workFromHome ? (
+                            <Home className="w-10 h-10 text-white" />
+                          ) : isInOfficeRange ? (
+                            <CheckCircle className="w-10 h-10 text-white" />
+                          ) : (
+                            <AlertTriangle className="w-10 h-10 text-white" />
+                          )}
+                        </div>
+                      </div>
+                      <h3 className="text-2xl font-bold mb-3 text-white">Location Detected</h3>
+                      <Badge
+                        variant="outline"
+                        className={`px-5 py-2 text-sm font-bold shadow-lg backdrop-blur-sm border ${
+                          workFromHome ? 'border-blue-400 text-blue-300 bg-blue-500/20' :
+                          isInOfficeRange ? 'border-green-400 text-green-300 bg-green-500/20' :
+                          'border-red-400 text-red-300 bg-red-500/20'
+                        }`}
+                      >
+                        {getLocationStatusText()}
+                      </Badge>
+                    </div>
+
+                    {/* Location details: coordinates, accuracy, distance */}
+                    <div className="bg-gray-600/50 dark:bg-gray-700/50 backdrop-blur-sm rounded-xl p-4 shadow-lg border border-gray-500/30 dark:border-gray-600/30 space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-semibold text-gray-300 flex items-center gap-2">
+                          <Target className="w-4 h-4 text-blue-400" />
+                          Coordinates:
+                        </span>
+                        <span className="text-sm font-mono font-bold text-blue-400">
+                          {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
+                        </span>
+                      </div>
+
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-semibold text-gray-300 flex items-center gap-2">
+                          <Navigation className="w-4 h-4 text-purple-400" />
+                          Accuracy:
+                        </span>
+                        <span className="text-sm font-bold text-purple-400">±{Math.round(location.accuracy)}m</span>
+                      </div>
+
+                      {distanceFromOffice !== null && (
+                        <div className="flex justify-between items-center">
+                          <span className="text-sm font-semibold text-gray-300 flex items-center gap-2">
+                            <MapPinned className="w-4 h-4 text-green-400" />
+                            Distance from Office:
+                          </span>
+                          <span className="text-sm font-bold text-green-400">
+                            {distanceFromOffice >= 1000
+                              ? `${(distanceFromOffice / 1000).toFixed(1)} km (${distanceFromOffice.toLocaleString()}m)`
+                              : `${distanceFromOffice}m`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Office network (IP) status — the server requires the office
+                        network address before an Office start is accepted. */}
+                    {officeNetwork?.configured && (
+                      <div className={`rounded-xl p-3 text-xs leading-relaxed border backdrop-blur-sm ${
+                        officeNetwork.onOfficeNetwork
+                          ? 'border-emerald-500/30 bg-emerald-600/15 text-emerald-200'
+                          : officeNetwork.ipAddress
+                            ? 'border-amber-500/30 bg-amber-600/15 text-amber-200'
+                            : 'border-gray-500/30 bg-gray-600/20 text-gray-300'
+                      }`}>
+                        {officeNetwork.onOfficeNetwork ? (
+                          <span>✅ On office network ({officeNetwork.ipAddress}) — starting as Office is allowed.</span>
+                        ) : officeNetwork.ipAddress ? (
+                          <span>⚠️ Not on the office network (your address: {officeNetwork.ipAddress}). Starting as Office requires the office network — Work From Home is still available.</span>
+                        ) : (
+                          <span>Office network status is unavailable on this connection. If you are not on the office network, start your day as Work From Home.</span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Office range validation / WFH panel */}
+                    {!workFromHome ? (
+                      <div className={`relative overflow-hidden rounded-xl p-5 shadow-lg backdrop-blur-sm border ${
+                        isInOfficeRange
+                          ? 'border-green-500/30 bg-green-600/20'
+                          : 'border-red-500/30 bg-red-600/20'
+                      }`}>
+                        <div className="flex items-start space-x-4">
+                          <div className={`p-3 rounded-2xl shadow-lg ${isInOfficeRange ? 'bg-green-500' : 'bg-red-500'}`}>
+                            {isInOfficeRange ? (
+                              <CheckCircle className="w-7 h-7 text-white" />
+                            ) : (
+                              <AlertTriangle className="w-7 h-7 text-white" />
+                            )}
+                          </div>
+                          <div className="flex-1">
+                            <h4 className={`font-bold text-lg mb-2 ${isInOfficeRange ? 'text-green-300' : 'text-red-300'}`}>
+                              {isInOfficeRange ? '✅ At Blackhole Office' : '❌ Outside Office Range'}
+                            </h4>
+                            <p className={`text-sm leading-relaxed ${isInOfficeRange ? 'text-green-200' : 'text-red-200'}`}>
+                              {isInOfficeRange
+                                ? '🏢 You are at Blackhole Infiverse LLP office location and can start your day.'
+                                : `📍 You are ${distanceFromOffice >= 1000 ? `${(distanceFromOffice / 1000).toFixed(1)}km` : `${distanceFromOffice}m`} away from office (allowed: ${officeConfig?.radius || FALLBACK_OFFICE.radius}m). You cannot start day as Office from this location.`}
+                            </p>
+
+                            {!isInOfficeRange && (
+                              <div className="mt-4 p-4 bg-yellow-600/20 backdrop-blur-sm border border-yellow-500/30 rounded-xl shadow-md">
+                                <p className="text-sm text-yellow-300 font-bold mb-2 flex items-center gap-2">
+                                  <Building className="w-5 h-5" />
+                                  Office Location:
+                                </p>
+                                <p className="text-xs text-yellow-200 leading-relaxed">
+                                  {OFFICE_ADDRESS}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="relative overflow-hidden rounded-xl p-4 shadow-lg backdrop-blur-sm border border-blue-500/30 bg-blue-600/20">
+                        <div className="flex items-start space-x-3">
+                          <div className="p-2.5 rounded-xl bg-blue-500 shadow-md">
+                            <Home className="w-6 h-6 text-white" />
+                          </div>
+                          <div className="flex-1">
+                            <h4 className="font-bold text-base text-blue-300 mb-1">
+                              🏠 Work From Home Active
+                            </h4>
+                            <p className="text-xs text-blue-200 leading-relaxed">
+                              {!isInOfficeRange
+                                ? `📍 You are ${distanceFromOffice >= 1000 ? `${(distanceFromOffice / 1000).toFixed(1)}km` : `${distanceFromOffice}m`} away from office premises. You can start your day remotely from home.`
+                                : '📍 You are within office range, but opted to start work from home today.'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Work location choice */}
+                    <div className="space-y-3">
+                      <h4 className="font-bold text-base text-white flex items-center gap-2">
+                        <MapPinned className="w-5 h-5 text-blue-400" />
+                        Choose Work Location:
+                      </h4>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <Button
+                          variant={!workFromHome ? "default" : "outline"}
+                          onClick={() => {
+                            if (canStartOffice) setWorkFromHome(false);
+                          }}
+                          disabled={!canStartOffice}
+                          className={`relative h-20 flex-col space-y-2 transition-all duration-200 ${
+                            !canStartOffice
+                              ? 'border border-gray-600/40 bg-gray-700/30 text-gray-400 cursor-not-allowed opacity-40'
+                              : !workFromHome
+                                ? 'bg-blue-500/90 hover:bg-blue-600/90 text-white shadow-lg border border-blue-400/50'
+                                : 'border border-gray-500/30 bg-gray-600/50 hover:bg-gray-600/60 text-white backdrop-blur-sm'
+                          }`}
+                        >
+                          <Building className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Office</span>
+                          {!isInOfficeRange && (
+                            <span className="text-[10px] font-bold bg-red-500/40 text-red-200 px-2 py-0.5 rounded-full">
+                              Too far ({distanceFromOffice ? formatDistanceLabel(distanceFromOffice) : 'outside range'})
+                            </span>
+                          )}
+                          {isInOfficeRange && officeIpMissing && (
+                            <span className="text-[10px] font-bold bg-amber-500/40 text-amber-100 px-2 py-0.5 rounded-full">
+                              Office network required
+                            </span>
+                          )}
+                          {!workFromHome && canStartOffice && (
+                            <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-green-400 rounded-full animate-pulse shadow-lg"></div>
+                          )}
+                        </Button>
+
+                        <Button
+                          variant={workFromHome ? "default" : "outline"}
+                          onClick={() => setWorkFromHome(true)}
+                          className={`relative h-20 flex-col space-y-2 transition-all duration-200 ${
+                            workFromHome
+                              ? 'bg-green-500/90 hover:bg-green-600/90 text-white shadow-lg border border-green-400/50'
+                              : 'border border-gray-500/30 bg-gray-600/50 hover:bg-gray-600/60 text-white backdrop-blur-sm'
+                          }`}
+                        >
+                          <Home className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Work From Home</span>
+                          {workFromHome && (
+                            <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-blue-400 rounded-full animate-pulse shadow-lg"></div>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleGetLocation}
+                      disabled={loading}
+                      className="w-full border-gray-500/40 text-white"
+                    >
+                      {loading ? 'Detecting your current location...' : 'Retry location detection'}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-center py-4">
+                      <MapPin className="w-12 h-12 text-blue-300 mx-auto mb-3" />
+                      <h3 className="text-xl font-semibold text-white">
+                        Attendance can be recorded pending verification
+                      </h3>
+                      <p className="text-sm text-gray-300 mt-2">
+                        {locationError || 'Location unavailable. You can retry or start with verification pending.'}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleGetLocation}
+                      disabled={loading}
+                      className="w-full border-gray-500/40 text-white"
+                    >
+                      {loading ? 'Detecting your current location...' : 'Retry location detection'}
+                    </Button>
+                  </>
+                )}
 
                 {/* Workday Monitoring Authorization (Milestone 3 - F10, F11) */}
                 <div className="bg-gray-700/60 backdrop-blur-sm rounded-xl p-4 shadow-lg border border-gray-600/50 space-y-3">
@@ -644,9 +973,10 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                           <CheckCircle className="w-3.5 h-3.5" /> Disclosed Telemetry:
                         </div>
                         <ul className="text-emerald-200/80 text-[10px] space-y-0.5 list-disc list-inside">
-                          <li>Active application name & category</li>
-                          <li>Focus duration & active work time</li>
-                          <li>60-second activity input counts</li>
+                          <li>Active application name &amp; category</li>
+                          <li>Active window / browser tab title</li>
+                          <li>Periodic screen snapshots while your workday is open</li>
+                          <li>Focus duration, active work time &amp; 60-second input counts</li>
                         </ul>
                       </div>
 
@@ -656,9 +986,9 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                           <AlertTriangle className="w-3.5 h-3.5" /> Strictly Excluded & Blocked:
                         </div>
                         <ul className="text-rose-200/80 text-[10px] space-y-0.5 list-disc list-inside">
-                          <li>NO keystroke text or typing logs</li>
-                          <li>NO screenshots or OCR analysis</li>
-                          <li>NO URLs, browser history, or window titles</li>
+                          <li>NO captures of privacy apps — WhatsApp, Telegram, mail, photos, drives</li>
+                          <li>Privacy window titles show as &quot;Private&quot; and are never snapshotted</li>
+                          <li>NO keystroke text, passwords, or clipboard capture</li>
                         </ul>
                       </div>
                     </div>
@@ -708,7 +1038,11 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                   
                   <Button
                     onClick={handleStartDay}
-                    disabled={loading || (!isMobileDevice && !(agentStatus && agentStatus.online))}
+                    disabled={
+                      loading ||
+                      (!isMobileDevice && !(agentStatus && agentStatus.online)) ||
+                      (location && !workFromHome && !canStartOffice)
+                    }
                     className="flex-1 h-11 bg-green-500/90 hover:bg-green-600/90 text-white shadow-lg font-semibold transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed border border-green-400/50"
                   >
                     {loading ? (

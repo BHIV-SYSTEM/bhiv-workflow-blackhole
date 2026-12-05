@@ -83,8 +83,8 @@ function requireManager(req, res, next) {
   return next();
 }
 
-// Management actions (policy changes, alert evaluation/triage, report export)
-// are Admin-only. Managers keep read-only access to dashboards and live views.
+// Management actions that change the shared capture policy are available to
+// the same Admin/Manager roles that may access Employee Monitoring.
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== 'Admin') {
     return res.status(403).json({
@@ -364,7 +364,7 @@ router.get('/config', auth, async (req, res) => {
 });
 
 // PUT /api/trinetra/config — Admin/Manager only, partial patch.
-router.put('/config', auth, requireAdmin, async (req, res) => {
+router.put('/config', auth, requireManager, async (req, res) => {
   try {
     const settings = await TrinetraConfig.updateSettings(req.body || {}, req.user.id);
     await writeAudit(req.user.id, 'trinetra_config_update', 'trinetra/config', null);
