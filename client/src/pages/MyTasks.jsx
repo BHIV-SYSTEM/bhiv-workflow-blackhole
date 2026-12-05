@@ -460,18 +460,18 @@ function MyTasks() {
                 type="button"
                 key={stat.key}
                 onClick={() => setActiveTab(stat.key)}
-                className={`text-left rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 ${
+                className={`text-left rounded-2xl border p-3.5 lg:p-3 xl:p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 overflow-hidden ${
                   isSelected
                     ? `${stat.active} shadow-sm`
                     : "border-border/70 bg-card/85 hover:border-border hover:bg-card"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 w-full">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap">
+                <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                  <span className="text-[10px] xl:text-[11px] font-semibold uppercase tracking-normal xl:tracking-wide text-muted-foreground whitespace-nowrap">
                     {stat.label}
                   </span>
-                  <div className={`h-7 w-7 rounded-lg border flex items-center justify-center shrink-0 ${stat.iconBg}`}>
-                    <Icon className="h-3.5 w-3.5" />
+                  <div className={`h-6 w-6 xl:h-7 xl:w-7 rounded-lg border flex items-center justify-center shrink-0 ${stat.iconBg}`}>
+                    <Icon className="h-3 w-3 xl:h-3.5 xl:w-3.5" />
                   </div>
                 </div>
                 <p className={`text-2xl font-bold tabular-nums leading-none ${stat.color}`}>
