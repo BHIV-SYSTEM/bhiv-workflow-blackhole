@@ -31,6 +31,7 @@ import {
   AlertTriangle,
   MessageSquare,
   TrendingUp,
+  Pencil,
 } from "lucide-react"
 import { useToast } from "../hooks/use-toast"
 import { useAuth } from "../context/auth-context"
@@ -40,6 +41,7 @@ import axios from "axios"
 import { TaskSubmissionDialog } from "../components/tasks/task-submission-dialog"
 import { TaskIntakeDialog } from "../components/tasks/TaskIntakeDialog"
 import { TaskProgressDialog } from "../components/tasks/TaskProgressDialog"
+import { EditTaskProductDialog } from "../components/tasks/EditTaskProductDialog"
 import ParikshakReviewCard from "../components/submissions/ParikshakReviewCard"
 
 function MyTasks() {
@@ -57,10 +59,17 @@ function MyTasks() {
   const [actionLoadingId, setActionLoadingId] = useState(null)
   const [isProgressDialogOpen, setIsProgressDialogOpen] = useState(false)
   const [progressTask, setProgressTask] = useState(null)
+  const [isProductDialogOpen, setIsProductDialogOpen] = useState(false)
+  const [productEditTask, setProductEditTask] = useState(null)
 
   const openProgressDialog = (task) => {
     setProgressTask(task)
     setIsProgressDialogOpen(true)
+  }
+
+  const openProductDialog = (task) => {
+    setProductEditTask(task)
+    setIsProductDialogOpen(true)
   }
 
   useEffect(() => {
@@ -531,9 +540,15 @@ function MyTasks() {
                                 <Badge variant="outline" className="font-mono text-xs border-primary/30 text-primary bg-primary/5">
                                   {task.task_id || `ID: ${task._id.slice(-6).toUpperCase()}`}
                                 </Badge>
-                                <Badge variant="outline" className="font-semibold text-xs border-sky-500/30 text-sky-600 dark:text-sky-400 bg-sky-500/10">
-                                  📦 {task.product || "BHIV"}
-                                </Badge>
+                                <button
+                                  type="button"
+                                  onClick={() => openProductDialog(task)}
+                                  title="Click to change product context"
+                                  className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-400 transition-colors cursor-pointer"
+                                >
+                                  <span>📦 {task.product || "BHIV"}</span>
+                                  <Pencil className="h-3 w-3 opacity-75" />
+                                </button>
                                 {task.sourceType && (
                                   <Badge variant="secondary" className="text-[11px] font-normal gap-1">
                                     <MessageSquare className="h-3 w-3 text-primary" />
@@ -683,6 +698,15 @@ function MyTasks() {
                           >
                             <Eye className="h-3.5 w-3.5 mr-1.5" />
                             View Details
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 lg:w-full h-9 rounded-xl border-sky-500/35 bg-sky-500/5 hover:bg-sky-500/15 text-sky-600 dark:text-sky-400 text-xs font-medium"
+                            onClick={() => openProductDialog(task)}
+                          >
+                            <Pencil className="h-3.5 w-3.5 mr-1.5" />
+                            Edit Product
                           </Button>
 
                           {/* State-dependent Execution Gate actions */}
@@ -857,6 +881,20 @@ function MyTasks() {
           }}
         />
       )}
+
+      {/* Edit Task Product Context Dialog */}
+      <EditTaskProductDialog
+        open={isProductDialogOpen}
+        onOpenChange={setIsProductDialogOpen}
+        task={productEditTask}
+        onProductUpdated={(updatedTask) => {
+          const nextProduct = updatedTask?.product || productEditTask?.product
+          const targetId = updatedTask?._id || productEditTask?._id
+          setTasks((prev) =>
+            prev.map((t) => (t._id === targetId ? { ...t, product: nextProduct } : t))
+          )
+        }}
+      />
     </div>
   )
 }

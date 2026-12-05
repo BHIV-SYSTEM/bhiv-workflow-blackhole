@@ -591,6 +591,7 @@ import {
   Check,
   XCircle,
   TrendingUp,
+  Pencil,
 } from "lucide-react"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../components/ui/card"
@@ -600,6 +601,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar"
 import { TaskSubmissionDialog } from "../components/tasks/task-submission-dialog"
 import { TaskProgressDialog } from "../components/tasks/TaskProgressDialog"
+import { EditTaskProductDialog } from "../components/tasks/EditTaskProductDialog"
 import { Skeleton } from "../components/ui/skeleton"
 import { Textarea } from "../components/ui/textarea"
 import { API_URL, getAuthToken } from "@/lib/api"
@@ -616,6 +618,7 @@ function TaskDetails() {
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmissionDialogOpen, setIsSubmissionDialogOpen] = useState(false)
   const [isProgressDialogOpen, setIsProgressDialogOpen] = useState(false)
+  const [isProductDialogOpen, setIsProductDialogOpen] = useState(false)
   const [submission, setSubmission] = useState(null)
   const [authNotes, setAuthNotes] = useState("")
   const [isAuthorizing, setIsAuthorizing] = useState(false)
@@ -926,6 +929,9 @@ function TaskDetails() {
     storedUser.role === "Governor" ||
     storedUser.isAdmin
   )
+  const creatorId = String(task.createdBy?._id || task.createdBy || "")
+  const userIdStr = String(storedUser?.id || storedUser?._id || "")
+  const canEditProduct = Boolean(isLeadOrAdmin || isAssignedToCurrentUser || (creatorId && creatorId === userIdStr))
   const documents = getDocumentDetails(task.notes, task.fileType)
   const displayTitle = task.title || "Task Details";
 
@@ -942,9 +948,21 @@ function TaskDetails() {
           <Badge variant="outline" className="font-mono text-xs border-primary/30 text-primary bg-primary/5">
             {task.task_id || `ID: ${task._id}`}
           </Badge>
-          <Badge variant="outline" className="font-semibold text-xs border-sky-500/30 text-sky-600 dark:text-sky-400 bg-sky-500/10">
-            📦 Product: {task.product || "BHIV"}
-          </Badge>
+          {canEditProduct ? (
+            <button
+              type="button"
+              onClick={() => setIsProductDialogOpen(true)}
+              title="Click to change product context"
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-400 transition-colors cursor-pointer"
+            >
+              <span>📦 Product: {task.product || "BHIV"}</span>
+              <Pencil className="h-3 w-3 opacity-80" />
+            </button>
+          ) : (
+            <Badge variant="outline" className="font-semibold text-xs border-sky-500/30 text-sky-600 dark:text-sky-400 bg-sky-500/10">
+              📦 Product: {task.product || "BHIV"}
+            </Badge>
+          )}
           <Badge className={getStatusColor(task.status)}>{getTaskStatusLabel(task.status)}</Badge>
           <Badge className={getPriorityColor(task.priority)}>{task.priority}</Badge>
           {task.department && (
@@ -1618,6 +1636,17 @@ function TaskDetails() {
               progress: updated.progress,
               status: updated.status
             }));
+          }}
+        />
+      )}
+
+      {task && canEditProduct && (
+        <EditTaskProductDialog
+          open={isProductDialogOpen}
+          onOpenChange={setIsProductDialogOpen}
+          task={task}
+          onProductUpdated={(updatedTask) => {
+            setTask((prev) => (prev ? { ...prev, product: updatedTask?.product || prev.product } : prev))
           }}
         />
       )}

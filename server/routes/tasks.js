@@ -1024,6 +1024,24 @@ router.put("/:id", auth, async (req, res) => {
       return res.status(404).json({ error: "Task not found" })
     }
 
+    const requesterId = String(req.user?.id || req.user?._id || "")
+    const isLeadOrAdmin = Boolean(
+      req.user && (
+        ["Admin", "Manager", "Lead", "Governor"].includes(req.user.role) ||
+        req.user.isAdmin
+      )
+    )
+    const isTaskParticipant = Boolean(
+      requesterId && (
+        String(existing.assignee || "") === requesterId ||
+        String(existing.createdBy || "") === requesterId ||
+        String(existing.user || "") === requesterId
+      )
+    )
+    if (!isLeadOrAdmin && !isTaskParticipant) {
+      return res.status(403).json({ error: "You can only update tasks assigned to or created by you" })
+    }
+
     // Authorisation Gate: Only authorised tasks can enter In Progress
     if (updates.status === "In Progress" && existing.status !== "In Progress") {
       const allowedPriorStates = ["Approved", "Pending"]
