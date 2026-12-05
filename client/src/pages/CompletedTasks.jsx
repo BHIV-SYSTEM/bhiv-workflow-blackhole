@@ -6,7 +6,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import axios from "axios"
 import { useNavigate } from "react-router-dom"
 import { useToast } from "../hooks/use-toast"
-import { Check, Clock, Github, Link2, Loader2, ThumbsDown, ThumbsUp, Search, AlertTriangle, ExternalLink, CheckCircle, XCircle, HelpCircle, FileText, RefreshCw, Sparkles, Cpu, LayoutGrid, List, BarChart3, RotateCcw } from 'lucide-react'
+import { Check, Clock, Github, Link2, Loader2, ThumbsDown, ThumbsUp, Search, AlertTriangle, ExternalLink, CheckCircle, XCircle, HelpCircle, FileText, RefreshCw, Sparkles, Cpu, BarChart3, RotateCcw } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../components/ui/card"
 import { Input } from "../components/ui/input"
 import { Button } from "../components/ui/button"
@@ -53,12 +53,12 @@ const CompletedTasks = () => {
     status: "Approved",
     feedback: "",
   })
-  const [viewMode, setViewMode] = useState("grid")
   const [submissionFilter, setSubmissionFilter] = useState("all")
   const [showStats, setShowStats] = useState(true)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [totalTasks, setTotalTasks] = useState(0)
+  const [totalSubmissions, setTotalSubmissions] = useState(0)
   const LIMIT = 20
   const abortRef = useRef(null)
   const departmentsLoadedRef = useRef(false)
@@ -211,7 +211,11 @@ const CompletedTasks = () => {
       setTasks(Array.isArray(tasksData) ? tasksData : [])
       if (tasksRes.data.pages !== undefined) {
         setTotalPages(tasksRes.data.pages)
-        setTotalTasks(tasksRes.data.total)
+        setTotalTasks(tasksRes.data.total ?? 0)
+        setTotalSubmissions(
+          tasksRes.data.totalSubmissions ??
+            (Array.isArray(tasksData) ? tasksData.filter((t) => t.submission).length : 0)
+        )
       }
 
       setPage(pageNum)
@@ -514,36 +518,6 @@ const [isReviewing, setIsReviewing] = useState(false)
                 </SelectContent>
               </Select>
 
-              {/* View Mode Segmented Switch */}
-              <div className="inline-flex items-center p-1 rounded-xl bg-muted/50 border border-border/60 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("grid")}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    viewMode === "grid"
-                      ? "bg-card text-foreground shadow-sm border border-border/50"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                  title="Grid View"
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Grid</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("list")}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    viewMode === "list"
-                      ? "bg-card text-foreground shadow-sm border border-border/50"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                  title="List View"
-                >
-                  <List className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">List</span>
-                </button>
-              </div>
-
               <Button
                 variant="outline"
                 size="sm"
@@ -589,7 +563,7 @@ const [isReviewing, setIsReviewing] = useState(false)
           >
             <Check className="h-4 w-4" />
             <span>Tasks</span>
-            <span className="text-[11px] opacity-80 tabular-nums">({filteredTasks.length})</span>
+            <span className="text-[11px] opacity-80 tabular-nums">({totalTasks})</span>
           </TabsTrigger>
           <TabsTrigger 
             value="submissions" 
@@ -597,7 +571,7 @@ const [isReviewing, setIsReviewing] = useState(false)
           >
             <Github className="h-4 w-4" />
             <span>Submissions</span>
-            <span className="text-[11px] opacity-80 tabular-nums">({filteredTasks.filter((t) => t.submission).length})</span>
+            <span className="text-[11px] opacity-80 tabular-nums">({totalSubmissions})</span>
           </TabsTrigger>
         </TabsList>
 
@@ -614,7 +588,7 @@ const [isReviewing, setIsReviewing] = useState(false)
                 </p>
               </CardContent>
             </Card>
-          ) : viewMode === "grid" ? (
+          ) : (
             <div className={`grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
               {filteredTasks.map((task) => {
                 const submission = getSubmissionForTask(task)
@@ -829,304 +803,191 @@ const [isReviewing, setIsReviewing] = useState(false)
                 )
               })}
             </div>
-          ) : (
-            <Card className={`transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
-              <CardContent className="p-0">
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="border-b">
-                        <th className="text-left p-4 font-medium">Task</th>
-                        <th className="text-left p-4 font-medium">Assignee</th>
-                        <th className="text-left p-4 font-medium">Department</th>
-                        <th className="text-left p-4 font-medium">Submission</th>
-                        <th className="text-left p-4 font-medium">Status</th>
-                        <th className="text-right p-4 font-medium">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredTasks.map((task) => {
-                        const submission = getSubmissionForTask(task)
-                        const document = submission ? getDocumentDetails(submission.documentLink, submission.fileType) : null
-                        return (
-                          <tr key={task._id} className="border-b hover:bg-muted/50">
-                            <td className="p-4">
-                              <div className="font-medium">{task.title}</div>
-                              <div className="text-sm text-muted-foreground">
-                                Due: {formatDate(task.dueDate)}
-                              </div>
-                            </td>
-                            <td className="p-4">
-                              {task.assignee ? (
-                                <div className="flex items-center gap-2">
-                                  <Avatar className="h-6 w-6">
-                                    <AvatarImage src={task.assignee.avatar || "/placeholder.svg"} />
-                                    <AvatarFallback className="text-xs">
-                                      {task.assignee.name
-                                        .split(" ")
-                                        .map((n) => n[0])
-                                        .join("")}
-                                    </AvatarFallback>
-                                  </Avatar>
-                                  <span>{task.assignee.name}</span>
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">Unassigned</span>
-                              )}
-                            </td>
-                            <td className="p-4">
-                              {task.department ? (() => {
-                                const deptColorInfo = getDeptColor(task.department.color)
-                                return (
-                                  <div className="flex items-center gap-2">
-                                    <div className={`w-3 h-3 rounded-full ${deptColorInfo.bgClass}`} style={deptColorInfo.style}></div>
-                                    <span>{task.department.name}</span>
-                                  </div>
-                                )
-                              })() : (
-                                <span className="text-muted-foreground">None</span>
-                              )}
-                            </td>
-                            <td className="p-4">
-                              {submission ? (
-                                <div className="space-y-2">
-                                  {submission.githubLink && (
-                                    <div className="flex items-center gap-2">
-                                      <Github className="h-4 w-4" />
-                                      <a
-                                        href={submission.githubLink}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[200px] flex items-center gap-1"
-                                      >
-                                        {submission.githubLink.replace(/^https?:\/\/(www\.)?github\.com\//, '')}
-                                        <ExternalLink className="h-3 w-3" />
-                                      </a>
-                                    </div>
-                                  )}
-                                  {document?.url && (
-                                    <div className="flex items-center gap-2">
-                                      <FileText className="h-4 w-4" />
-                                      <a
-                                        href={document.url}
-                                        target={document.isImage ? "_self" : "_blank"}
-                                        rel="noopener noreferrer"
-                                        className="text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[200px] flex items-center gap-1"
-                                      >
-                                        {document.fileName} ({document.fileType})
-                                        <ExternalLink className="h-3 w-3" />
-                                      </a>
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">No submission</span>
-                              )}
-                            </td>
-                            <td className="p-4">
-                              {submission ? (
-                                <div className="flex flex-col gap-1">
-                                  {getSubmissionStatusBadge(submission.status)}
-                                  {submission.resubmittedAt && (
-                                    <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/50 dark:text-blue-300 text-xs flex items-center gap-1 w-fit">
-                                      <RefreshCw className="h-3 w-3" /> Resubmitted
-                                    </Badge>
-                                  )}
-                                </div>
-                              ) : <span>—</span>}
-                            </td>
-                            <td className="p-4 text-right">
-                              <div className="flex justify-end gap-2">
-                                {submission && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={isEvaluating}
-                                    className="h-8 px-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 border border-emerald-500/40 disabled:opacity-50 flex items-center gap-1 text-xs font-semibold rounded-lg hover:scale-100"
-                                    onClick={() => handleRunParikshak(submission, task)}
-                                  >
-                                    <Sparkles className="h-3.5 w-3.5" />
-                                    Parikshak
-                                  </Button>
-                                )}
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => navigate(`/tasks/${task._id}`)}
-                                  className="h-8 px-2.5 text-xs border border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
-                                >
-                                  View
-                                </Button>
-                                {submission && isAdmin && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-8 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100"
-                                    onClick={() => openReviewDialog(submission, task)}
-                                  >
-                                    {submission.status === "Pending" ? "Review" : "Re-review"}
-                                  </Button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
           )}
           {totalPages > 1 && (
-  <div className="flex items-center justify-between mt-6">
-    <p className="text-sm text-muted-foreground">
-      Page {page} of {totalPages} — {totalTasks} total tasks
-    </p>
-    <div className="flex gap-2">
-      <Button variant="outline" size="sm" onClick={() => fetchData(page - 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page <= 1 || isPageLoading}>
-        {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Previous</> : "Previous"}
-      </Button>
-      <Button variant="outline" size="sm" onClick={() => fetchData(page + 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page >= totalPages || isPageLoading}>
-        {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Next</> : "Next"}
-      </Button>
-    </div>
-  </div>
-)}
-        </TabsContent>
-        
-           
-        <TabsContent value="submissions" className="mt-0">
-          <Card>
-            <CardHeader>
-              <CardTitle>Task Submissions</CardTitle>
-              <CardDescription>All submissions for completed tasks</CardDescription>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b">
-                      <th className="text-left p-4 font-medium">Task</th>
-                      <th className="text-left p-4 font-medium">Submitted By</th>
-                      <th className="text-left p-4 font-medium">Submission Details</th>
-                      <th className="text-left p-4 font-medium">Submitted On</th>
-                      <th className="text-left p-4 font-medium">Status</th>
-                      <th className="text-right p-4 font-medium">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tasks
-                      .filter((task) => task.submission)
-                      .map((task) => {
-                        const submission = task.submission
-                        const document = getDocumentDetails(submission.documentLink, submission.fileType)
-                        return (
-                          <tr key={task._id} className="border-b hover:bg-muted/50">
-                            <td className="p-4">
-                              <div className="font-medium">{task.title}</div>
-                            </td>
-                            <td className="p-4">
-                              {task.assignee ? (
-                                <div className="flex items-center gap-2">
-                                  <Avatar className="h-6 w-6">
-                                    <AvatarImage src={task.assignee.avatar || "/placeholder.svg"} />
-                                    <AvatarFallback className="text-xs">
-                                      {task.assignee.name.split(" ").map((n) => n[0]).join("")}
-                                    </AvatarFallback>
-                                  </Avatar>
-                                  <span>{task.assignee.name}</span>
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">Unknown User</span>
-                              )}
-                            </td>
-                            <td className="p-4">
-                              <div className="space-y-2">
-                                {submission.githubLink && (
-                                  <div className="flex items-center gap-2">
-                                    <Github className="h-4 w-4" />
-                                    <a
-                                      href={submission.githubLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[200px] flex items-center gap-1"
-                                    >
-                                      {submission.githubLink.replace(/^https?:\/\/(www\.)?github\.com\//, '')}
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                  </div>
-                                )}
-                                {document?.url && (
-                                  <div className="flex items-center gap-2">
-                                    <FileText className="h-4 w-4" />
-                                    <a
-                                      href={document.url}
-                                      target={document.isImage ? "_self" : "_blank"}
-                                      rel="noopener noreferrer"
-                                      className="text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[200px] flex items-center gap-1"
-                                    >
-                                      {document.fileName} ({document.fileType})
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                  </div>
-                                )}
-                                {submission.notes && (
-                                  <div className="pt-1 text-sm">
-                                    <p className="text-xs font-medium text-muted-foreground">Notes:</p>
-                                    <p className="line-clamp-2">{submission.notes}</p>
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                            <td className="p-4">
-                              {formatDate(submission.createdAt)}
-                              {submission.resubmittedAt && (
-                                <div className="text-xs text-blue-600 dark:text-blue-400 mt-1">
-                                  Resubmitted: {formatDate(submission.resubmittedAt)}
-                                </div>
-                              )}
-                            </td>
-                            <td className="p-4">
-                              <div className="flex flex-col gap-1">
-                                {getSubmissionStatusBadge(submission.status)}
-                                {submission.resubmittedAt && (
-                                  <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/50 dark:text-blue-300 text-xs flex items-center gap-1 w-fit">
-                                    <RefreshCw className="h-3 w-3" /> Resubmitted
-                                  </Badge>
-                                )}
-                              </div>
-                            </td>
-                            <td className="p-4 text-right">
-                              <div className="flex justify-end gap-2">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => navigate(`/tasks/${task._id}`)}
-                                  className="h-8 px-3 text-xs border border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
-                                >
-                                  View Task
-                                </Button>
-                                {isAdmin && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-8 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100"
-                                    onClick={() => openReviewDialog(submission, task)}
-                                  >
-                                    {submission.status === "Pending" ? "Review" : "Re-review"}
-                                  </Button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                  </tbody>
-                </table>
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-6">
+              <p className="text-sm text-muted-foreground">
+                Page {page} of {totalPages} — {totalTasks} total tasks
+              </p>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => fetchData(page - 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page <= 1 || isPageLoading} className="hover:scale-100">
+                  {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Previous</> : "Previous"}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => fetchData(page + 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page >= totalPages || isPageLoading} className="hover:scale-100">
+                  {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Next</> : "Next"}
+                </Button>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="submissions" className="mt-0 space-y-4">
+          {tasks.filter((task) => task.submission).length === 0 ? (
+            <Card className="bg-muted/25 border-border/70 rounded-2xl">
+              <CardContent className="flex flex-col items-center justify-center py-12">
+                <div className="rounded-2xl bg-background border border-border/70 p-3.5 mb-3">
+                  <Github className="h-6 w-6 text-muted-foreground" />
+                </div>
+                <h3 className="text-lg font-semibold mb-1">No submissions on this page</h3>
+                <p className="text-muted-foreground text-sm text-center max-w-md">
+                  Try clearing or changing your submission status filter to view submitted tasks.
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className={`space-y-3 transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
+              {tasks
+                .filter((task) => task.submission)
+                .map((task) => {
+                  const submission = task.submission
+                  const document = getDocumentDetails(submission.documentLink, submission.fileType)
+                  return (
+                    <Card key={task._id} className="rounded-2xl border border-border/70 bg-card/90 hover:border-emerald-500/40 transition-all overflow-hidden">
+                      <div className={`h-1 w-full ${getSubmissionAccentLine(submission)}`} />
+                      <CardContent className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm sm:text-base font-semibold text-foreground leading-snug">
+                              {task.title}
+                            </h3>
+                            {getSubmissionStatusBadge(submission.status)}
+                            {submission.resubmittedAt && (
+                              <Badge variant="outline" className="bg-sky-500/10 text-sky-600 dark:text-sky-300 border-sky-500/30 flex items-center gap-1 text-[10px]">
+                                <RefreshCw className="h-2.5 w-2.5" /> Resubmitted
+                              </Badge>
+                            )}
+                            {submission.aiReviewDetails?.score !== undefined && submission.aiReviewDetails?.score !== null && (
+                              <Badge variant="outline" className="text-[11px] font-bold tabular-nums border-border/70 bg-muted/40">
+                                AI Score: {submission.aiReviewDetails.score}/100
+                              </Badge>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                            {task.assignee ? (
+                              <div className="flex items-center gap-1.5 text-foreground">
+                                <Avatar className="h-5 w-5 ring-1 ring-emerald-500/30">
+                                  <AvatarImage src={task.assignee.avatar || "/placeholder.svg"} />
+                                  <AvatarFallback className="text-[9px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                    {task.assignee.name.split(" ").map((n) => n[0]).join("")}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <span className="font-medium">{task.assignee.name}</span>
+                              </div>
+                            ) : (
+                              <span>Unknown User</span>
+                            )}
+                            <span className="tabular-nums">Submitted: {formatDate(submission.createdAt)}</span>
+                            {submission.resubmittedAt && (
+                              <span className="text-sky-600 dark:text-sky-400 tabular-nums">
+                                Resubmitted: {formatDate(submission.resubmittedAt)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 pt-1">
+                            {submission.githubLink && (
+                              <a
+                                href={submission.githubLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1.5 max-w-full"
+                              >
+                                <Github className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate max-w-[260px] sm:max-w-[360px]">
+                                  {submission.githubLink.replace(/^https?:\/\/(www\.)?github\.com\//, '')}
+                                </span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </a>
+                            )}
+                            {submission.additionalLinks && (
+                              <a
+                                href={submission.additionalLinks}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1.5"
+                              >
+                                <Link2 className="h-3.5 w-3.5 shrink-0" />
+                                <span>{formatSafeHost(submission.additionalLinks)}</span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </a>
+                            )}
+                            {document?.url && (
+                              <a
+                                href={document.url}
+                                target={document.isImage ? "_self" : "_blank"}
+                                rel="noopener noreferrer"
+                                className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1.5"
+                              >
+                                <FileText className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate max-w-[220px]">{document.fileName} ({document.fileType})</span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </a>
+                            )}
+                          </div>
+
+                          {submission.notes && (
+                            <p className="text-xs text-foreground/80 line-clamp-2 break-words [overflow-wrap:anywhere] bg-muted/25 rounded-lg px-3 py-2 border border-border/40">
+                              {submission.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isEvaluating}
+                            className="h-8 px-3 text-xs bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 border border-emerald-500/40 disabled:opacity-50 flex items-center gap-1.5 font-semibold rounded-lg hover:scale-100"
+                            onClick={() => handleRunParikshak(submission, task)}
+                          >
+                            {isEvaluating && evaluatingSubmission?._id === submission._id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>Parikshak</span>
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => navigate(`/tasks/${task._id}`)}
+                            className="h-8 px-3 text-xs border border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
+                          >
+                            View Task
+                          </Button>
+                          {isAdmin && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100"
+                              onClick={() => openReviewDialog(submission, task)}
+                            >
+                              {submission.status === "Pending" ? "Review" : "Re-review"}
+                            </Button>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )
+                })}
+            </div>
+          )}
+          {totalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-6">
+              <p className="text-sm text-muted-foreground">
+                Page {page} of {totalPages} — {totalSubmissions} total submissions
+              </p>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => fetchData(page - 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page <= 1 || isPageLoading} className="hover:scale-100">
+                  {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Previous</> : "Previous"}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => fetchData(page + 1, debouncedSearch, selectedDepartment, submissionFilter)} disabled={page >= totalPages || isPageLoading} className="hover:scale-100">
+                  {isPageLoading ? <><Loader2 className="h-4 w-4 animate-spin mr-1" />Next</> : "Next"}
+                </Button>
+              </div>
+            </div>
+          )}
         </TabsContent>
       </Tabs>
 

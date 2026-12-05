@@ -381,14 +381,40 @@ router.get("/", auth, async (req, res) => {
       { $project: { assigneeData: 0, departmentData: 0, _sub: 0 } }
     ]
 
-    const countPipeline = [...basePipeline, { $count: "total" }]
+    const hasSubmissionFilter = Boolean(submissionStatus)
+    const countPipeline = [
+      ...basePipeline,
+      ...(hasSubmissionFilter
+        ? []
+        : [
+            {
+              $lookup: {
+                from: "tasksubmissions",
+                localField: "_id",
+                foreignField: "task",
+                pipeline: [{ $limit: 1 }, { $project: { _id: 1 } }],
+                as: "_sub",
+              },
+            },
+          ]),
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          totalSubmissions: {
+            $sum: { $cond: [{ $gt: [{ $size: "$_sub" }, 0] }, 1, 0] },
+          },
+        },
+      },
+    ]
 
     const [tasks, countResult] = await Promise.all([
       Task.aggregate(dataPipeline),
       Task.aggregate(countPipeline)
     ])
     const total = countResult[0]?.total ?? 0
-    res.json({ tasks, total, page: pageNum, pages: Math.ceil(total / limitNum) })
+    const totalSubmissions = countResult[0]?.totalSubmissions ?? 0
+    res.json({ tasks, total, totalSubmissions, page: pageNum, pages: Math.ceil(total / limitNum) })
   } catch (error) {
     console.error("Error fetching tasks:", error)
     res.status(500).json({ error: "Server error" })
