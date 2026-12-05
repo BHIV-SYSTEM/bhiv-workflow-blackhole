@@ -6,7 +6,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import axios from "axios"
 import { useNavigate } from "react-router-dom"
 import { useToast } from "../hooks/use-toast"
-import { Check, Clock, Filter, Github, Link2, Loader2, ThumbsDown, ThumbsUp, Search, AlertTriangle, ExternalLink, CheckCircle, XCircle, HelpCircle, FileText, RefreshCw, Sparkles, Cpu } from 'lucide-react'
+import { Check, Clock, Github, Link2, Loader2, ThumbsDown, ThumbsUp, Search, AlertTriangle, ExternalLink, CheckCircle, XCircle, HelpCircle, FileText, RefreshCw, Sparkles, Cpu, LayoutGrid, List, BarChart3, RotateCcw } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../components/ui/card"
 import { Input } from "../components/ui/input"
 import { Button } from "../components/ui/button"
@@ -20,12 +20,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../components/ui/dialog"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select"
 import { Label } from "../components/ui/label"
 import { Textarea } from "../components/ui/textarea"
@@ -366,6 +360,27 @@ const [isReviewing, setIsReviewing] = useState(false)
     [selectedSubmission, getTaskForSubmission]
   )
 
+  const getSubmissionAccentLine = (submission) => {
+    switch (submission?.status) {
+      case "Approved":
+        return "bg-emerald-500"
+      case "Rejected":
+        return "bg-rose-500"
+      case "Pending":
+        return "bg-amber-500"
+      default:
+        return "bg-border"
+    }
+  }
+
+  const hasActiveFilters = Boolean(searchTerm.trim() || selectedDepartment !== "all" || submissionFilter !== "all")
+
+  const handleResetFilters = () => {
+    setSearchTerm("")
+    setSelectedDepartment("all")
+    setSubmissionFilter("all")
+  }
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-[80vh]">
@@ -378,171 +393,203 @@ const [isReviewing, setIsReviewing] = useState(false)
   }
 
   return (
-    <div className="min-h-screen bg-background p-6">
-      {/* ========== CLEAN HEADER WITH PARIKSHAK STATUS INDICATOR ========== */}
-      <div className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-lg bg-green-500/10 flex items-center justify-center">
-            <CheckCircle className="h-5 w-5 text-green-500" />
+    <div className="min-h-screen bg-background">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* ========== PAGE HEADER & PARIKSHAK ENGINE STATUS ========== */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-2 border-b border-border/50">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="h-11 w-11 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center shrink-0">
+              <CheckCircle className="h-5 w-5 text-emerald-500" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+                  Completed Tasks
+                </h1>
+                <Badge variant="outline" className="text-xs font-semibold tabular-nums bg-muted/50 border-border/70 text-muted-foreground">
+                  {totalTasks} total
+                </Badge>
+              </div>
+              <p className="text-muted-foreground text-xs sm:text-sm mt-0.5">
+                Evaluate engineering deliverables, review submissions, and trigger Parikshak AI checks
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight">Completed Tasks</h1>
-            <p className="text-muted-foreground text-xs sm:text-sm">
-              Review and manage task submissions
-            </p>
-          </div>
-        </div>
 
-        {/* Parikshak AI Live Status Badge Indicator */}
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-border/70 bg-card/95 text-card-foreground shadow-sm shrink-0 self-start sm:self-auto transition-colors">
-          <div className="p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
-            <Cpu className="h-4 w-4 animate-pulse" />
-          </div>
-          <div className="flex flex-col">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground">
+          {/* Parikshak AI Live Status Badge Indicator */}
+          <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-border/70 bg-card/90 backdrop-blur-sm text-card-foreground shadow-sm shrink-0 self-start lg:self-auto">
+            <div className="p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
+              <Cpu className="h-4 w-4 animate-pulse" />
+            </div>
+            <div className="flex flex-col">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                 Parikshak AI Engine
               </span>
+              <div className="flex items-center gap-2 mt-0.5">
+                {parikshakStatus === "online" ? (
+                  <Badge variant="outline" className="text-[11px] font-bold tracking-wide flex items-center gap-1.5 px-2 py-0.5 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/35">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping"></span>
+                    ONLINE
+                  </Badge>
+                ) : parikshakStatus === "offline" ? (
+                  <Badge variant="outline" className={`text-[11px] font-bold tracking-wide flex items-center gap-1.5 px-2 py-0.5 ${
+                    isDark
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                      : 'bg-rose-100 text-rose-800 border-rose-300'
+                  }`}>
+                    <span className="h-2 w-2 rounded-full bg-rose-500"></span>
+                    OFFLINE (Manual Mode)
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-[11px] font-medium flex items-center gap-1 px-2 py-0.5 bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30">
+                    <Loader2 className="h-3 w-3 animate-spin text-amber-500" />
+                    Checking...
+                  </Badge>
+                )}
+              </div>
             </div>
-            <div className="flex items-center gap-2 mt-0.5">
-              {parikshakStatus === "online" ? (
-                <Badge className="text-[11px] font-black tracking-wide flex items-center gap-1.5 px-2 py-0.5 bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping"></span>
-                  ONLINE
-                </Badge>
-              ) : parikshakStatus === "offline" ? (
-                <Badge variant="outline" className={`text-[11px] font-black tracking-wide flex items-center gap-1.5 px-2 py-0.5 ${
-                  isDark 
-                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40' 
-                    : 'bg-rose-100 text-rose-800 border-rose-300'
-                }`}>
-                  <span className="h-2 w-2 rounded-full bg-rose-500"></span>
-                  OFFLINE (Manual Mode)
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="text-[11px] font-medium flex items-center gap-1 px-2 py-0.5 bg-amber-500/15 text-amber-500 border-amber-500/30">
-                  <Loader2 className="h-3 w-3 animate-spin text-amber-500" />
-                  Checking...
-                </Badge>
-              )}
-            </div>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={checkParikshakStatus}
-            className="h-7 w-7 ml-1 rounded-lg transition-colors text-muted-foreground hover:text-foreground hover:bg-muted"
-            title="Re-check Parikshak AI Engine status"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      {/* ========== ACTION BUTTONS ========== */}
-      <div className="flex flex-wrap gap-2 mb-6">
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={() => fetchData(page, debouncedSearch, selectedDepartment, submissionFilter)}
-          disabled={isPageLoading}
-          className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors"
-        >
-          {isPageLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Clock className="mr-2 h-4 w-4" />} Refresh
-        </Button>
-        <Button 
-          variant="outline" 
-          size="sm" 
-          className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors"
-          onClick={() => setShowStats(!showStats)}
-        >
-          {showStats ? "Hide Stats" : "Show Stats"}
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="h-9 rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors">
-              <Filter className="mr-2 h-4 w-4" /> View
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={checkParikshakStatus}
+              className="h-8 w-8 ml-1 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted hover:scale-100"
+              title="Re-check Parikshak AI Engine status"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => setViewMode("grid")}>Grid View</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setViewMode("list")}>List View</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {showStats && (
-        <div className="mb-6">
-         <CompletedTasksStats departments={departments} />
-
-        </div>
-      )}
-
-      {/* ========== FILTERS SECTION ========== */}
-      <Card className="mb-6 border-l-4 border-l-green-500 overflow-hidden">
-        <CardHeader className="bg-gradient-to-r from-green-500/5 to-transparent pb-3">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-lg bg-green-500/10 flex items-center justify-center">
-              <Filter className="h-4 w-4 text-green-500" />
-            </div>
-            <CardTitle className="text-base">Filters</CardTitle>
           </div>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-4">
-          <div className="flex flex-col md:flex-row gap-4">
-            <div className="relative flex-1">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        </div>
+
+        {/* ========== STATS DASHBOARD ========== */}
+        {showStats && (
+          <div>
+            <CompletedTasksStats departments={departments} />
+          </div>
+        )}
+
+        {/* ========== UNIFIED CONTROL & FILTERS BAR ========== */}
+        <div className="rounded-2xl border border-border/70 bg-card/85 backdrop-blur-sm p-3.5 sm:p-4 shadow-sm space-y-3">
+          <div className="flex flex-col xl:flex-row gap-3 items-stretch xl:items-center">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search tasks or assignees..."
-                className="pl-8"
+                placeholder="Search tasks, repos, or assignees..."
+                className="pl-9 h-10 rounded-xl bg-background/60 border-border/70"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
             </div>
-            <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
-              <SelectTrigger className="w-full md:w-[200px]">
-                <SelectValue placeholder="Filter by department" />
-              </SelectTrigger>
-              <SelectContent className="max-h-[250px] overflow-y-auto">
-                <SelectItem value="all">All Departments</SelectItem>
-                {Array.isArray(departments) && departments.map((department) => {
-                  const deptColorInfo = getDeptColor(department.color)
-                  return (
-                    <SelectItem key={department._id} value={department._id}>
-                      <div className="flex items-center">
-                        <div className={`w-3 h-3 rounded-full mr-2 ${deptColorInfo.bgClass}`} style={deptColorInfo.style}></div>
-                        {department.name}
-                      </div>
-                    </SelectItem>
-                  )
-                })}
-              </SelectContent>
-            </Select>
-            <Select value={submissionFilter} onValueChange={setSubmissionFilter}>
-              <SelectTrigger className="w-full md:w-[200px]">
-                <SelectValue placeholder="Filter by submission" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Submissions</SelectItem>
-                <SelectItem value="pending">Pending Review</SelectItem>
-                <SelectItem value="approved">Approved</SelectItem>
-                <SelectItem value="rejected">Rejected</SelectItem>
-                <SelectItem value="noSubmission">No Submission</SelectItem>
-              </SelectContent>
-            </Select>
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+              <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
+                <SelectTrigger className="w-full sm:w-[190px] h-10 rounded-xl bg-background/60 border-border/70">
+                  <SelectValue placeholder="All Departments" />
+                </SelectTrigger>
+                <SelectContent className="max-h-[250px] overflow-y-auto">
+                  <SelectItem value="all">All Departments</SelectItem>
+                  {Array.isArray(departments) && departments.map((department) => {
+                    const deptColorInfo = getDeptColor(department.color)
+                    return (
+                      <SelectItem key={department._id} value={department._id}>
+                        <div className="flex items-center">
+                          <div className={`w-2.5 h-2.5 rounded-full mr-2 ${deptColorInfo.bgClass}`} style={deptColorInfo.style}></div>
+                          {department.name}
+                        </div>
+                      </SelectItem>
+                    )
+                  })}
+                </SelectContent>
+              </Select>
+
+              <Select value={submissionFilter} onValueChange={setSubmissionFilter}>
+                <SelectTrigger className="w-full sm:w-[180px] h-10 rounded-xl bg-background/60 border-border/70">
+                  <SelectValue placeholder="All Submissions" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Submissions</SelectItem>
+                  <SelectItem value="pending">Pending Review</SelectItem>
+                  <SelectItem value="approved">Approved</SelectItem>
+                  <SelectItem value="rejected">Rejected</SelectItem>
+                  <SelectItem value="noSubmission">No Submission</SelectItem>
+                </SelectContent>
+              </Select>
+
+              {/* View Mode Segmented Switch */}
+              <div className="inline-flex items-center p-1 rounded-xl bg-muted/50 border border-border/60 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("grid")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    viewMode === "grid"
+                      ? "bg-card text-foreground shadow-sm border border-border/50"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  title="Grid View"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("list")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    viewMode === "list"
+                      ? "bg-card text-foreground shadow-sm border border-border/50"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  title="List View"
+                >
+                  <List className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">List</span>
+                </button>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowStats(!showStats)}
+                className="h-10 px-3 rounded-xl border border-border/70 bg-background/60 hover:bg-muted text-foreground hover:scale-100 shrink-0"
+              >
+                <BarChart3 className="h-4 w-4 mr-1.5 text-emerald-500" />
+                <span className="text-xs font-medium">{showStats ? "Hide Stats" : "Stats"}</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fetchData(page, debouncedSearch, selectedDepartment, submissionFilter)}
+                disabled={isPageLoading}
+                className="h-10 px-3 rounded-xl border border-border/70 bg-background/60 hover:bg-muted text-foreground hover:scale-100 shrink-0"
+                title="Refresh completed tasks"
+              >
+                {isPageLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              </Button>
+
+              {hasActiveFilters && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleResetFilters}
+                  className="h-10 px-3 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:scale-100 shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                  Reset
+                </Button>
+              )}
+            </div>
           </div>
-        </CardContent>
-      </Card>
+        </div>
 
       {/* ========== TABS SECTION ========== */}
       <Tabs defaultValue="tasks" className="w-full">
-        <TabsList className="h-auto p-1 bg-muted/40 border border-border/60 rounded-xl inline-flex gap-1 mb-6">
+        <TabsList className="h-auto p-1 bg-muted/40 border border-border/60 rounded-xl inline-flex gap-1 mb-5">
           <TabsTrigger 
             value="tasks" 
             className="flex items-center gap-2 py-2 px-4 rounded-lg text-sm font-medium data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm hover:text-foreground transition-all duration-200"
           >
             <Check className="h-4 w-4" />
             <span>Tasks</span>
+            <span className="text-[11px] opacity-80 tabular-nums">({filteredTasks.length})</span>
           </TabsTrigger>
           <TabsTrigger 
             value="submissions" 
@@ -550,49 +597,51 @@ const [isReviewing, setIsReviewing] = useState(false)
           >
             <Github className="h-4 w-4" />
             <span>Submissions</span>
+            <span className="text-[11px] opacity-80 tabular-nums">({filteredTasks.filter((t) => t.submission).length})</span>
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="tasks" className="mt-0">
           {filteredTasks.length === 0 ? (
-            <Card className="bg-muted/40">
-              <CardContent className="flex flex-col items-center justify-center py-10">
-                <div className="rounded-full bg-background p-3 mb-3">
+            <Card className="bg-muted/25 border-border/70 rounded-2xl">
+              <CardContent className="flex flex-col items-center justify-center py-12">
+                <div className="rounded-2xl bg-background border border-border/70 p-3.5 mb-3">
                   <Check className="h-6 w-6 text-muted-foreground" />
                 </div>
-                <h3 className="text-xl font-semibold mb-1">No completed tasks found</h3>
-                <p className="text-muted-foreground text-center max-w-md">
-                  There are no completed tasks matching your current filters. Try changing your search criteria or check back later.
+                <h3 className="text-lg font-semibold mb-1">No completed tasks found</h3>
+                <p className="text-muted-foreground text-sm text-center max-w-md">
+                  There are no completed tasks matching your current filters. Try adjusting search or filters.
                 </p>
               </CardContent>
             </Card>
           ) : viewMode === "grid" ? (
-            <div className={`grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
+            <div className={`grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch transition-opacity duration-200 ${isPageLoading ? "opacity-40 pointer-events-none" : "opacity-100"}`}>
               {filteredTasks.map((task) => {
                 const submission = getSubmissionForTask(task)
                 const document = submission ? getDocumentDetails(submission.documentLink, submission.fileType) : null
                 return (
                   <Card
                     key={task._id}
-                    className="min-w-0 overflow-hidden rounded-xl border border-border/70 border-l-4 border-l-emerald-500 bg-card/95 transition-all duration-200 hover:shadow-xl hover:border-emerald-500/40 dark:hover:shadow-emerald-500/10 group flex flex-col justify-between h-full"
+                    className="min-w-0 overflow-hidden rounded-2xl border border-border/70 bg-card/90 backdrop-blur-sm transition-all duration-200 hover:shadow-xl hover:border-emerald-500/40 group flex flex-col h-full"
                   >
+                    <div className={`h-1 w-full shrink-0 ${getSubmissionAccentLine(submission)}`} />
                     {/* ========== CARD HEADER ========== */}
-                    <CardHeader className="pb-3 bg-gradient-to-r from-emerald-500/[0.06] to-transparent flex-shrink-0">
+                    <CardHeader className="px-4 pt-4 pb-3 border-b border-border/50 bg-muted/[0.15] flex-shrink-0">
                       <div className="flex justify-between items-start gap-3 mb-2">
                         <div className="flex-1 min-w-0">
-                          <CardTitle className="text-base font-semibold line-clamp-2 group-hover:text-green-600 dark:group-hover:text-green-400 transition-colors">
+                          <CardTitle className="text-base font-semibold leading-snug line-clamp-2 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                             {task.title}
                           </CardTitle>
-                          <CardDescription className="line-clamp-2 mt-1.5 text-xs">
-                            {task.description}
+                          <CardDescription className="line-clamp-2 mt-1 text-xs leading-relaxed min-h-[2.25rem]">
+                            {task.description || "No task description provided."}
                           </CardDescription>
                         </div>
                         {submission && (
                           <div className="flex-shrink-0 flex flex-col gap-1 items-end">
                             {getSubmissionStatusBadge(submission.status)}
                             {submission.resubmittedAt && (
-                              <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900/50 dark:text-blue-300 dark:hover:bg-blue-900/70 flex items-center gap-1 text-xs">
-                                <RefreshCw className="h-3 w-3" /> Resubmitted
+                              <Badge variant="outline" className="bg-sky-500/10 text-sky-600 dark:text-sky-300 border-sky-500/30 flex items-center gap-1 text-[10px]">
+                                <RefreshCw className="h-2.5 w-2.5" /> Resubmitted
                               </Badge>
                             )}
                           </div>
@@ -600,51 +649,49 @@ const [isReviewing, setIsReviewing] = useState(false)
                       </div>
                       
                       {/* Task Meta Info */}
-                      <div className="flex items-center gap-3 pt-2 border-t border-green-500/10">
-                        {task.department && (() => {
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/40">
+                        {task.department ? (() => {
                           const deptColorInfo = getDeptColor(task.department.color)
                           return (
                             <Badge
                               variant="outline"
-                              className="border-none bg-background/50 hover:bg-background flex items-center gap-1.5 text-xs"
+                              className="border-border/60 bg-background/60 flex items-center gap-1.5 text-[11px] font-medium"
                             >
                               <div className={`w-2 h-2 rounded-full ${deptColorInfo.bgClass}`} style={deptColorInfo.style}></div>
-                              <span>{task.department.name}</span>
+                              <span className="truncate max-w-[140px]">{task.department.name}</span>
                             </Badge>
                           )
-                        })()}
-                        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                        })() : <span />}
+                        <div className="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums shrink-0">
                           <Clock className="h-3 w-3" />
-                          <span>{formatDate(task.dueDate)}</span>
+                          <span>Due {formatDate(task.dueDate)}</span>
                         </div>
                       </div>
                     </CardHeader>
 
                     {/* ========== CARD CONTENT - SUBMISSION SECTION ========== */}
-                    <CardContent className="pb-3 pt-3 flex-1 flex flex-col justify-between">
+                    <CardContent className="px-4 py-3.5 flex-1 flex flex-col gap-3">
                       {submission ? (
-                        <div className="space-y-3 flex-1 flex flex-col justify-between">
-                          <div>
-                            <div className="flex items-center gap-2 mb-2">
-                              <div className="h-6 w-6 rounded-md bg-green-500/10 flex items-center justify-center flex-shrink-0">
-                                <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+                        <>
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-2">
+                              <div className="h-5 w-5 rounded-md bg-emerald-500/12 flex items-center justify-center flex-shrink-0">
+                                <CheckCircle className="h-3 w-3 text-emerald-500" />
                               </div>
-                              <h4 className="text-sm font-medium text-green-600 dark:text-green-400">
+                              <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                                 Submission Details
                               </h4>
                             </div>
                             
-                            <div className="min-w-0 overflow-hidden bg-muted/30 rounded-xl p-3 space-y-2.5 border border-border/50">
+                            <div className="min-w-0 overflow-hidden bg-muted/30 rounded-xl p-3 space-y-2 border border-border/50">
                               {submission.githubLink && (
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <div className="mt-0.5 flex-shrink-0">
-                                    <Github className="h-4 w-4 text-muted-foreground" />
-                                  </div>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Github className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
                                   <a
                                     href={submission.githubLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
+                                    className="text-xs sm:text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
                                     <span className="truncate">{submission.githubLink.replace(/^https?:\/\/(www\.)?github\.com\//, '')}</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
@@ -652,15 +699,13 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 </div>
                               )}
                               {submission.additionalLinks && (
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <div className="mt-0.5 flex-shrink-0">
-                                    <Link2 className="h-4 w-4 text-muted-foreground" />
-                                  </div>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Link2 className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
                                   <a
                                     href={submission.additionalLinks}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
+                                    className="text-xs sm:text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
                                     <span className="truncate">{formatSafeHost(submission.additionalLinks)}</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
@@ -668,15 +713,13 @@ const [isReviewing, setIsReviewing] = useState(false)
                                 </div>
                               )}
                               {document?.url && (
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <div className="mt-0.5 flex-shrink-0">
-                                    <FileText className="h-4 w-4 text-muted-foreground" />
-                                  </div>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
                                   <a
                                     href={document.url}
                                     target={document.isImage ? "_self" : "_blank"}
                                     rel="noopener noreferrer"
-                                    className="text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
+                                    className="text-xs sm:text-sm font-medium text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1.5 flex-1 min-w-0"
                                   >
                                     <span className="truncate">{document.fileName} ({document.fileType})</span>
                                     <ExternalLink className="h-3 w-3 flex-shrink-0" />
@@ -685,8 +728,8 @@ const [isReviewing, setIsReviewing] = useState(false)
                               )}
                               {submission.notes && (
                                 <div className="pt-2 border-t border-border/50 min-w-0">
-                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">Notes</p>
-                                  <p className="text-xs sm:text-sm line-clamp-3 text-foreground/85 break-words [overflow-wrap:anywhere] leading-relaxed">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-0.5">Notes</p>
+                                  <p className="text-xs line-clamp-2 text-foreground/85 break-words [overflow-wrap:anywhere] leading-relaxed">
                                     {submission.notes}
                                   </p>
                                 </div>
@@ -694,32 +737,34 @@ const [isReviewing, setIsReviewing] = useState(false)
                             </div>
                           </div>
                           
-                          {/* AI Review Card or Pending Badge */}
-                          {submission.aiReviewDetails ? (
-                            <ParikshakReviewCard submission={submission} />
-                          ) : (
-                            <div className="mt-3 p-3 bg-emerald-500/[0.06] rounded-xl border border-dashed border-emerald-500/30 flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium min-w-0">
-                                <Sparkles className="h-4 w-4 text-emerald-500 animate-pulse shrink-0" />
-                                <span className="truncate">Ready for Parikshak AI Review</span>
+                          {/* AI Review Card or Pending Badge (pinned cleanly at bottom of card content) */}
+                          <div className="mt-auto">
+                            {submission.aiReviewDetails ? (
+                              <ParikshakReviewCard submission={submission} />
+                            ) : (
+                              <div className="p-3 bg-emerald-500/[0.06] rounded-xl border border-dashed border-emerald-500/30 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium min-w-0">
+                                  <Sparkles className="h-4 w-4 text-emerald-500 animate-pulse shrink-0" />
+                                  <span className="truncate">Ready for Parikshak AI Review</span>
+                                </div>
+                                <Badge variant="outline" className="text-[10px] shrink-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                                  Pending Check
+                                </Badge>
                               </div>
-                              <Badge variant="outline" className="text-[10px] shrink-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
-                                Pending AI Check
-                              </Badge>
-                            </div>
-                          )}
-                        </div>
+                            )}
+                          </div>
+                        </>
                       ) : (
-                        <div className="flex flex-col items-center justify-center py-6 text-muted-foreground bg-muted/20 rounded-lg border border-dashed border-muted">
-                          <HelpCircle className="h-8 w-8 mb-2 opacity-50" />
+                        <div className="flex-1 flex flex-col items-center justify-center py-8 text-muted-foreground bg-muted/20 rounded-xl border border-dashed border-border/60">
+                          <HelpCircle className="h-7 w-7 mb-2 opacity-50" />
                           <p className="text-sm font-medium">No submission yet</p>
-                          <p className="text-xs mt-1">Awaiting employee submission</p>
+                          <p className="text-xs mt-0.5">Awaiting employee submission</p>
                         </div>
                       )}
                     </CardContent>
 
                     {/* ========== CARD FOOTER - ACTIONS ========== */}
-                    <CardFooter className="flex flex-col items-stretch gap-3 border-t border-border/60 bg-muted/20 p-3.5 mt-auto">
+                    <CardFooter className="flex flex-col items-stretch gap-2.5 border-t border-border/60 bg-muted/20 px-4 py-3 mt-auto">
                       <div className="flex items-center justify-between gap-2 w-full min-w-0">
                         {task.assignee ? (
                           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -746,9 +791,10 @@ const [isReviewing, setIsReviewing] = useState(false)
                       <div className="flex flex-wrap items-center gap-2 w-full">
                         {submission && (
                           <Button
+                            variant="outline"
                             size="sm"
                             disabled={isEvaluating}
-                            className="flex-1 min-w-[96px] h-8 px-2.5 text-xs bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 disabled:opacity-50 flex items-center justify-center gap-1.5 font-semibold rounded-lg transition-colors"
+                            className="flex-1 min-w-[96px] h-8 px-2.5 text-xs bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 border border-emerald-500/40 disabled:opacity-50 flex items-center justify-center gap-1.5 font-semibold rounded-lg hover:scale-100"
                             onClick={() => handleRunParikshak(submission, task)}
                           >
                             {isEvaluating && evaluatingSubmission?._id === submission._id ? (
@@ -763,14 +809,15 @@ const [isReviewing, setIsReviewing] = useState(false)
                           variant="outline" 
                           size="sm" 
                           onClick={() => navigate(`/tasks/${task._id}`)} 
-                          className="flex-1 min-w-[68px] h-8 px-2.5 text-xs font-medium rounded-lg border-border/70 hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/40"
+                          className="flex-1 min-w-[68px] h-8 px-2.5 text-xs font-medium rounded-lg border border-border/80 bg-background/70 hover:bg-muted text-foreground hover:text-foreground hover:scale-100"
                         >
                           View
                         </Button>
                         {submission && isAdmin && (
                           <Button
+                            variant="outline"
                             size="sm"
-                            className="flex-1 min-w-[84px] h-8 px-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow-sm"
+                            className="flex-1 min-w-[84px] h-8 px-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg shadow-sm hover:scale-100"
                             onClick={() => openReviewDialog(submission, task)}
                           >
                             {submission.status === "Pending" ? "Review" : "Re-review"}
@@ -892,9 +939,10 @@ const [isReviewing, setIsReviewing] = useState(false)
                               <div className="flex justify-end gap-2">
                                 {submission && (
                                   <Button
+                                    variant="outline"
                                     size="sm"
                                     disabled={isEvaluating}
-                                    className="h-8 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 disabled:opacity-50 flex items-center gap-1 text-xs rounded-lg"
+                                    className="h-8 px-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 border border-emerald-500/40 disabled:opacity-50 flex items-center gap-1 text-xs font-semibold rounded-lg hover:scale-100"
                                     onClick={() => handleRunParikshak(submission, task)}
                                   >
                                     <Sparkles className="h-3.5 w-3.5" />
@@ -905,14 +953,15 @@ const [isReviewing, setIsReviewing] = useState(false)
                                   variant="outline"
                                   size="sm"
                                   onClick={() => navigate(`/tasks/${task._id}`)}
-                                  className="h-8 rounded-lg"
+                                  className="h-8 px-2.5 text-xs border border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
                                 >
                                   View
                                 </Button>
                                 {submission && isAdmin && (
                                   <Button
+                                    variant="outline"
                                     size="sm"
-                                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+                                    className="h-8 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100"
                                     onClick={() => openReviewDialog(submission, task)}
                                   >
                                     {submission.status === "Pending" ? "Review" : "Re-review"}
@@ -1054,14 +1103,15 @@ const [isReviewing, setIsReviewing] = useState(false)
                                   variant="outline"
                                   size="sm"
                                   onClick={() => navigate(`/tasks/${task._id}`)}
-                                  className="h-8"
+                                  className="h-8 px-3 text-xs border border-border/80 bg-background/70 hover:bg-muted text-foreground rounded-lg hover:scale-100"
                                 >
                                   View Task
                                 </Button>
                                 {isAdmin && (
                                   <Button
+                                    variant="outline"
                                     size="sm"
-                                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg"
+                                    className="h-8 px-3 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 rounded-lg hover:scale-100"
                                     onClick={() => openReviewDialog(submission, task)}
                                   >
                                     {submission.status === "Pending" ? "Review" : "Re-review"}
@@ -1313,9 +1363,10 @@ const [isReviewing, setIsReviewing] = useState(false)
                 Cancel
               </Button>
               <Button 
+                variant="outline"
                 onClick={handleReviewSubmission} 
                 disabled={isReviewing} 
-                className="flex-1 sm:flex-none h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20 transition-all duration-200 disabled:opacity-50 font-semibold text-sm"
+                className="flex-1 sm:flex-none h-10 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white hover:text-white border border-emerald-500/70 shadow-md shadow-emerald-600/20 transition-all duration-200 disabled:opacity-50 font-semibold text-sm hover:scale-100"
               >
                 {isReviewing ? (
                   <span className="flex items-center gap-2">
@@ -1351,6 +1402,7 @@ const [isReviewing, setIsReviewing] = useState(false)
           }
         }}
       />
+      </div>
     </div>
   )
 }
