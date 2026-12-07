@@ -297,7 +297,7 @@ const StartDay = () => {
       startTime: new Date(),
       message: 'Day started successfully! You are now working.',
       currentHours: 0,
-      workLocation: data.workLocationType || data.workLocation || 'Pending',
+      workLocation: data.workLocationType || data.workLocation || 'Remote',
       locationVerificationStatus: data.locationVerificationStatus || 'Pending'
     });
 

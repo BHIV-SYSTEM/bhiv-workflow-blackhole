@@ -13,6 +13,10 @@ const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const { forceSyncAttendanceRange } = require('../services/attendanceCronJobs');
 const { formatEmployeeId } = require('../utils/employeeId');
+const {
+  buildAttendanceLocationView,
+  resolveWorkLocationType,
+} = require('../utils/liveLocationView');
 
 // Helper to get branch filter from request headers
 const getBranchQuery = (req) => {
@@ -176,7 +180,7 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
     });
 
     // Build complete list with locations and AIMS integration
-    const liveAttendance = allUsers.map(user => {
+    const liveAttendance = await Promise.all(allUsers.map(async (user) => {
       const userId = user._id.toString();
       const attendance = attendanceMap.get(userId);
       const aim = aimsMap.get(userId);
@@ -196,6 +200,10 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
         startTime = attendance.startDayTime;
       }
 
+      // Same shared location view as the Live Location and Live Attendance
+      // tabs — one source of truth for every screen.
+      const locationView = await buildAttendanceLocationView(attendance);
+
       return {
         userId: user._id,
         name: user.name,
@@ -211,17 +219,19 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
         endDayWorkLocationType: attendance?.endDayLocation?.classification || null,
         endDayLocationVerificationStatus: attendance?.endDayLocation?.verificationStatus || null,
         endDayLocation: attendance?.endDayLocation || null,
+        endDayLocationLabel: locationView.endDayLabel,
         hoursWorked: attendance?.totalHoursWorked || 0,
-        workLocationType: attendance?.workLocationType || 'Office',
+        workLocationType: (attendance ? resolveWorkLocationType(attendance) : null) || 'Office',
         locationVerificationStatus: attendance?.locationVerificationStatus || null,
-        location: attendance?.startDayLocation ? {
-          latitude: attendance.startDayLocation.latitude,
-          longitude: attendance.startDayLocation.longitude,
-          address: attendance.startDayLocation.address || 'Location tracked',
-          accuracy: attendance.startDayLocation.accuracy
-        } : null,
+        currentLocation: locationView.currentLocation,
+        currentLocationLabel: locationView.currentLocationLabel,
+        currentLocationUrl: locationView.currentLocationUrl,
+        locationSource: locationView.locationSource,
+        startDayLocationLabel: locationView.startDayLabel,
+        distanceFromOffice: locationView.distanceFromOffice,
+        location: locationView.currentLocation,
         isPresent: isPresent,
-        hasLocation: !!attendance?.startDayLocation,
+        hasLocation: Boolean(locationView.currentLocation),
         hasAim: hasAim,
         aimDetails: aim ? {
           aims: aim.aims,
@@ -230,7 +240,7 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
           completionComment: aim.completionComment
         } : null
       };
-    });
+    }));
 
     // Calculate statistics
     const totalEmployees = liveAttendance.length;

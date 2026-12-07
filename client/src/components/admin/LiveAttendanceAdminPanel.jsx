@@ -602,25 +602,31 @@ const LiveAttendanceAdminPanel = () => {
               </CardHeader>
               <CardContent className="p-0">
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[900px] text-sm">
+                  <table className="w-full min-w-[1240px] text-sm">
                     <thead className="bg-muted/50 text-muted-foreground text-xs uppercase tracking-wider">
                       <tr>
                         <th className="px-5 py-3 text-left font-semibold">Employee</th>
                         <th className="px-5 py-3 text-left font-semibold">Current location</th>
+                        <th className="px-5 py-3 text-left font-semibold">Start day</th>
+                        <th className="px-5 py-3 text-left font-semibold">End day</th>
                         <th className="px-5 py-3 text-left font-semibold">Distance</th>
                         <th className="px-5 py-3 text-left font-semibold">Work mode</th>
                         <th className="px-5 py-3 text-left font-semibold">Current IP</th>
-                        <th className="px-5 py-3 text-left font-semibold">Start time</th>
                         <th className="px-5 py-3 text-left font-semibold">Attendance</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
                       {filteredUsers.map((record) => {
+                        // Shared location view from the server: identical to the
+                        // Live Location tab for the same employee.
                         const point = record.currentLocation;
                         const hasLocation = Number.isFinite(point?.latitude) && Number.isFinite(point?.longitude);
-                        const locationLabel = hasLocation
-                          ? (point.address || `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`)
-                          : 'Location not shared';
+                        const mapUrl = record.currentLocationUrl
+                          || (hasLocation ? `https://www.google.com/maps?q=${point.latitude},${point.longitude}` : null);
+                        const locationLabel = record.currentLocationLabel || 'Location not shared';
+                        const formatTime = (value) => value
+                          ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                          : '—';
                         return (
                           <tr key={`presence-${record.user?._id || record._id}`} className="hover:bg-muted/30">
                             <td className="px-5 py-4 font-medium text-foreground">
@@ -628,7 +634,7 @@ const LiveAttendanceAdminPanel = () => {
                               <div className="text-xs text-muted-foreground mt-0.5">{record.user?.email || ''}</div>
                             </td>
                             <td className="px-5 py-4">
-                              {hasLocation ? (
+                              {mapUrl ? (
                                 <a href="/attendance-dashboard#live-map" className="inline-flex max-w-[280px] items-center gap-1.5 text-primary hover:underline" title="Open the in-app attendance map">
                                   <MapPin className="h-4 w-4 shrink-0" />
                                   <span className="truncate">{locationLabel}</span>
@@ -636,6 +642,18 @@ const LiveAttendanceAdminPanel = () => {
                               ) : (
                                 <span className="text-muted-foreground">{locationLabel}</span>
                               )}
+                            </td>
+                            <td className="px-5 py-4">
+                              <div className="tabular-nums text-foreground">{formatTime(record.startDayTime)}</div>
+                              <div className="mt-0.5 max-w-[200px] truncate text-xs text-muted-foreground" title={record.startDayLocationLabel || ''}>
+                                {record.startDayLocationLabel || 'Not shared'}
+                              </div>
+                            </td>
+                            <td className="px-5 py-4">
+                              <div className="tabular-nums text-foreground">{record.endDayTime ? formatTime(record.endDayTime) : '—'}</div>
+                              <div className="mt-0.5 max-w-[200px] truncate text-xs text-muted-foreground" title={record.endDayLocationLabel || ''}>
+                                {record.endDayTime ? (record.endDayLocationLabel || 'Not shared') : '—'}
+                              </div>
                             </td>
                             <td className="px-5 py-4 tabular-nums">
                               {Number.isFinite(record.distanceFromOffice) ? `${Math.round(record.distanceFromOffice)} m` : '—'}
@@ -647,9 +665,6 @@ const LiveAttendanceAdminPanel = () => {
                             </td>
                             <td className="px-5 py-4 font-mono text-xs text-muted-foreground">
                               {record.currentIpAddress || '—'}
-                            </td>
-                            <td className="px-5 py-4 tabular-nums text-muted-foreground">
-                              {record.startDayTime ? new Date(record.startDayTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
                             </td>
                             <td className="px-5 py-4">{getStatusBadge(record)}</td>
                           </tr>

@@ -9,6 +9,14 @@ const {
   checkPreviousDayMissingProgress,
   checkTodayAimStatus,
 } = require('../utils/progressValidation');
+const { resolveWorkLocationType } = require('../utils/liveLocationView');
+
+// Stored records may still say Pending; the employee-facing status must show
+// a real mode. Only Pending is resolved — other stored values pass through.
+const displayWorkLocation = (record, fallback) =>
+  record?.workLocationType === 'Pending'
+    ? resolveWorkLocationType(record)
+    : (record?.workLocationType || fallback);
 
 /**
  * GET /api/attendance/status
@@ -110,7 +118,7 @@ router.get('/status', auth, async (req, res) => {
         startTime: attendance.startDayTime || attendance.startTime,
         endTime: null,
         attendanceId: attendance._id,
-        workLocation: attendance.workLocationType || 'Unknown',
+        workLocation: displayWorkLocation(attendance, 'Unknown'),
         locationVerificationStatus: attendance.locationVerificationStatus || null,
         location: attendance.startDayLocation || attendance.location,
         startDayLocation: attendance.startDayLocation || attendance.location || null,
@@ -157,7 +165,7 @@ router.get('/status', auth, async (req, res) => {
       startTime: (todayAttendance && todayAttendance.startDayTime) || (todayWorkSession && todayWorkSession.startTime) || null,
       endTime: endedTime,
       attendanceId: todayAttendance?._id || attendance?._id || null,
-      workLocation: todayAttendance?.workLocationType || attendance?.workLocationType || null,
+      workLocation: displayWorkLocation(todayAttendance, null) || displayWorkLocation(attendance, null),
       locationVerificationStatus: todayAttendance?.locationVerificationStatus || attendance?.locationVerificationStatus || null,
       startDayLocation: todayAttendance?.startDayLocation || attendance?.startDayLocation || null,
       endDayLocation: todayAttendance?.endDayLocation || attendance?.endDayLocation || null,

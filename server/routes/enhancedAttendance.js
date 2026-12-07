@@ -6,6 +6,7 @@ const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
+const { resolvePendingWorkMode } = require('../utils/liveLocationView');
 const { reverseGeocode } = require('../utils/reverseGeocode');
 const enhancedSalaryCalculator = require('../services/enhancedSalaryCalculator');
 const {
@@ -106,7 +107,7 @@ router.post('/start-day', auth, async (req, res) => {
         console.warn('Remote locality lookup failed:', geocodeError.message);
       }
     }
-    const workLocationType = locationResult.classification;
+    const workLocationType = resolvePendingWorkMode(locationResult.classification, req.ip);
     const startDayData = {
       user: userId,
       date: today,

@@ -25,6 +25,11 @@ const {
   signalLateCheckin,
   signalExcessiveIdle,
 } = require('../services/karmaClient');
+const {
+  buildAttendanceLocationView,
+  resolveWorkLocationType,
+  resolvePendingWorkMode,
+} = require('../utils/liveLocationView');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -246,7 +251,7 @@ router.post('/start', auth, async (req, res) => {
 
     const startTime = new Date();
     const startLocation = await getStartLocationDetails(reading, locationResult);
-    let workLocationType = locationResult.classification;
+    let workLocationType = resolvePendingWorkMode(locationResult.classification, observedIp);
     // An explicit Work From Home choice is recorded as Remote; it never
     // overrides a verified Office reading (rejected above).
     if (workFromHome === true && workLocationType !== 'Office') {
@@ -416,7 +421,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     
     const startTime = new Date();
     const startLocation = await getStartLocationDetails(reading, locationResult);
-    let workLocationType = locationResult.classification;
+    let workLocationType = resolvePendingWorkMode(locationResult.classification, observedIp);
     // An explicit Work From Home choice is recorded as Remote; it never
     // overrides a verified Office reading (rejected above).
     if (workFromHome === true && workLocationType !== 'Office') {
@@ -759,7 +764,7 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
       record.endDayLocation.verificationAttempts.push(locationDetails);
     } else {
       record.startDayLocation = locationDetails;
-      record.workLocationType = result.classification;
+      record.workLocationType = resolvePendingWorkMode(result.classification, record.deviceInfo?.ipAddress);
       record.locationVerificationStatus = result.verificationStatus;
       record.locationVerificationReason = result.reason;
       record.locationDistanceFromOffice = result.distance;
@@ -772,7 +777,7 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
         dailyRecord.endDayLocation = record.endDayLocation;
       } else {
         dailyRecord.startDayLocation = locationDetails;
-        dailyRecord.workLocationType = result.classification;
+        dailyRecord.workLocationType = record.workLocationType;
         dailyRecord.locationVerificationStatus = result.verificationStatus;
         dailyRecord.locationVerificationReason = result.reason;
         dailyRecord.locationDistanceFromOffice = result.distance;
@@ -798,7 +803,7 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
     return res.status(verificationStatus === 'Pending' ? 202 : 200).json({
       success: true,
       locationType,
-      workLocationType: locationType === 'StartDay' ? result.classification : record.workLocationType,
+      workLocationType: record.workLocationType,
       endDayLocation: locationType === 'EndDay' ? record.endDayLocation : undefined,
       locationVerificationStatus: verificationStatus,
       locationVerificationReason: locationType === 'EndDay'
@@ -1818,16 +1823,15 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
     });
 
     // Build complete attendance list with all users
-    const completeAttendance = allUsers.map(user => {
+    const completeAttendance = await Promise.all(allUsers.map(async (user) => {
       const userId = user._id.toString();
       const attendanceRecord = attendanceMap.get(userId);
       const workSession = workSessionMap.get(userId);
       
       if (attendanceRecord) {
-        const latestLiveLocation = attendanceRecord.locationHistory?.length
-          ? attendanceRecord.locationHistory[attendanceRecord.locationHistory.length - 1]
-          : null;
-        const currentLocation = latestLiveLocation || attendanceRecord.startDayLocation || null;
+        // Single source of truth: the same location view feeds the Live
+        // Location tab, the Live Attendance tab and every other screen.
+        const locationView = await buildAttendanceLocationView(attendanceRecord);
         // User has attendance record
         return {
           ...attendanceRecord,
@@ -1835,12 +1839,15 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
             (attendanceRecord.isLate ? 'late' : 'present') :
             (attendanceRecord.isLeave ? 'on-leave' : 'absent'),
           workSession: workSession || null, // Include work session info
-          currentLocation,
-          distanceFromOffice: Number.isFinite(latestLiveLocation?.distanceFromOffice)
-            ? latestLiveLocation.distanceFromOffice
-            : (Number.isFinite(attendanceRecord.locationDistanceFromOffice) ? attendanceRecord.locationDistanceFromOffice : null),
+          currentLocation: locationView.currentLocation,
+          currentLocationLabel: locationView.currentLocationLabel,
+          currentLocationUrl: locationView.currentLocationUrl,
+          locationSource: locationView.locationSource,
+          startDayLocationLabel: locationView.startDayLabel,
+          endDayLocationLabel: locationView.endDayLabel,
+          distanceFromOffice: locationView.distanceFromOffice,
           currentIpAddress: attendanceRecord.deviceInfo?.ipAddress || null,
-          workLocationType: attendanceRecord.workLocationType || workSession?.workLocation || null
+          workLocationType: resolveWorkLocationType(attendanceRecord) || workSession?.workLocation || null
         };
       } else {
         // User has no attendance - mark as absent
@@ -1860,12 +1867,17 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
           source: null,
           workSession: workSession || null, // Include work session info even for absent users
           currentLocation: null,
+          currentLocationLabel: 'Location not shared',
+          currentLocationUrl: null,
+          locationSource: null,
+          startDayLocationLabel: null,
+          endDayLocationLabel: null,
           distanceFromOffice: null,
           currentIpAddress: null,
           workLocationType: null
         };
       }
-    });
+    }));
 
     // Apply status filter if provided
     let filteredAttendance = completeAttendance;
