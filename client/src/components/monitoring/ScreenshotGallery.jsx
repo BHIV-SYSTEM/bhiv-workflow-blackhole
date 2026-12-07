@@ -6,6 +6,19 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { API_URL, getAuthToken } from '@/lib/api';
 
 /**
+ * Resolve a server-provided asset path against API_URL without doubling the
+ * `/api` prefix: API_URL already ends in `/api` (e.g. https://host/api) and
+ * screenshot urls are absolute API paths (`/api/trinetra/screenshots/:id`),
+ * so a naive join produced `/api/api/...` → 404 → every tile "unavailable".
+ */
+function resolveAssetUrl(url) {
+  if (!url) return url;
+  if (/^https?:\/\//i.test(url)) return url;
+  const base = API_URL.replace(/\/api\/?$/, '');
+  return `${base}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
+/**
  * ScreenshotGallery
  * Periodic screen snapshots for one employee/day, served by
  * GET /api/trinetra/screenshots (RBAC-guarded) and rendered from authenticated
@@ -65,7 +78,7 @@ export function ScreenshotGallery({ employeeId, date, limit = 24 }) {
       const withUrls = await Promise.all(
         list.map(async (shot) => {
           try {
-            const imgResp = await axios.get(`${API_URL}${shot.url}`, {
+            const imgResp = await axios.get(resolveAssetUrl(shot.url), {
               headers: authHeaders(),
               responseType: 'blob'
             });

@@ -50,7 +50,15 @@ const { getIstDayBounds } = require('../utils/telemetryMetrics');
 
 const router = express.Router();
 
-const MANAGER_ROLES = ['Admin', 'Manager'];
+// Roles are stored case-variant across deployments ('admin', 'Admin', …) — the
+// JWT carries the DB value verbatim, so every role comparison here must be
+// case-insensitive or admins silently lose manager RBAC (screenshot gallery,
+// live grid, etc. started returning 403 for lowercase 'admin' sessions).
+const MANAGER_ROLES = ['admin', 'manager'];
+
+function normalizeRole(role) {
+  return String(role || '').trim().toLowerCase();
+}
 const SCREENSHOT_BASE_PATH = process.env.SCREENSHOT_STORAGE_PATH || './uploads/employee_data';
 const MAX_IMAGE_BYTES = parseInt(process.env.MAX_SCREENSHOT_SIZE, 10) || 5 * 1024 * 1024;
 
@@ -70,7 +78,7 @@ let schedulerState = {
 /* ------------------------------------------------------------------ */
 
 function isManager(req) {
-  return !!req.user && MANAGER_ROLES.includes(req.user.role);
+  return !!req.user && MANAGER_ROLES.includes(normalizeRole(req.user.role));
 }
 
 function requireManager(req, res, next) {
@@ -86,7 +94,7 @@ function requireManager(req, res, next) {
 // Management actions that change the shared capture policy are available to
 // the same Admin/Manager roles that may access Employee Monitoring.
 function requireAdmin(req, res, next) {
-  if (!req.user || req.user.role !== 'Admin') {
+  if (!req.user || normalizeRole(req.user.role) !== 'admin') {
     return res.status(403).json({
       success: false,
       error: 'Access denied. Admin only.'
@@ -2369,6 +2377,34 @@ function startTrinetraScheduler() {
   schedulerState.running = true;
   schedulerState.interval_seconds = 30;
   console.log('🧿 TRINETRA scheduler started (alert sweep, cadence from config)');
+
+  // One-time, idempotent repair: captures written while ScreenCapture used the
+  // strict "excised" schema lost metadata.trinetra_mode — the gallery's
+  // `type=periodic` filter — so they stayed invisible even though ingest
+  // reported stored:true. Only the TRINETRA ingest filename pattern
+  // (trinetra_*.jpg) is touched; violation evidence is never marked periodic.
+  // Fire-and-forget: display must never wait on it, and a re-run is a no-op.
+  ScreenCapture.updateMany(
+    {
+      $or: [
+        { metadata: { $exists: false } },
+        { 'metadata.trinetra_mode': { $exists: false } }
+      ],
+      file_path: { $regex: 'trinetra_[0-9]+_[0-9a-f]+\\.jpg$', $options: 'i' }
+    },
+    {
+      $set: {
+        'metadata.trinetra_mode': 'periodic',
+        'metadata.backfilled_from_strict_schema': true
+      }
+    }
+  )
+    .then((res) => {
+      if (res.modifiedCount > 0) {
+        console.log(`🧿 TRINETRA backfill: restored metadata on ${res.modifiedCount} previously invisible capture(s)`);
+      }
+    })
+    .catch((err) => console.warn('[trinetra] metadata backfill failed:', err.message));
 
   // First sweep shortly after boot, then a self-rescheduling cadence.
   scheduleNext(15 * 1000);

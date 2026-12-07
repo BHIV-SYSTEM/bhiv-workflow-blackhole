@@ -1,8 +1,14 @@
 /**
  * ScreenCapture.js
- * DEPRECATED & EXCISED under Niyantran Employee Monitoring V2 Privacy Boundaries.
- * Desktop screenshot capture has been permanently removed across agent, backend, and database.
- * Retained only as a deprecated read-safe schema for backward-compatibility migrations.
+ * Screenshot records for TRINETRA periodic/violation captures
+ * (routes/trinetra.js) plus the legacy monitoring capture services.
+ *
+ * Several writers persist fields beyond the core columns below
+ * (metadata.trinetra_mode, active_application, capture_trigger, OCR and
+ * Cloudinary enrichment, …). The schema must not strip them: strict mode
+ * previously removed every undeclared path on save, so ingest reported
+ * stored:true while metadata.trinetra_mode — the gallery's `type=periodic`
+ * filter — never made it to the database and the admin panel showed nothing.
  */
 
 const mongoose = require('mongoose');
@@ -36,7 +42,10 @@ const screenCaptureSchema = new mongoose.Schema({
   }
 }, {
   timestamps: true,
-  collection: 'screen_captures'
+  collection: 'screen_captures',
+  // Persist every path the writers set (TRINETRA ingest metadata, OCR
+  // enrichment $sets, Cloudinary migration, intelligent-capture flags).
+  strict: false
 });
 
 screenCaptureSchema.index({ employee: 1, timestamp: -1 });
