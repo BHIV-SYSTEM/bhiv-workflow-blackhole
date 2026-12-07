@@ -137,168 +137,19 @@ const RealTimeTracker = () => {
     }
   }, [user.id]);
 
-  // Fallback: Get location from IP address (works when GPS fails - NO SOFTWARE NEEDED!)
-  const getLocationFromIP = useCallback(() => {
-    return new Promise((resolve, reject) => {
-      const services = [
-        'https://ipapi.co/json/',
-        'https://ip-api.com/json/',
-        'https://freeipapi.com/api/json/'
-      ];
-      
-      const tryService = (index) => {
-        if (index >= services.length) {
-          reject(new Error('All IP geolocation services failed'));
-          return;
-        }
-        
-        fetch(services[index], { timeout: 10000 })
-          .then(response => {
-            if (!response.ok) throw new Error('Service unavailable');
-            return response.json();
-          })
-          .then(data => {
-            let lat, lng;
-            
-            if (data.latitude && data.longitude) {
-              lat = parseFloat(data.latitude);
-              lng = parseFloat(data.longitude);
-            } else if (data.lat && data.lon) {
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else if (data.query && data.lat && data.lon) {
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else {
-              throw new Error('Invalid response format');
-            }
-            
-            if (isNaN(lat) || isNaN(lng)) {
-              throw new Error('Invalid coordinates');
-            }
-            
-            resolve({
-              latitude: lat,
-              longitude: lng,
-              accuracy: 5000, // IP-based location is less accurate (~5km radius)
-              source: 'IP'
-            });
-          })
-          .catch(error => {
-            console.warn(`IP geolocation service ${index + 1} failed:`, error);
-            tryService(index + 1);
-          });
-      };
-      
-      tryService(0);
-    });
-  }, []);
-
-  // Get current location with automatic fallback to IP (NO SOFTWARE NEEDED!)
-  const getCurrentLocation = useCallback(() => {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        // Fallback to IP-based location (NO SOFTWARE NEEDED!)
-        console.log('📍 GPS not available, using IP-based location (no software needed)...');
-        getLocationFromIP()
-          .then(resolve)
-          .catch(() => {
-            const error = new Error('Geolocation is not supported and IP location failed');
-            error.code = 'NOT_SUPPORTED';
-            reject(error);
-          });
-        return;
-      }
-
-      // Try with high accuracy first
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          if (!position || !position.coords) {
-            // Fallback to IP-based location
-            console.log('📍 Invalid GPS data, trying IP-based location...');
-            getLocationFromIP()
-              .then(resolve)
-              .catch(() => {
-                const error = new Error('Invalid location data received');
-                error.code = 'INVALID_DATA';
-                reject(error);
-              });
-            return;
-          }
-          
-          resolve({
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracy: position.coords.accuracy || 0,
-            source: 'GPS'
-          });
-        },
-        (error) => {
-          // If high accuracy fails, try with lower accuracy
-          console.warn('📍 High accuracy GPS failed, trying lower accuracy...', error);
-          
-          navigator.geolocation.getCurrentPosition(
-            (position) => {
-              if (!position || !position.coords) {
-                // Fallback to IP-based location
-                console.log('📍 Lower accuracy GPS failed, trying IP-based location...');
-                getLocationFromIP()
-                  .then(resolve)
-                  .catch(() => {
-                    const enhancedError = new Error(error.message || 'Unable to get location');
-                    enhancedError.code = error.code || 0;
-                    reject(enhancedError);
-                  });
-                return;
-              }
-              
-              resolve({
-                latitude: position.coords.latitude,
-                longitude: position.coords.longitude,
-                accuracy: position.coords.accuracy || 1000,
-                source: 'GPS_LOW'
-              });
-            },
-            (retryError) => {
-              // If both GPS attempts fail, try IP-based location as last resort (NO SOFTWARE NEEDED!)
-              console.warn('📍 GPS location failed, trying IP-based location as fallback (NO SOFTWARE NEEDED!)...', retryError);
-              getLocationFromIP()
-                .then((ipLocation) => {
-                  console.log('✅ Using IP-based location as fallback (NO SOFTWARE NEEDED!)');
-                  resolve(ipLocation);
-                })
-                .catch(() => {
-                  // Ensure error has code property
-                  if (!retryError.code && retryError.message) {
-                    retryError.code = retryError.message.includes('permission') ? 1 : 
-                                    retryError.message.includes('unavailable') ? 2 : 
-                                    retryError.message.includes('timeout') ? 3 : 0;
-                  }
-                  reject(retryError);
-                });
-            },
-            {
-              enableHighAccuracy: false, // Lower accuracy for retry
-              timeout: 15000,
-              maximumAge: 300000 // Accept location up to 5 minutes old
-            }
-          );
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 20000, // 20 seconds
-          maximumAge: 0 // Always get fresh location
-        }
-      );
-    });
-  }, [getLocationFromIP]);
+  // GPS-only location for Start Day: browser permission is mandatory, no IP
+  // fallback — the server refuses imprecise (IP-grade) fixes.
+  const getCurrentLocation = useCallback(
+    () => getFreshLocation({ maxAccuracy: 1000, maxAttempts: 2, timeout: 12000 }),
+    []
+  );
 
   // Start day tracking
   const startDay = async () => {
     try {
       setLoading(true);
       
-      // Get current location
+      // Get current location (exact GPS fix; day cannot start without it)
       const currentLocation = await getCurrentLocation();
       setLocation(currentLocation);
       
@@ -320,7 +171,8 @@ const RealTimeTracker = () => {
         latitude: currentLocation.latitude,
         longitude: currentLocation.longitude,
         address,
-        accuracy: currentLocation.accuracy
+        accuracy: currentLocation.accuracy,
+        timestamp: currentLocation.timestamp || Date.now()
       });
 
       if (response.success) {
@@ -335,9 +187,17 @@ const RealTimeTracker = () => {
       }
     } catch (error) {
       console.error('Error starting day:', error);
+      let description;
+      if (error?.code === 1) {
+        description = 'Location permission is required to start your day. Allow location access in your browser, then retry.';
+      } else if (typeof error?.code === 'number' || error?.code === 'INSUFFICIENT_ACCURACY' || error?.code === 'UNSUPPORTED' || error?.code === 'NOT_SUPPORTED') {
+        description = 'Could not get an accurate location. Enable location for this site in your browser settings, then retry.';
+      } else {
+        description = error.response?.data?.error || "Failed to start your work day";
+      }
       toast({
         title: "Failed to Start Day",
-        description: error.response?.data?.error || "Failed to start your work day",
+        description,
         variant: "destructive"
       });
     } finally {

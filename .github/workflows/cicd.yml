@@ -48,8 +48,8 @@ jobs:
             Monitoring/prometheus.yml
             Monitoring/datasource.yml
             mongo-init.js
-            employee-agent/dist/Employee Activity Agent Setup 1.1.0.exe
-            employee-agent/dist/Employee Activity Agent Setup 1.1.0.exe.blockmap
+            employee-agent/dist/Employee Activity Agent Setup 1.2.0.exe
+            employee-agent/dist/Employee Activity Agent Setup 1.2.0.exe.blockmap
 
   build:
     name: Build production images
@@ -171,8 +171,8 @@ jobs:
             # The installer exe is tracked in git (see employee-agent/.gitignore)
             # and rides along in the deployment tarball — stage it into the
             # bind-mounted dir so no manual scp is ever required.
-            if [ -f "employee-agent/dist/Employee Activity Agent Setup 1.1.0.exe" ]; then
-              cp -f "employee-agent/dist/Employee Activity Agent Setup 1.1.0.exe" \
+            if [ -f "employee-agent/dist/Employee Activity Agent Setup 1.2.0.exe" ]; then
+              cp -f "employee-agent/dist/Employee Activity Agent Setup 1.2.0.exe" \
                 /var/tmp/NIYANTRAN/installers/ \
                 || echo "WARN: could not stage repo installer into /var/tmp/NIYANTRAN/installers"
             else
@@ -186,7 +186,7 @@ jobs:
                   -o /var/tmp/NIYANTRAN/installers/.installer.part \
                   "${{ secrets.AGENT_INSTALLER_URL }}"; then
                 mv -f /var/tmp/NIYANTRAN/installers/.installer.part \
-                  "/var/tmp/NIYANTRAN/installers/Employee Activity Agent Setup 1.1.0.exe" \
+                  "/var/tmp/NIYANTRAN/installers/Employee Activity Agent Setup 1.2.0.exe" \
                   || echo "WARN: downloaded installer but could not place it"
               else
                 echo "WARN: AGENT_INSTALLER_URL download failed — keeping any existing installer"

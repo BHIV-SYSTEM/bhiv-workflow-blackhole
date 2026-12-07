@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const INSTALLER_FILE_NAME = 'Employee Activity Agent Setup 1.1.0.exe';
+const INSTALLER_FILE_NAME = 'Employee Activity Agent Setup 1.2.0.exe';
 
 // Version embedded in an artifact name: "Employee Activity Agent Setup 1.2.3.exe"
 // -> "1.2.3". The served artifact is the source of truth for the advertised
@@ -36,7 +36,7 @@ function compareVersions(a, b) {
 }
 
 // Real agent version, read from employee-agent/package.json (cached on first
-// read). Falls back to '1.1.0' only if the file is unreadable (e.g. the
+// read). Falls back to '1.2.0' only if the file is unreadable (e.g. the
 // server Docker image ships just server/, so the repo path may not exist there).
 let agentVersionCache = null;
 function getAgentVersion() {
@@ -48,7 +48,7 @@ function getAgentVersion() {
   } catch (e) {
     // Leave the cache unset so a later read can succeed (e.g. volume mounted).
   }
-  return agentVersionCache || '1.1.0';
+  return agentVersionCache || '1.2.0';
 }
 
 // Local-dev default: the electron-builder output inside the repo.

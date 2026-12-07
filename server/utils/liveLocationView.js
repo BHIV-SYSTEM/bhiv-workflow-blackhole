@@ -121,67 +121,45 @@ const resolvePendingWorkMode = (classification, observedIp) => {
 };
 
 // ---------------------------------------------------------------------------
-// Approximate IP geolocation fallback. Some devices never share a GPS fix, so
-// the only real evidence of "where" is the network address the day was started
-// from. The result is always labelled as approximate.
+// Exact-location gate for the Start Day routes. A day may only start from a
+// real device fix: coordinates must be present and in range, and accuracy
+// must be GPS-grade. The old IP geolocation fallbacks reported ~5 km fixes
+// (accuracy 5000), which is refused here with a specific code so the UI can
+// ask for browser location permission again instead of recording a wrong
+// place.
 // ---------------------------------------------------------------------------
-const IP_GEO_TTL_MS = 30 * 60 * 1000;
-const IP_GEO_MISS_TTL_MS = 5 * 60 * 1000;
-const ipGeoCache = new Map();
+const MAX_START_ACCURACY_METERS = 1000;
 
-const isPrivateOrLocalIp = (ip) =>
-  !ip ||
-  isLoopbackIp(ip) ||
-  ip === '0.0.0.0' ||
-  ip.startsWith('10.') ||
-  ip.startsWith('192.168.') ||
-  /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
-
-const IP_GEO_SERVICES = [
-  (ip) => `https://ipapi.co/json/${encodeURIComponent(ip)}`,
-  (ip) => `https://ipwho.is/${encodeURIComponent(ip)}`
-];
-
-const lookupIpGeo = async (ip) => {
-  if (!ip || isPrivateOrLocalIp(ip)) return null;
-  const cached = ipGeoCache.get(ip);
-  if (cached && cached.expires > Date.now()) return cached.value;
-
-  let value = null;
-  for (const buildUrl of IP_GEO_SERVICES) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      const response = await fetch(buildUrl(ip), { signal: controller.signal });
-      clearTimeout(timer);
-      if (!response.ok) continue;
-      const data = await response.json();
-      if (!data || data.success === false) continue;
-      const latitude = Number(data.latitude ?? data.lat);
-      const longitude = Number(data.longitude ?? data.lng ?? data.lon);
-      const city = data.city || (data.location && data.location.city) || null;
-      if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-        value = { latitude, longitude, city };
-        break;
-      }
-    } catch (error) {
-      // Provider unreachable — try the next one.
-    }
+const startLocationRejection = (reading) => {
+  const latitude = reading ? Number(reading.latitude) : NaN;
+  const longitude = reading ? Number(reading.longitude) : NaN;
+  const coordinatesUsable = Boolean(reading) &&
+    reading.latitude !== null && reading.latitude !== undefined && reading.latitude !== '' &&
+    reading.longitude !== null && reading.longitude !== undefined && reading.longitude !== '' &&
+    Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+  if (!coordinatesUsable) {
+    return {
+      code: 'LOCATION_PERMISSION_REQUIRED',
+      error: 'Location permission is required to start your day. Allow location access when your browser asks, then retry.'
+    };
   }
-
-  ipGeoCache.set(ip, {
-    value,
-    expires: Date.now() + (value ? IP_GEO_TTL_MS : IP_GEO_MISS_TTL_MS)
-  });
-  if (ipGeoCache.size > 500) {
-    ipGeoCache.delete(ipGeoCache.keys().next().value);
+  const accuracy = reading.accuracy === null || reading.accuracy === undefined || reading.accuracy === ''
+    ? NaN
+    : Number(reading.accuracy);
+  if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > MAX_START_ACCURACY_METERS) {
+    return {
+      code: 'LOCATION_ACCURACY_INSUFFICIENT',
+      error: 'Your device shared only an imprecise location. Turn on precise location (GPS) for this site in your browser settings, then retry.'
+    };
   }
-  return value;
+  return null;
 };
 
 // Build the shared location view for one attendance record. Evidence order:
-// live location history -> start-day fix -> legacy field -> approximate IP
-// geolocation (labelled) -> address-only -> "Location not shared".
+// live location history -> start-day fix -> legacy field -> address-only ->
+// "Location not shared". There is deliberately NO approximate (IP-based)
+// fallback: an imprecise guess is worse than honestly showing nothing.
 const buildAttendanceLocationView = async (record) => {
   const view = {
     currentLocation: null,
@@ -204,20 +182,6 @@ const buildAttendanceLocationView = async (record) => {
   let point = historyPoint || startPoint || legacyPoint;
   let source = point ? 'gps' : null;
 
-  if (!point) {
-    const geo = await lookupIpGeo(record.deviceInfo && record.deviceInfo.ipAddress);
-    if (geo) {
-      point = {
-        latitude: geo.latitude,
-        longitude: geo.longitude,
-        accuracy: null,
-        address: geo.city ? `${geo.city} (approx. via IP)` : 'Approximate location (via IP)',
-        timestamp: null
-      };
-      source = 'ip';
-    }
-  }
-
   if (point) {
     view.currentLocation = point;
     view.currentLocationLabel = pointLabel(point);
@@ -239,12 +203,10 @@ const buildAttendanceLocationView = async (record) => {
   }
 
   // Where the day started: the Start Day fix, else the address captured with
-  // it, else the approximate network location (the IP recorded at Start Day).
+  // it, else nothing ("Not shared"). No approximate network guess goes here.
   view.startDayLabel = pointLabel(startPoint)
     || usableAddress(record.startDayLocation && record.startDayLocation.address)
-    || (view.locationSource === 'ip' || view.locationSource === 'address'
-      ? view.currentLocationLabel
-      : 'Not shared');
+    || (view.locationSource === 'address' ? view.currentLocationLabel : 'Not shared');
 
   // Where the day ended: only meaningful once the day has actually ended.
   if (record.endDayTime) {
@@ -262,6 +224,8 @@ module.exports = {
   buildAttendanceLocationView,
   resolveWorkLocationType,
   resolvePendingWorkMode,
+  startLocationRejection,
+  MAX_START_ACCURACY_METERS,
   normalisePoint,
   pointLabel,
   usableAddress,

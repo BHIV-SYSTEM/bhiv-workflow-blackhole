@@ -566,32 +566,60 @@ const LiveAttendanceDashboard = () => {
                               </div>
 
                               {record.startDayTime && (
-                                <div className="flex items-center justify-between text-sm py-1.5 border-b border-border/60">
-                                  <span className="text-muted-foreground flex items-center gap-1.5">
-                                    <Clock className="w-3.5 h-3.5" />
-                                    Start:
-                                  </span>
-                                  <span className="font-semibold text-foreground tabular-nums">
-                                    {new Date(record.startDayTime).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit'
-                                    })}
-                                  </span>
+                                <div className="text-sm py-1.5 border-b border-border/60 space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-muted-foreground flex items-center gap-1.5">
+                                      <Clock className="w-3.5 h-3.5" />
+                                      Start:
+                                    </span>
+                                    <span className="font-semibold text-foreground tabular-nums">
+                                      {new Date(record.startDayTime).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                      })}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
+                                      <MapPin className="w-3.5 h-3.5" />
+                                      Start location:
+                                    </span>
+                                    <span
+                                      className="text-xs text-foreground text-right truncate max-w-[60%]"
+                                      title={record.startDayLocationLabel || 'Not shared'}
+                                    >
+                                      {record.startDayLocationLabel || 'Not shared'}
+                                    </span>
+                                  </div>
                                 </div>
                               )}
 
                               {record.endDayTime && (
-                                <div className="flex items-center justify-between text-sm py-1.5 border-b border-border/60">
-                                  <span className="text-muted-foreground flex items-center gap-1.5">
-                                    <CheckCircle className="w-3.5 h-3.5" />
-                                    End:
-                                  </span>
-                                  <span className="font-semibold text-foreground tabular-nums">
-                                    {new Date(record.endDayTime).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit'
-                                    })}
-                                  </span>
+                                <div className="text-sm py-1.5 border-b border-border/60 space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-muted-foreground flex items-center gap-1.5">
+                                      <CheckCircle className="w-3.5 h-3.5" />
+                                      End:
+                                    </span>
+                                    <span className="font-semibold text-foreground tabular-nums">
+                                      {new Date(record.endDayTime).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                      })}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
+                                      <MapPin className="w-3.5 h-3.5" />
+                                      End location:
+                                    </span>
+                                    <span
+                                      className="text-xs text-foreground text-right truncate max-w-[60%]"
+                                      title={record.endDayLocationLabel || 'Not shared'}
+                                    >
+                                      {record.endDayLocationLabel || 'Not shared'}
+                                    </span>
+                                  </div>
                                 </div>
                               )}
 

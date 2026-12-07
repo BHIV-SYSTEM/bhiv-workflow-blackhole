@@ -12,9 +12,11 @@ import { ArrowUpCircle, CheckCircle2, Download } from 'lucide-react';
 import PrivacyShieldBadge from '../modules/employee-monitoring-v2/components/common/PrivacyShieldBadge.jsx';
 import { Card, CardHeader, CardTitle, CardContent } from '../modules/employee-monitoring-v2/components/ui/Card.jsx';
 import { useAgentConnection } from '../hooks/useAgentConnection';
+import AgentInstallHelp from '../components/attendance/AgentInstallHelp.jsx';
 
 export const DesktopAgentPage = () => {
   const [status, setStatus] = useState(null); // null | 'downloading' | 'success' | 'error'
+  const [errorDetail, setErrorDetail] = useState(null);
   const {
     installed,
     latestVersion,
@@ -33,12 +35,14 @@ export const DesktopAgentPage = () => {
 
   const handleDownload = async () => {
     setStatus('downloading');
+    setErrorDetail(null);
     try {
       await downloadAgentInstaller('exe');
       setStatus('success');
       checkAgent({ silent: true });
     } catch (err) {
       console.error('Agent download failed:', err);
+      setErrorDetail(err.message || 'Unknown error');
       setStatus('error');
     }
   };
@@ -65,7 +69,9 @@ export const DesktopAgentPage = () => {
                 onClick={handleDownload}
                 disabled={status === 'downloading'}
               >
-                {status === 'downloading' ? 'Downloading…' : 'Download Agent (.exe)'}
+                {status === 'downloading'
+                  ? 'Downloading…'
+                  : `Download Agent (.exe)${latestVersion ? ` (v${latestVersion})` : ''}`}
               </Button>
             )}
             {showUpdate && (
@@ -85,16 +91,22 @@ export const DesktopAgentPage = () => {
               </Badge>
             )}
             {status === 'success' && (
-              <span className="text-sm text-emerald-400">✅ Download started</span>
+              <span className="text-sm text-emerald-400">
+                ✅ Download complete — SHA-256 verified. Run the .exe from your Downloads
+                folder to install.
+              </span>
             )}
             {status === 'error' && (
-              <span className="text-sm text-rose-400">❌ Download failed – check console</span>
+              <span className="text-sm text-rose-400">
+                ❌ Download failed — {errorDetail}
+              </span>
             )}
           </div>
           <div className="mt-4">
             {/* Privacy badge – reinforces the 100% privacy guarantee */}
             <PrivacyShieldBadge />
           </div>
+          <AgentInstallHelp />
         </CardContent>
       </Card>
     </div>

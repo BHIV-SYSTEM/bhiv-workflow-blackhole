@@ -29,6 +29,7 @@ const {
   buildAttendanceLocationView,
   resolveWorkLocationType,
   resolvePendingWorkMode,
+  startLocationRejection,
 } = require('../utils/liveLocationView');
 
 // Helper to get branch filter from request
@@ -131,13 +132,11 @@ router.get('/office-network', auth, (req, res) => {
 });
 
 const getStartLocationDetails = async (reading, result) => {
-  const unusableReasons = new Set([
-    'LOCATION_UNAVAILABLE',
-    'INVALID_COORDINATES',
-    'INSUFFICIENT_ACCURACY',
-    'STALE_LOCATION'
-  ]);
-  const hasUsableCoordinates = Boolean(reading) && !unusableReasons.has(result.reason);
+  // Store the reading whenever it is a real device fix (the Start Day gate
+  // already refused missing/IP-grade coordinates). Classification may still
+  // be Pending for a coarse-but-real fix; the coordinates remain the best
+  // evidence of where the day started.
+  const hasUsableCoordinates = Boolean(reading) && !startLocationRejection(reading);
   const location = {
     address: result.classification === 'Office'
       ? geolocationService.officeName
@@ -217,6 +216,11 @@ router.post('/start', auth, async (req, res) => {
       accuracy: accuracy ?? location?.accuracy,
       timestamp: timestamp ?? location?.timestamp
     };
+    // Exact device location is mandatory: no approximate/IP fallback.
+    const locationRejection = startLocationRejection(reading);
+    if (locationRejection) {
+      return res.status(400).json(locationRejection);
+    }
     const locationResult = geolocationService.classifyLocation(reading);
     if (workFromHome && locationResult.classification === 'Office') {
       return res.status(400).json({
@@ -342,6 +346,13 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       previousDayProgressReason
     } = req.body;
     const reading = { latitude, longitude, accuracy, timestamp };
+    // Exact device location is mandatory: no approximate/IP fallback. This
+    // runs before every other start-day check so the employee always sees
+    // the permission error first.
+    const locationRejection = startLocationRejection(reading);
+    if (locationRejection) {
+      return res.status(400).json(locationRejection);
+    }
     const locationResult = geolocationService.classifyLocation(reading);
     
     // Verify user authorization

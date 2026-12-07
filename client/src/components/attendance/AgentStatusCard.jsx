@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { AlertTriangle, ArrowRight, ArrowUpCircle, CheckCircle2, Download, Monitor, RefreshCw, Wifi } from 'lucide-react'
 import { useAgentConnection } from '@/hooks/useAgentConnection'
 import { downloadAgentInstaller } from '@/services/agentInstallerDownload'
+import AgentInstallHelp from '@/components/attendance/AgentInstallHelp'
 import { useToast } from '@/hooks/use-toast'
 import api from '@/lib/api'
 
@@ -68,8 +69,8 @@ export default function AgentStatusCard({ className = '' }) {
     try {
       const result = await downloadAgentInstaller('exe')
       toast({
-        title: 'Download started',
-        description: `Downloading ${result.fileName} — check your browser downloads, install it, then open the agent and sign in.`,
+        title: 'Download complete — verified',
+        description: `${result.fileName} passed its SHA-256 check. Run it from your Downloads folder to install, then open the agent and sign in.`,
       })
       checkAgent({ silent: true })
     } catch (err) {
@@ -184,7 +185,7 @@ export default function AgentStatusCard({ className = '' }) {
                 className="bg-purple-600 hover:bg-purple-500 text-white px-4 h-10"
               >
                 <Download className="h-4 w-4 shrink-0" />
-                <span>{isDownloading ? 'Downloading…' : 'Download Agent (.exe)'}</span>
+                <span>{isDownloading ? 'Downloading…' : `Download Agent (.exe)${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
               </Button>
             )}
             {showUpdate && (
@@ -222,6 +223,9 @@ export default function AgentStatusCard({ className = '' }) {
             Agent connected — the download button is hidden while it stays signed in. It returns
             automatically if the agent is uninstalled or signs out.
           </p>
+        )}
+        {!isAgentConnected && showDownload && (
+          <AgentInstallHelp compact />
         )}
       </CardContent>
     </Card>

@@ -6,7 +6,7 @@ const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
-const { resolvePendingWorkMode } = require('../utils/liveLocationView');
+const { resolvePendingWorkMode, startLocationRejection } = require('../utils/liveLocationView');
 const { reverseGeocode } = require('../utils/reverseGeocode');
 const enhancedSalaryCalculator = require('../services/enhancedSalaryCalculator');
 const {
@@ -31,6 +31,11 @@ router.post('/start-day', auth, async (req, res) => {
     } = req.body;
     const userId = req.user.id;
     const reading = { latitude, longitude, accuracy, timestamp };
+    // Exact device location is mandatory: no approximate/IP fallback.
+    const locationRejection = startLocationRejection(reading);
+    if (locationRejection) {
+      return res.status(400).json({ success: false, ...locationRejection });
+    }
     const locationResult = geolocationService.classifyLocation(reading);
     if (workFromHome === true && locationResult.classification === 'Office') {
       return res.status(400).json({
@@ -79,13 +84,10 @@ router.post('/start-day', auth, async (req, res) => {
     }
 
     const startTime = new Date();
-    const rejectedLocationReasons = [
-      'LOCATION_UNAVAILABLE',
-      'INVALID_COORDINATES',
-      'INSUFFICIENT_ACCURACY',
-      'STALE_LOCATION'
-    ];
-    const hasUsableCoordinates = !rejectedLocationReasons.includes(locationResult.reason);
+    // Store the reading whenever it is a real device fix (the gate above
+    // already refused missing/IP-grade coordinates), even when the fix is
+    // too coarse for a Verified classification.
+    const hasUsableCoordinates = !startLocationRejection(reading);
     const startDayLocation = {
       address: locationResult.classification === 'Office'
         ? geolocationService.officeName

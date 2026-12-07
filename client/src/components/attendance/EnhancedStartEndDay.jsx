@@ -88,405 +88,41 @@ const EnhancedStartEndDay = () => {
     }
   };
 
-  // Fallback: Get location from IP address (works when GPS fails - NO SOFTWARE NEEDED!)
-  const getLocationFromIP = () => {
-    return new Promise((resolve, reject) => {
-      const services = [
-        'https://ipapi.co/json/',
-        'https://ip-api.com/json/',
-        'https://freeipapi.com/api/json/'
-      ];
-      
-      const tryService = (index) => {
-        if (index >= services.length) {
-          reject(new Error('All IP geolocation services failed'));
-          return;
+  // GPS-only location for Start Day: the browser permission is mandatory and
+  // there is deliberately NO IP-based fallback — the server refuses any fix
+  // that is not a real device reading.
+  const getCurrentLocation = async () => {
+    setLocationLoading(true);
+    try {
+      const coords = await getFreshLocation({ maxAccuracy: 1000, maxAttempts: 2, timeout: 12000 });
+      let address = `${coords.latitude.toFixed(6)}, ${coords.longitude.toFixed(6)}`;
+      try {
+        const token = getAuthToken();
+        const API_URL = import.meta.env.VITE_API_URL ||
+          (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
+            ? 'https://blackholeworkflow.onrender.com/api'
+            : typeof window !== 'undefined'
+              ? `${window.location.origin}/api`
+              : 'http://localhost:5000/api');
+        const geocodeResponse = await fetch(
+          `${API_URL}/attendance/reverse-geocode?latitude=${coords.latitude}&longitude=${coords.longitude}`,
+          { headers: { 'Content-Type': 'application/json', ...(token && { 'x-auth-token': token }) } }
+        );
+        if (geocodeResponse.ok) {
+          const geocodeData = await geocodeResponse.json();
+          if (geocodeData.success && geocodeData.data) {
+            address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
+          }
         }
-        
-        fetch(services[index], { timeout: 10000 })
-          .then(response => {
-            if (!response.ok) throw new Error('Service unavailable');
-            return response.json();
-          })
-          .then(data => {
-            let lat, lng;
-            
-            if (data.latitude && data.longitude) {
-              lat = parseFloat(data.latitude);
-              lng = parseFloat(data.longitude);
-            } else if (data.lat && data.lon) {
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else if (data.query && data.lat && data.lon) {
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else {
-              throw new Error('Invalid response format');
-            }
-            
-            if (isNaN(lat) || isNaN(lng)) {
-              throw new Error('Invalid coordinates');
-            }
-            
-            resolve({
-              latitude: lat,
-              longitude: lng,
-              accuracy: 5000,
-              timestamp: Date.now(),
-              source: 'IP'
-            });
-          })
-          .catch(error => {
-            console.warn(`IP geolocation service ${index + 1} failed:`, error);
-            tryService(index + 1);
-          });
-      };
-      
-      tryService(0);
-    });
-  };
-
-  const getCurrentLocation = () => {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        // Fallback to IP-based location (NO SOFTWARE NEEDED!)
-        console.log('📍 GPS not available, using IP-based location (no software needed)...');
-        getLocationFromIP()
-          .then(async (ipLocation) => {
-            // Get address for IP location
-            const token = getAuthToken();
-            const API_URL = import.meta.env.VITE_API_URL || 
-              (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                ? 'https://blackholeworkflow.onrender.com/api'
-                : typeof window !== 'undefined' 
-                  ? `${window.location.origin}/api`
-                  : 'http://localhost:5000/api');
-            
-            let address = `${ipLocation.latitude.toFixed(6)}, ${ipLocation.longitude.toFixed(6)}`;
-            
-            try {
-              const geocodeResponse = await fetch(
-                `${API_URL}/attendance/reverse-geocode?latitude=${ipLocation.latitude}&longitude=${ipLocation.longitude}`,
-                {
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(token && { 'x-auth-token': token })
-                  }
-                }
-              );
-              
-              if (geocodeResponse.ok) {
-                const geocodeData = await geocodeResponse.json();
-                if (geocodeData.success && geocodeData.data) {
-                  address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                }
-              }
-            } catch (geocodeError) {
-              console.warn('Reverse geocoding failed:', geocodeError);
-            }
-            
-            const locationData = {
-              ...ipLocation,
-              address
-            };
-            
-            setLocation(locationData);
-            setLocationLoading(false);
-            resolve(locationData);
-          })
-          .catch(() => {
-            const error = new Error('Geolocation is not supported and IP location failed');
-            error.code = 'NOT_SUPPORTED';
-            setLocationLoading(false);
-            reject(error);
-          });
-        return;
+      } catch (geocodeError) {
+        console.warn('Reverse geocoding failed, using coordinates:', geocodeError);
       }
-
-      setLocationLoading(true);
-      
-      // Try with high accuracy first
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          if (!position || !position.coords) {
-            // Fallback to IP-based location
-            console.log('📍 Invalid GPS data, trying IP-based location...');
-            try {
-              const ipLocation = await getLocationFromIP();
-              const token = getAuthToken();
-              const API_URL = import.meta.env.VITE_API_URL || 
-                (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                  ? 'https://blackholeworkflow.onrender.com/api'
-                  : typeof window !== 'undefined' 
-                    ? `${window.location.origin}/api`
-                    : 'http://localhost:5000/api');
-              
-              let address = `${ipLocation.latitude.toFixed(6)}, ${ipLocation.longitude.toFixed(6)}`;
-              
-              try {
-                const geocodeResponse = await fetch(
-                  `${API_URL}/attendance/reverse-geocode?latitude=${ipLocation.latitude}&longitude=${ipLocation.longitude}`,
-                  {
-                    headers: {
-                      'Content-Type': 'application/json',
-                      ...(token && { 'x-auth-token': token })
-                    }
-                  }
-                );
-                
-                if (geocodeResponse.ok) {
-                  const geocodeData = await geocodeResponse.json();
-                  if (geocodeData.success && geocodeData.data) {
-                    address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                  }
-                }
-              } catch (geocodeError) {
-                console.warn('Reverse geocoding failed:', geocodeError);
-              }
-              
-              const locationData = {
-                ...ipLocation,
-                address
-              };
-              
-              setLocation(locationData);
-              setLocationLoading(false);
-              resolve(locationData);
-            } catch (ipError) {
-              setLocationLoading(false);
-              const error = new Error('Invalid location data received');
-              error.code = 'INVALID_DATA';
-              reject(error);
-            }
-            return;
-          }
-          
-          const { latitude, longitude, accuracy } = position.coords;
-          
-          try {
-            // Get address from coordinates using backend API
-            const token = getAuthToken();
-            const API_URL = import.meta.env.VITE_API_URL || 
-              (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                ? 'https://blackholeworkflow.onrender.com/api'
-                : typeof window !== 'undefined' 
-                  ? `${window.location.origin}/api`
-                  : 'http://localhost:5000/api');
-            
-            let address = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
-            
-            try {
-              const geocodeResponse = await fetch(
-                `${API_URL}/attendance/reverse-geocode?latitude=${latitude}&longitude=${longitude}`,
-                {
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(token && { 'x-auth-token': token })
-                  }
-                }
-              );
-              
-              if (geocodeResponse.ok) {
-                const geocodeData = await geocodeResponse.json();
-                if (geocodeData.success && geocodeData.data) {
-                  address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                }
-              }
-            } catch (geocodeError) {
-              console.warn('Reverse geocoding failed, using coordinates:', geocodeError);
-            }
-            
-            const locationData = {
-              latitude,
-              longitude,
-              accuracy: accuracy || 0,
-              address,
-              source: 'GPS'
-            };
-            
-            setLocation(locationData);
-            setLocationLoading(false);
-            resolve(locationData);
-          } catch (error) {
-            setLocationLoading(false);
-            reject(error);
-          }
-        },
-        (error) => {
-          // If high accuracy fails, try with lower accuracy
-          console.warn('📍 High accuracy GPS failed, trying lower accuracy...', error);
-          
-          navigator.geolocation.getCurrentPosition(
-            async (position) => {
-              if (!position || !position.coords) {
-                // Fallback to IP-based location
-                console.log('📍 Lower accuracy GPS failed, trying IP-based location...');
-                try {
-                  const ipLocation = await getLocationFromIP();
-                  const token = getAuthToken();
-                  const API_URL = import.meta.env.VITE_API_URL || 
-                    (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                      ? 'https://blackholeworkflow.onrender.com/api'
-                      : typeof window !== 'undefined' 
-                        ? `${window.location.origin}/api`
-                        : 'http://localhost:5000/api');
-                  
-                  let address = `${ipLocation.latitude.toFixed(6)}, ${ipLocation.longitude.toFixed(6)}`;
-                  
-                  try {
-                    const geocodeResponse = await fetch(
-                      `${API_URL}/attendance/reverse-geocode?latitude=${ipLocation.latitude}&longitude=${ipLocation.longitude}`,
-                      {
-                        headers: {
-                          'Content-Type': 'application/json',
-                          ...(token && { 'x-auth-token': token })
-                        }
-                      }
-                    );
-                    
-                    if (geocodeResponse.ok) {
-                      const geocodeData = await geocodeResponse.json();
-                      if (geocodeData.success && geocodeData.data) {
-                        address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                      }
-                    }
-                  } catch (geocodeError) {
-                    console.warn('Reverse geocoding failed:', geocodeError);
-                  }
-                  
-                  const locationData = {
-                    ...ipLocation,
-                    address
-                  };
-                  
-                  setLocation(locationData);
-                  setLocationLoading(false);
-                  resolve(locationData);
-                } catch (ipError) {
-                  setLocationLoading(false);
-                  const enhancedError = new Error(error.message || 'Unable to get location');
-                  enhancedError.code = error.code || 0;
-                  reject(enhancedError);
-                }
-                return;
-              }
-              
-              const { latitude, longitude, accuracy } = position.coords;
-              
-              const token = getAuthToken();
-              const API_URL = import.meta.env.VITE_API_URL || 
-                (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                  ? 'https://blackholeworkflow.onrender.com/api'
-                  : typeof window !== 'undefined' 
-                    ? `${window.location.origin}/api`
-                    : 'http://localhost:5000/api');
-              
-              let address = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
-              
-              try {
-                const geocodeResponse = await fetch(
-                  `${API_URL}/attendance/reverse-geocode?latitude=${latitude}&longitude=${longitude}`,
-                  {
-                    headers: {
-                      'Content-Type': 'application/json',
-                      ...(token && { 'x-auth-token': token })
-                    }
-                  }
-                );
-                
-                if (geocodeResponse.ok) {
-                  const geocodeData = await geocodeResponse.json();
-                  if (geocodeData.success && geocodeData.data) {
-                    address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                  }
-                }
-              } catch (geocodeError) {
-                console.warn('Reverse geocoding failed:', geocodeError);
-              }
-              
-              const locationData = {
-                latitude,
-                longitude,
-                accuracy: accuracy || 1000,
-                address,
-                source: 'GPS_LOW'
-              };
-              
-              setLocation(locationData);
-              setLocationLoading(false);
-              resolve(locationData);
-            },
-            (retryError) => {
-              // If both GPS attempts fail, try IP-based location as last resort
-              console.warn('📍 GPS location failed, trying IP-based location as fallback (NO SOFTWARE NEEDED!)...', retryError);
-              getLocationFromIP()
-                .then(async (ipLocation) => {
-                  const token = getAuthToken();
-                  const API_URL = import.meta.env.VITE_API_URL || 
-                    (typeof window !== 'undefined' && window.location.origin.includes('vercel.app')
-                      ? 'https://blackholeworkflow.onrender.com/api'
-                      : typeof window !== 'undefined' 
-                        ? `${window.location.origin}/api`
-                        : 'http://localhost:5000/api');
-                  
-                  let address = `${ipLocation.latitude.toFixed(6)}, ${ipLocation.longitude.toFixed(6)}`;
-                  
-                  try {
-                    const geocodeResponse = await fetch(
-                      `${API_URL}/attendance/reverse-geocode?latitude=${ipLocation.latitude}&longitude=${ipLocation.longitude}`,
-                      {
-                        headers: {
-                          'Content-Type': 'application/json',
-                          ...(token && { 'x-auth-token': token })
-                        }
-                      }
-                    );
-                    
-                    if (geocodeResponse.ok) {
-                      const geocodeData = await geocodeResponse.json();
-                      if (geocodeData.success && geocodeData.data) {
-                        address = geocodeData.data.formattedAddress || geocodeData.data.fullAddress || address;
-                      }
-                    }
-                  } catch (geocodeError) {
-                    console.warn('Reverse geocoding failed:', geocodeError);
-                  }
-                  
-                  const locationData = {
-                    ...ipLocation,
-                    address
-                  };
-                  
-                  console.log('✅ Using IP-based location as fallback (NO SOFTWARE NEEDED!)');
-                  setLocation(locationData);
-                  setLocationLoading(false);
-                  resolve(locationData);
-                })
-                .catch(() => {
-          setLocationLoading(false);
-                  // Ensure error has code property
-                  if (!retryError.code && retryError.message) {
-                    retryError.code = retryError.message.includes('permission') ? 1 : 
-                                    retryError.message.includes('unavailable') ? 2 : 
-                                    retryError.message.includes('timeout') ? 3 : 0;
-                  }
-                  reject(retryError);
-                });
-            },
-            {
-              enableHighAccuracy: false, // Lower accuracy for retry
-              timeout: 15000,
-              maximumAge: 300000 // Accept location up to 5 minutes old
-            }
-          );
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 20000, // 20 seconds
-          maximumAge: 0 // Always get fresh location
-        }
-      );
-    });
+      const locationData = { ...coords, address, source: 'GPS' };
+      setLocation(locationData);
+      return locationData;
+    } finally {
+      setLocationLoading(false);
+    }
   };
 
   const handleStartDay = async (reasonOverride = null) => {
@@ -494,22 +130,17 @@ const EnhancedStartEndDay = () => {
       setActionLoading(true);
       const isMobileDevice = /Mobile|Android|iPhone|iPad/i.test(navigator.userAgent);
       
-      // Get current location (with desktop office network fallback)
-      let locationData = null;
+      // Exact device location is mandatory — no IP fallback, no fake
+      // office coordinates. Without it the day cannot start at all.
+      let locationData;
       try {
         locationData = await getCurrentLocation();
       } catch (locErr) {
-        if (!isMobileDevice) {
-          console.log('🖥️ Desktop detected without GPS - using Office network verification path');
-          locationData = {
-            latitude: 19.1628987,
-            longitude: 72.8355871,
-            accuracy: 10,
-            address: 'Office Desktop (LAN/Wi-Fi)'
-          };
-        } else {
-          throw locErr;
-        }
+        console.warn('Start day location failed:', locErr);
+        toast.error(locErr?.code === 1
+          ? 'Location permission is required to start your day. Allow location access in your browser, then retry.'
+          : 'Could not get an accurate location. Enable location for this site in your browser settings, then retry.', { duration: 6000 });
+        return;
       }
       
       const reasonToSend = typeof reasonOverride === 'string' ? reasonOverride : previousDayReason;

@@ -11,9 +11,11 @@ import Badge from '../../components/ui/Badge.jsx';
 import { Laptop, Smartphone, ArrowRightLeft, ShieldCheck, Key, Copy, Check, Download } from 'lucide-react';
 import { monitoringV2Api } from '../../services/monitoringV2Api.js';
 import { downloadAgentInstaller } from '../../services/installerDownload.js';
+import { useAgentConnection } from '@/hooks/useAgentConnection';
 
 export const DeviceManagementPage = () => {
   const { personalDevices, setIsDeviceSwitcherOpen, employeeSession } = useMonitoringV2Context();
+  const { latestVersion } = useAgentConnection();
   const [pairingCode, setPairingCode] = useState(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -66,7 +68,7 @@ export const DeviceManagementPage = () => {
             onClick={() => downloadAgentInstaller('exe')}
             className="border-purple-500/40 text-purple-300 hover:bg-purple-500/10"
           >
-            Download Agent (.exe)
+            {`Download Agent (.exe)${latestVersion ? ` (v${latestVersion})` : ''}`}
           </Button>
           <Button
             variant="outline"

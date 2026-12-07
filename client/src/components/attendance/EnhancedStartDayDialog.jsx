@@ -172,210 +172,6 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     }
   };
 
-  // Fallback: Get location from IP address (works when GPS fails)
-  const getLocationFromIP = () => {
-    return new Promise((resolve, reject) => {
-      // Try multiple free IP geolocation services (HTTPS only — the app is
-      // served over https, so plain-http providers would be blocked as mixed
-      // content). Used when GPS yields no usable reading, so the dialog can
-      // still show coordinates/accuracy/distance and offer Work From Home.
-      const services = [
-        'https://ipapi.co/json/',
-        'https://ipwho.is/',
-        'https://freeipapi.com/api/json/'
-      ];
-      
-      let attempts = 0;
-      
-      const tryService = (index) => {
-        if (index >= services.length) {
-          reject(new Error('All IP geolocation services failed'));
-          return;
-        }
-        
-        fetch(services[index], { timeout: 10000 })
-          .then(response => {
-            if (!response.ok) throw new Error('Service unavailable');
-            return response.json();
-          })
-          .then(data => {
-            let lat, lng;
-            
-            // Parse response based on service format
-            if (data.latitude && data.longitude) {
-              lat = parseFloat(data.latitude);
-              lng = parseFloat(data.longitude);
-            } else if (data.lat && data.lon) {
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else if (data.query && data.lat && data.lon) {
-              // ip-api.com format
-              lat = parseFloat(data.lat);
-              lng = parseFloat(data.lon);
-            } else {
-              throw new Error('Invalid response format');
-            }
-            
-            if (isNaN(lat) || isNaN(lng)) {
-              throw new Error('Invalid coordinates');
-            }
-            
-            resolve({
-              latitude: lat,
-              longitude: lng,
-              accuracy: 5000, // IP-based location is less accurate (~5km radius)
-              timestamp: Date.now(),
-              source: 'IP'
-            });
-          })
-          .catch(error => {
-            console.warn(`IP geolocation service ${index + 1} failed:`, error);
-            tryService(index + 1); // Try next service
-          });
-      };
-      
-      tryService(0);
-    });
-  };
-
-  const getCurrentLocationWithIpFallback = () => {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        // Fallback to IP-based location if geolocation not supported
-        console.log('Geolocation not supported, using IP-based location...');
-        getLocationFromIP()
-          .then(resolve)
-          .catch(() => {
-            const error = new Error('Geolocation is not supported and IP location failed');
-            error.code = 'NOT_SUPPORTED';
-            reject(error);
-          });
-        return;
-      }
-
-      setLoading(true);
-      
-      // Try with high accuracy first
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          if (!position || !position.coords) {
-            // Fallback to IP-based location
-            console.log('Invalid GPS data, trying IP-based location...');
-            getLocationFromIP()
-              .then((ipLocation) => {
-                setLoading(false);
-                resolve(ipLocation);
-              })
-              .catch(() => {
-                setLoading(false);
-                const error = new Error('Invalid location data received');
-                error.code = 'INVALID_DATA';
-                reject(error);
-              });
-            return;
-          }
-          
-          const coords = {
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracy: position.coords.accuracy || 0,
-            timestamp: position.timestamp,
-            source: 'GPS'
-          };
-          setLoading(false);
-          resolve(coords);
-        },
-        (error) => {
-          // Log the error details for debugging (but don't show to user yet)
-          // This GeolocationPositionError is expected when GPS fails - we'll use IP fallback
-          console.log('📍 GPS Error (this is normal - switching to IP fallback):', {
-            code: error.code,
-            message: error.message,
-            type: 'GeolocationPositionError',
-            note: 'IP-based location will be used automatically'
-          });
-          
-          // If high accuracy fails, try with lower accuracy first
-          console.log('📍 Trying lower accuracy GPS...');
-          
-          navigator.geolocation.getCurrentPosition(
-            (position) => {
-              if (!position || !position.coords) {
-                // Fallback to IP-based location
-                console.log('📍 Lower accuracy GPS failed, trying IP-based location...');
-                getLocationFromIP()
-                  .then((ipLocation) => {
-                    setLoading(false);
-                    console.log('✅ Using IP-based location (GPS unavailable)');
-                    resolve(ipLocation);
-                  })
-                  .catch(() => {
-                    setLoading(false);
-                    const enhancedError = new Error(error.message || 'Unable to get location');
-                    enhancedError.code = error.code || 0;
-                    reject(enhancedError);
-                  });
-                return;
-              }
-              
-              const coords = {
-                latitude: position.coords.latitude,
-                longitude: position.coords.longitude,
-                accuracy: position.coords.accuracy || 1000, // Lower accuracy
-                timestamp: position.timestamp,
-                source: 'GPS_LOW'
-              };
-              setLoading(false);
-              console.log('✅ Using lower accuracy GPS');
-              resolve(coords);
-            },
-            (retryError) => {
-              // If both GPS attempts fail, automatically try IP-based location
-              // This is the expected behavior - GPS failed, so we use IP
-              console.log('📍 GPS unavailable (this is OK - using IP location automatically):', {
-                code: retryError.code,
-                message: retryError.message,
-                action: 'Switching to IP-based location...'
-              });
-              
-              // Automatically use IP fallback - don't reject immediately
-              // This is the normal flow when GPS fails
-              getLocationFromIP()
-                .then((ipLocation) => {
-                  setLoading(false);
-                  console.log('✅ Successfully using IP-based location (GPS was unavailable - this is normal)');
-                  resolve(ipLocation); // Resolve with IP location instead of rejecting
-                })
-                .catch((ipError) => {
-                  setLoading(false);
-                  // Only reject if IP also fails (rare case)
-                  console.error('❌ Both GPS and IP location failed (unusual):', ipError);
-                  const finalError = new Error(
-                    retryError.code === 1 ? 'Location permission denied. Please enable location access.' :
-                    retryError.code === 2 ? 'Location unavailable. Please check your GPS/WiFi settings.' :
-                    retryError.code === 3 ? 'Location request timed out. IP-based location also failed. Please check your internet connection.' :
-                    'Unable to get your location. Please check your internet connection.'
-                  );
-                  finalError.code = retryError.code || 0;
-                  reject(finalError);
-                });
-            },
-            {
-              enableHighAccuracy: false, // Lower accuracy for retry
-              timeout: 15000,
-              maximumAge: 300000 // Accept location up to 5 minutes old
-            }
-          );
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 20000, // 20 seconds
-          maximumAge: 0 // Always get fresh location
-        }
-      );
-    });
-  };
-
   const calculateDistance = (lat1, lon1, lat2, lon2) => {
     const R = 6371e3; // Earth's radius in meters
     const φ1 = lat1 * Math.PI / 180;
@@ -400,13 +196,10 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       try {
         coords = await getFreshLocation(); // GPS, accuracy ≤ 100 m
       } catch (strictError) {
-        if (strictError?.code === 1) throw strictError; // permission denied — no fallback will help
-        try {
-          // Accept a rougher GPS reading rather than jumping straight to IP.
-          coords = await getFreshLocation({ maxAccuracy: 5000, maxAttempts: 1, timeout: 12000 });
-        } catch (_) {
-          coords = await getLocationFromIP(); // city-level fallback (~±5 km)
-        }
+        if (strictError?.code === 1) throw strictError; // permission denied — nothing else can help
+        // Accept a rougher REAL GPS reading; there is deliberately no
+        // IP-based fallback (the server refuses imprecise fixes).
+        coords = await getFreshLocation({ maxAccuracy: 1000, maxAttempts: 1, timeout: 12000 });
       }
 
       let office = officeConfig;
@@ -438,15 +231,19 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       setDistanceFromOffice(null);
       setIsInOfficeRange(false);
       setLocationError(error.code === 1
-        ? 'Location permission is required for verification.'
-        : 'Location accuracy is insufficient. Retrying is available; attendance can still be recorded as pending.');
-      setStep('validation');
+        ? 'Location permission is required to start your day. Click "Allow" when your browser asks for your location, then retry.'
+        : 'Could not get your location. Enable location access for this site in your browser settings, then retry — your day cannot start without it.');
+      setStep('location');
     } finally {
       setLoading(false);
     }
   };
 
   const handleStartDay = async (reasonOverride = null) => {
+    if (!location) {
+      toast.error('Location permission is required to start your day. Allow location access, then retry.', { duration: 6000 });
+      return;
+    }
     const isMobileDevice = /Mobile|Android|iPhone|iPad/i.test(navigator.userAgent);
     if (!isMobileDevice) {
       // Desktop requires the V1 desktop agent to be installed & running.
@@ -548,6 +345,12 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       } else if (errorData?.code === 'DAY_ALREADY_STARTED') {
         toast.error('Your day has already been started');
         onClose();
+      } else if (errorData?.code === 'LOCATION_PERMISSION_REQUIRED' || errorData?.code === 'LOCATION_ACCURACY_INSUFFICIENT') {
+        toast.error(errorData.error || 'Location permission is required to start your day. Allow location access, then retry.', {
+          duration: 6000,
+        });
+        setLocation(null);
+        setStep('location');
       } else {
         toast.error(errorData?.error || error.message || 'Failed to start day');
       }
@@ -913,10 +716,10 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                     <div className="text-center py-4">
                       <MapPin className="w-12 h-12 text-blue-300 mx-auto mb-3" />
                       <h3 className="text-xl font-semibold text-white">
-                        Attendance can be recorded pending verification
+                        Location required to start your day
                       </h3>
                       <p className="text-sm text-gray-300 mt-2">
-                        {locationError || 'Location unavailable. You can retry or start with verification pending.'}
+                        {locationError || 'Location unavailable. Allow location access in your browser, then retry — your day cannot start without it.'}
                       </p>
                     </div>
                     <Button
@@ -1040,6 +843,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                     onClick={handleStartDay}
                     disabled={
                       loading ||
+                      !location ||
                       (!isMobileDevice && !(agentStatus && agentStatus.online)) ||
                       (location && !workFromHome && !canStartOffice)
                     }
