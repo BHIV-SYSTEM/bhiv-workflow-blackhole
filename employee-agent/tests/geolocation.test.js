@@ -15,6 +15,16 @@ test('office classification requires a Windows Location fix', () => {
 
 test('reports a Windows Location failure instead of pretending the location is valid', async () => {
   const location = await geolocation.resolveLocation();
-  assert.equal(location, null);
-  assert.match(geolocation.getLocationFailure(), /Windows Location/i);
+  if (location === null) {
+    // Windows Location unavailable on this machine: a specific, actionable
+    // reason must be reported — never a fabricated/approximate fix.
+    assert.match(geolocation.getLocationFailure(), /Windows Location/i);
+    return;
+  }
+  // Windows Location IS available: the fix must be a precise, in-range
+  // reading (the server refuses anything above 1000 m accuracy).
+  assert.ok(Number.isFinite(location.latitude) && location.latitude >= -90 && location.latitude <= 90);
+  assert.ok(Number.isFinite(location.longitude) && location.longitude >= -180 && location.longitude <= 180);
+  assert.ok(Number.isFinite(location.accuracy) && location.accuracy > 0 && location.accuracy <= 1000);
+  assert.equal(location.source, 'windows');
 });

@@ -8,6 +8,7 @@ const ActivityTracker = require('./managers/activityTracker');
 const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
+const { resolveLocation, getLocationFailure } = require('./utils/geolocation');
 
 // Real agent version from package.json (bumped with each agent release) so the
 // loopback /status endpoint and heartbeats never report a stale hard-coded value.
@@ -930,6 +931,34 @@ function startLocalStatusServer() {
           // can surface a mismatch instead of silently showing no records.
           backend: apiService ? apiService.getBaseUrl() : null
         }));
+      } else if (req.url === '/location' || req.url === '/location/') {
+        // Exact Windows Location fix for the web app's Start Day dialog.
+        // Browsers on employee PCs frequently cannot produce any fix (Windows
+        // Location service off, blocked network provider), while the agent's
+        // Windows Location call works — so the dialog reads the fix from here
+        // instead of the browser. Never an IP/approximate fallback.
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        (async () => {
+          try {
+            const loc = await resolveLocation({ allowCache: false });
+            if (!loc) {
+              res.end(JSON.stringify({ success: false, error: getLocationFailure() }));
+              return;
+            }
+            res.end(JSON.stringify({
+              success: true,
+              latitude: loc.latitude,
+              longitude: loc.longitude,
+              accuracy: loc.accuracy,
+              address: loc.address || '',
+              source: loc.source || 'windows',
+              timestamp: Date.now()
+            }));
+          } catch (e) {
+            res.end(JSON.stringify({ success: false, error: 'Windows Location request failed. Turn on Location in Settings > Privacy & security > Location, then retry.' }));
+          }
+        })();
       } else if (req.url === '/shutdown' || req.url === '/shutdown/') {
         // Called by the NSIS uninstaller: notify the backend (so the web
         // app's Download Agent button returns), then quit gracefully.

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MapPin,
@@ -58,6 +58,10 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   const [distanceFromOffice, setDistanceFromOffice] = useState(null);
   const [officeConfig, setOfficeConfig] = useState(null); // {latitude, longitude, radius} from server
   const [officeNetwork, setOfficeNetwork] = useState(null); // {configured, ipAddress, onOfficeNetwork}
+  // Real failure reason from the local agent's Windows Location call (set by
+  // getAgentLocation) — shown instead of blaming the browser when the OS
+  // location service is the actual blocker.
+  const agentLocationErrorRef = useRef(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -187,20 +191,90 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     return Math.round(R * c);
   };
 
+  // Turn a geolocation failure into an actionable message. On Windows the
+  // usual cause is the OS location service (lfsvc) being disabled, which
+  // makes BOTH the browser and the desktop agent time out — blaming "browser
+  // settings" alone sent employees down the wrong path.
+  const describeLocationFailure = (error) => {
+    const code = error?.code;
+    if (code === 1) {
+      return 'Location permission is required to start your day. Click "Allow" when your browser asks for your location, then retry.';
+    }
+    if (code === 'UNSUPPORTED') {
+      return 'This browser cannot share a location. Use Chrome/Edge on your computer, or the Niyantran mobile app, then retry.';
+    }
+    if (code === 'INSUFFICIENT_ACCURACY') {
+      return 'Your device returned only an imprecise location. Turn on precise location (Windows: Settings > Privacy & security > Location; browser: site location permission set to Allow with precise access), then retry.';
+    }
+    if (code === 3) {
+      return 'Timed out waiting for your location. On Windows, open Settings > Privacy & security > Location and turn Location ON (the "Geolocation Service" must be running), then retry — your day cannot start without a precise fix.';
+    }
+    if (code === 2) {
+      return 'Your device could not determine your position. Turn on Windows Location (Settings > Privacy & security > Location) and precise location for this site, then retry — your day cannot start without it.';
+    }
+    return 'Could not get your location. Turn on Windows Location (Settings > Privacy & security > Location) and allow location for this site, then retry — your day cannot start without it.';
+  };
+
+  // Desktop: read the exact Windows Location fix from the local agent
+  // (127.0.0.1:48121/location). Browsers on employee PCs often cannot
+  // produce any fix at all, while the agent's Windows Location call works.
+  // Returns null when the agent is absent/offline — caller falls back to
+  // the browser. Never an approximate/IP-based source.
+  const getAgentLocation = async (timeoutMs = 15000) => {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), timeoutMs);
+      const res = await fetch('http://127.0.0.1:48121/location', { signal: controller.signal });
+      clearTimeout(t);
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (data && data.success && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+        return {
+          latitude: data.latitude,
+          longitude: data.longitude,
+          accuracy: Number.isFinite(data.accuracy) ? data.accuracy : 50,
+          timestamp: Number.isFinite(data.timestamp) ? data.timestamp : Date.now(),
+          source: data.source || 'windows',
+          address: data.address || ''
+        };
+      }
+      // Agent reachable but Windows Location failed: remember why, so the
+      // dialog can show the REAL cause (e.g. Location service disabled).
+      agentLocationErrorRef.current = (data && data.error) || null;
+      return null;
+    } catch (_) {
+      return null; // agent not running → browser fallback
+    }
+  };
+
   const handleGetLocation = async () => {
     try {
       setLoading(true);
       setLocationError(null);
+      agentLocationErrorRef.current = null;
 
-      let coords;
-      try {
-        coords = await getFreshLocation(); // GPS, accuracy ≤ 100 m
-      } catch (strictError) {
-        if (strictError?.code === 1) throw strictError; // permission denied — nothing else can help
-        // Accept a rougher REAL GPS reading; there is deliberately no
-        // IP-based fallback (the server refuses imprecise fixes).
-        coords = await getFreshLocation({ maxAccuracy: 1000, maxAttempts: 1, timeout: 12000 });
+      let coords = null;
+      let browserError = null;
+      if (!isMobileDevice) {
+        coords = await getAgentLocation();
       }
+      if (!coords) {
+        try {
+          coords = await getFreshLocation(); // GPS, accuracy ≤ 100 m
+        } catch (strictError) {
+          browserError = strictError;
+          if (strictError?.code !== 1) {
+            try {
+              // Accept a rougher REAL GPS reading; there is deliberately no
+              // IP-based fallback (the server refuses imprecise fixes).
+              coords = await getFreshLocation({ maxAccuracy: 1000, maxAttempts: 1, timeout: 12000 });
+            } catch (retryError) {
+              browserError = retryError;
+            }
+          }
+        }
+      }
+      if (!coords) throw browserError || new Error('location unavailable');
 
       let office = officeConfig;
       if (!office) {
@@ -230,9 +304,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       setLocation(null);
       setDistanceFromOffice(null);
       setIsInOfficeRange(false);
-      setLocationError(error.code === 1
-        ? 'Location permission is required to start your day. Click "Allow" when your browser asks for your location, then retry.'
-        : 'Could not get your location. Enable location access for this site in your browser settings, then retry — your day cannot start without it.');
+      setLocationError(agentLocationErrorRef.current || describeLocationFailure(error));
       setStep('location');
     } finally {
       setLoading(false);
