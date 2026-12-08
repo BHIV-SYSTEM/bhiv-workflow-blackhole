@@ -2,7 +2,7 @@ import { API_URL, getAuthToken } from '@/lib/api';
 
 // Keep in sync with employee-agent/package.json and
 // server/routes/agentInstaller.js (INSTALLER_FILE_NAME).
-const DEFAULT_FILE_NAME = 'Employee Activity Agent Setup 1.2.0.exe';
+const DEFAULT_FILE_NAME = 'Employee Activity Agent Setup 1.2.1.exe';
 
 function authHeaders(token) {
   return token ? { 'x-auth-token': token, Authorization: `Bearer ${token}` } : {};

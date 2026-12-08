@@ -1,17 +1,27 @@
 /**
  * Real geolocation for the desktop agent.
  *
- * Priority:
- *   1. Windows Location API (accurate when the user granted location permission)
- *   2. IP geolocation fallback (approximate city/region level)
+ * The agent only accepts a fix from the Windows Location API. IP geolocation
+ * is deliberately not used: its city-level coordinates can be several
+ * kilometres off, are rejected by the backend's Start Day accuracy gate,
+ * and would misreport where an employee worked from.
  *
  * Results are cached so start-day/end-day never block for long.
  */
 const { execFile } = require('child_process');
 const axios = require('axios');
 
+// Windows exposes the location service through the lfsvc service. When it is
+// disabled, Geolocator faults with "The service cannot be started"; return
+// that diagnostic instead of falling back to an approximate network position.
 const WINDOWS_GEO_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
+$service = Get-Service -Name 'lfsvc' -ErrorAction SilentlyContinue
+if (-not $service) { Write-Output 'ERR=Windows Location service is missing'; exit 1 }
+if ($service.StartType -eq 'Disabled') { Write-Output 'ERR=Windows Location service is disabled'; exit 1 }
+if ($service.Status -ne 'Running' -and $service.Status -ne 'StopPending') {
+  Start-Service -Name 'lfsvc' -ErrorAction SilentlyContinue
+}
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $null = [Windows.Devices.Geolocation.Geolocator,Windows.Devices.Geolocation,ContentType=WindowsRuntime]
@@ -21,21 +31,25 @@ try {
     $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
     $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
   } | Select-Object -First 1
-  if (-not $m) { exit 1 }
+  if (-not $m) { Write-Output 'ERR=Windows Location API is unavailable'; exit 1 }
 
   $locator = New-Object Windows.Devices.Geolocation.Geolocator
   $locator.DesiredAccuracyInMeters = 50
   $op = $locator.GetGeopositionAsync()
   $gm = $m.MakeGenericMethod([Windows.Devices.Geolocation.Geoposition])
   $task = $gm.Invoke($null, @($op))
-  if (-not $task.Wait([TimeSpan]::FromSeconds(8))) { exit 1 }
-  if ($task.IsFaulted) { exit 1 }
+  if (-not $task.Wait([TimeSpan]::FromSeconds(8))) { Write-Output 'ERR=Windows Location request timed out'; exit 1 }
+  if ($task.IsFaulted) {
+    Write-Output 'ERR=Windows Location is unavailable. Turn it on in Settings > Privacy & security > Location.'
+    exit 1
+  }
 
   $p = $task.Result
   'LAT=' + $p.Coordinate.Point.Position.Latitude
   'LON=' + $p.Coordinate.Point.Position.Longitude
   'ACC=' + [Math]::Round($p.Coordinate.Accuracy, 1)
 } catch {
+  Write-Output 'ERR=Windows Location is unavailable. Turn it on in Settings > Privacy & security > Location.'
   exit 1
 }
 `;
@@ -46,6 +60,7 @@ const GEO_TIMEOUT_MS = 12000;
 let cached = null;
 let cachedAt = 0;
 let inflight = null;
+let lastFailure = null;
 
 function parseWindowsOutput(stdout) {
   const out = {};
@@ -57,6 +72,7 @@ function parseWindowsOutput(stdout) {
       const key = line.slice(0, idx).trim();
       const val = line.slice(idx + 1).trim();
       if (key === 'LAT' || key === 'LON' || key === 'ACC') out[key] = parseFloat(val);
+      if (key === 'ERR') out.ERR = val;
     });
   if (
     Number.isFinite(out.LAT) &&
@@ -81,32 +97,19 @@ function getWindowsLocation() {
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_GEO_PS],
       { timeout: GEO_TIMEOUT_MS, windowsHide: true, maxBuffer: 64 * 1024 },
       (err, stdout) => {
-        if (err) return resolve(null);
-        resolve(parseWindowsOutput(stdout));
+        if (err) {
+          lastFailure = 'The Windows Location request could not run. Try again, then turn on Windows Location if it remains unavailable.';
+          return resolve(null);
+        }
+        const parsed = parseWindowsOutput(stdout);
+        if (parsed && parsed.ERR) {
+          lastFailure = parsed.ERR;
+          return resolve(null);
+        }
+        resolve(parsed);
       }
     );
   });
-}
-
-async function getIpLocation() {
-  try {
-    const res = await axios.get('http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon,query', {
-      timeout: 8000,
-    });
-    const d = res.data || {};
-    if (d.status !== 'success' || !Number.isFinite(d.lat) || !Number.isFinite(d.lon)) return null;
-    return {
-      latitude: d.lat,
-      longitude: d.lon,
-      accuracy: 5000,
-      source: 'ip',
-      city: d.city || '',
-      region: d.regionName || '',
-      country: d.country || '',
-    };
-  } catch (_) {
-    return null;
-  }
 }
 
 async function reverseGeocode(latitude, longitude) {
@@ -123,26 +126,31 @@ async function reverseGeocode(latitude, longitude) {
   }
 }
 
-function buildFallbackAddress(loc) {
-  const parts = [loc.city, loc.region, loc.country].filter(Boolean);
-  return parts.length ? parts.join(', ') : null;
+function getLocationFailure() {
+  return lastFailure ||
+    'Turn on Windows Location: Settings > Privacy & security > Location, then retry.';
 }
 
-async function resolveLocation() {
+async function resolveLocation({ allowCache = true } = {}) {
   const now = Date.now();
-  if (cached && now - cachedAt < CACHE_TTL_MS) return cached;
+  if (allowCache && cached && now - cachedAt < CACHE_TTL_MS) return cached;
   if (inflight) return inflight;
+  lastFailure = null;
 
   inflight = (async () => {
-    let loc = await getWindowsLocation();
-    if (!loc) loc = await getIpLocation();
+    const loc = await getWindowsLocation();
+    // A Windows permission denial, disabled location service, or imprecise
+    // fix is reported to the caller. Never substitute a network guess.
     if (!loc) return null;
+    if (!Number.isFinite(loc.accuracy) || loc.accuracy > 1000) {
+      lastFailure = `Windows Location returned an imprecise fix (${Math.round(loc.accuracy)} m).`;
+      return null;
+    }
 
     // The agent never has a meaningful street address from Windows Location API,
     // so always ask for a human readable address. Server also reverse geocodes
     // generic addresses, but we resolve it here so the payload is self-describing.
-    let address = await reverseGeocode(loc.latitude, loc.longitude);
-    if (!address) address = buildFallbackAddress(loc);
+    const address = await reverseGeocode(loc.latitude, loc.longitude);
 
     const result = {
       latitude: loc.latitude,
@@ -180,4 +188,4 @@ function isNearOffice(latitude, longitude) {
   return distanceM <= OFFICE_RADIUS;
 }
 
-module.exports = { resolveLocation, isNearOffice, OFFICE_LAT, OFFICE_LNG, OFFICE_RADIUS };
+module.exports = { resolveLocation, getLocationFailure, isNearOffice, OFFICE_LAT, OFFICE_LNG, OFFICE_RADIUS };

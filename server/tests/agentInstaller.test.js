@@ -10,8 +10,8 @@ describe('V1 agent installer', () => {
     const res = await request(app).get('/api/agent/installer/info').expect(200);
 
     expect(res.body.available).toBe(true);
-    expect(res.body.version).toBe('1.2.0');
-    expect(res.body.fileName).toBe('Employee Activity Agent Setup 1.2.0.exe');
+    expect(res.body.version).toBe('1.2.1');
+    expect(res.body.fileName).toBe('Employee Activity Agent Setup 1.2.1.exe');
     expect(res.body.downloadUrl).toBe('/api/agent/installer/download');
   });
 });

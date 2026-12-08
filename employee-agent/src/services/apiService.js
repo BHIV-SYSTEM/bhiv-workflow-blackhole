@@ -1,7 +1,7 @@
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
-const { resolveLocation, isNearOffice } = require('../utils/geolocation');
+const { resolveLocation, getLocationFailure, isNearOffice } = require('../utils/geolocation');
 
 function normalizeBaseUrl(url) {
   if (!url || typeof url !== 'string') return null;
@@ -263,8 +263,15 @@ class ApiService {
       if (!location) {
         return {
           success: false,
-          error:
-            'Location unavailable. Allow location access in Windows Settings (Settings > Privacy > Location) or connect to the internet, then try again.'
+          code: 'LOCATION_PERMISSION_REQUIRED',
+          error: `Precise location is unavailable. ${getLocationFailure()}`
+        };
+      }
+      if (!Number.isFinite(location.accuracy) || location.accuracy > 1000) {
+        return {
+          success: false,
+          code: 'LOCATION_ACCURACY_INSUFFICIENT',
+          error: `Windows Location returned an imprecise fix (${Math.round(location.accuracy)} m). Turn on Windows Location in Settings > Privacy & security > Location, then retry.`
         };
       }
 
@@ -385,7 +392,7 @@ class ApiService {
       }
 
       // End the day at the operator's real location (best effort).
-      const endLocation = await resolveLocation();
+      const endLocation = await resolveLocation({ allowCache: false });
       const locationData = endLocation
         ? {
             latitude: endLocation.latitude,

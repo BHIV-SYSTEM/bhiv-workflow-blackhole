@@ -125,8 +125,8 @@ const resolvePendingWorkMode = (classification, observedIp) => {
 // real device fix: coordinates must be present and in range, and accuracy
 // must be GPS-grade. The old IP geolocation fallbacks reported ~5 km fixes
 // (accuracy 5000), which is refused here with a specific code so the UI can
-// ask for browser location permission again instead of recording a wrong
-// place.
+// ask the employee to enable precise browser or Windows Location instead of
+// recording a wrong place.
 // ---------------------------------------------------------------------------
 const MAX_START_ACCURACY_METERS = 1000;
 
@@ -141,7 +141,7 @@ const startLocationRejection = (reading) => {
   if (!coordinatesUsable) {
     return {
       code: 'LOCATION_PERMISSION_REQUIRED',
-      error: 'Location permission is required to start your day. Allow location access when your browser asks, then retry.'
+      error: 'Location permission is required to start your day. Turn on precise location in your browser, or enable Windows Location for the desktop agent, then retry.'
     };
   }
   const accuracy = reading.accuracy === null || reading.accuracy === undefined || reading.accuracy === ''
@@ -150,7 +150,7 @@ const startLocationRejection = (reading) => {
   if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > MAX_START_ACCURACY_METERS) {
     return {
       code: 'LOCATION_ACCURACY_INSUFFICIENT',
-      error: 'Your device shared only an imprecise location. Turn on precise location (GPS) for this site in your browser settings, then retry.'
+      error: 'Your device shared only an imprecise location. Turn on precise location in your browser, or fix Windows Location, then retry.'
     };
   }
   return null;
