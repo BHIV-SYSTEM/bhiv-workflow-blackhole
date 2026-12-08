@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage } = require('electr
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const { execFile } = require('child_process');
 const Store = require('electron-store');
 const ActivityTracker = require('./managers/activityTracker');
 const AttendanceStatusPoller = require('./managers/attendancePoller');
@@ -26,10 +27,8 @@ const store = new Store();
 // the electron-store config and duplicate activity payloads.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-if (!gotSingleInstanceLock) {
-  app.quit();
-} else {
-  app.on('second-instance', (event, argv) => {
+function registerSecondInstanceHandler() {
+  app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -37,6 +36,97 @@ if (!gotSingleInstanceLock) {
     }
   });
 }
+
+// ── Reclaim the lock/status port from an OLDER agent ──────────────────────
+// An outdated install (or a dev `electron .` instance) can keep owning the
+// single-instance lock and 127.0.0.1:48121. A freshly updated agent then
+// exits silently, the loopback /status keeps reporting the OLD version, and
+// the web dashboard's Update button never disappears. When — and only when —
+// the squatter reports a version strictly older than this build, take over.
+function fetchLocalAgentStatus(timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.get(
+        { host: '127.0.0.1', port: 48121, path: '/status', timeout: timeoutMs },
+        (res) => {
+          let body = '';
+          res.on('data', (chunk) => { body += chunk; });
+          res.on('end', () => {
+            try { resolve(JSON.parse(body)); } catch (e) { resolve(null); }
+          });
+        }
+      );
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => { req.destroy(); resolve(null); });
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+function isOlderVersion(candidate, current) {
+  const left = String(candidate || '').split('.');
+  const right = String(current || '').split('.');
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i += 1) {
+    const l = parseInt(left[i] || '0', 10) || 0;
+    const r = parseInt(right[i] || '0', 10) || 0;
+    if (l !== r) return l < r;
+  }
+  return false;
+}
+
+function findStatusPortOwner() {
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-NetTCPConnection -LocalPort 48121 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess'],
+      { timeout: 4000 },
+      (err, stdout) => {
+        const pid = parseInt(String(stdout || '').trim(), 10);
+        resolve(Number.isFinite(pid) && pid > 0 ? pid : null);
+      }
+    );
+  });
+}
+
+function killProcessTree(pid) {
+  return new Promise((resolve) => {
+    execFile('taskkill.exe', ['/PID', String(pid), '/F', '/T'], { timeout: 5000 }, () => resolve());
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function reclaimLockFromOlderAgent() {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const squatter = await fetchLocalAgentStatus();
+    if (!squatter || !squatter.version || !isOlderVersion(squatter.version, AGENT_VERSION)) {
+      // Nothing there, unreadable, or the holder is the same/newer build —
+      // never kill a peer.
+      return false;
+    }
+    // Prefer the live port owner (authoritative for the resource we need);
+    // fall back to the pid the squatter reports about itself.
+    const pid = (await findStatusPortOwner()) || Number(squatter.pid) || null;
+    if (!pid || pid === process.pid) return false;
+    console.warn(`♻️ Releasing agent lock/status port from older agent v${squatter.version} (pid ${pid})`);
+    await killProcessTree(pid);
+    for (let i = 0; i < 16; i += 1) {
+      await sleep(250);
+      if (!(await fetchLocalAgentStatus(400))) break;
+    }
+    if (app.requestSingleInstanceLock()) return true;
+  }
+  return false;
+}
+
+const lockReady = gotSingleInstanceLock
+  ? Promise.resolve(true)
+  : reclaimLockFromOlderAgent().catch(() => false);
+
+if (gotSingleInstanceLock) registerSecondInstanceHandler();
 
 // checkAttendanceStatus() never throws — it returns {error:true} for both a
 // rejected token and a transient network failure. Only auth-shaped errors
@@ -85,6 +175,9 @@ let appState = {
   user: null,
   startTime: null,
   endTime: null,
+  // Open attendance session — kept so the capture watchdog can revive a
+  // screenshot engine that stopped while the workday is still open.
+  attendanceId: null,
   consentGiven: true
 };
 
@@ -216,10 +309,21 @@ function sendToRenderer(channel, payload) {
  * activity and screenshot capture can never drift out of sync.
  */
 async function beginTracking(attendanceId, startTime = null, forceReset = false) {
-  if (!attendanceId) return;
+  if (!attendanceId) {
+    console.warn('⚠️ beginTracking skipped: no attendanceId for the open workday');
+    return;
+  }
+  // Remembered so the capture watchdog can revive a stopped engine (a missed
+  // poller transition or a tracker crash must never leave capture on standby
+  // for the rest of the day).
+  appState.attendanceId = attendanceId;
 
   if (activityTracker) {
-    activityTracker.start(attendanceId, startTime, forceReset);
+    try {
+      activityTracker.start(attendanceId, startTime, forceReset);
+    } catch (error) {
+      console.warn('Activity tracker failed to start:', error.message);
+    }
   }
 
   // Restore the task the employee had selected before the app restarted.
@@ -517,7 +621,13 @@ ipcMain.handle('capture-now', async () => {
 app.on('open-url', (event) => { event.preventDefault(); if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); } });
 app.whenReady().then(async () => {
   try { app.setAsDefaultProtocolClient('niyantran'); } catch (e) { console.warn('protocol register failed', e && e.message); }
-  if (!gotSingleInstanceLock) return;
+  const hasLock = await lockReady;
+  if (!hasLock) {
+    console.warn('⛔ Another agent instance owns the lock and is not older than this build — exiting.');
+    app.quit();
+    return;
+  }
+  if (!gotSingleInstanceLock) registerSecondInstanceHandler();
 
   // 1. Setup auto-start with Windows on PC boot
   if (process.platform === 'win32' && envConfig.AGENT_AUTO_START_ON_BOOT !== 'false') {
@@ -562,6 +672,7 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   startLocalStatusServer();
+  startCaptureWatchdog();
 
   // 4. Mark consent as automatically given
   store.set('consentGiven', true);
@@ -745,11 +856,47 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  // Any quit path (tray Quit, /shutdown, installer teardown) must bypass the
+  // window 'close' → hide-to-tray handler, otherwise app.quit() is aborted
+  // and the old process keeps the lock and status port forever.
+  app.isQuitting = true;
   endTracking();
   if (attendancePoller) {
     attendancePoller.stop();
   }
 });
+
+/**
+ * Capture watchdog — self-heal "Capture: standby" during an open workday.
+ *
+ * The screenshot engine normally starts from beginTracking() on the poller's
+ * day-started transition. A missed transition (a race while seeding the poller
+ * at login) or a crash in the activity tracker used to leave the engine stopped
+ * for the entire day with no retry. With the workday open and desktop-owned,
+ * a stopped engine is always restarted — unless server policy forbids capture.
+ */
+let captureWatchdogTimer = null;
+
+function startCaptureWatchdog() {
+  if (captureWatchdogTimer) return;
+  captureWatchdogTimer = setInterval(async () => {
+    try {
+      if (!appState.isDayStarted || appState.isDayPaused || !screenshotEngine) return;
+      const attendanceId =
+        appState.attendanceId ||
+        (attendancePoller && attendancePoller.currentStatus && attendancePoller.currentStatus.attendanceId) ||
+        null;
+      if (!attendanceId) return;
+      const status = screenshotEngine.getStatus();
+      if (status.disabled || status.running) return;
+      if (status.policy_allowed === false) return; // server policy says no capture
+      console.log('🔁 Capture engine was on standby during an open workday — restarting it');
+      await screenshotEngine.start(attendanceId);
+    } catch (error) {
+      console.warn('Capture watchdog error:', error.message);
+    }
+  }, 30 * 1000);
+}
 
 function startAgentHeartbeat() {
   if (agentHeartbeatTimer) return;
@@ -778,6 +925,7 @@ function startLocalStatusServer() {
           status: 'ok',
           loggedIn: !!appState.isLoggedIn,
           version: AGENT_VERSION,
+          pid: process.pid,
           // Which backend/database this agent is signed into, so the web app
           // can surface a mismatch instead of silently showing no records.
           backend: apiService ? apiService.getBaseUrl() : null
@@ -869,6 +1017,7 @@ function startAttendancePoller() {
       console.log('🔴 Workday ended! Stopping tracking...');
       appState.isDayStarted = false;
       appState.isDayPaused = false;
+      appState.attendanceId = null;
       appState.dayEndedToday = Boolean(data.dayEndedToday ?? true);
       appState.startTime = data.startTime || appState.startTime;
       appState.endTime = data.endTime || new Date().toISOString();
@@ -888,6 +1037,7 @@ function startAttendancePoller() {
       appState.dayEndedToday = !!data.dayEndedToday;
       appState.startTime = data.startTime || null;
       appState.endTime = data.endTime || null;
+      if (!data.dayStarted) appState.attendanceId = null;
       sendToRenderer('day-status-changed', {
         dayStarted: false,
         dayEndedToday: appState.dayEndedToday,

@@ -2,6 +2,11 @@
   ; Close an older running V1 agent before replacing it. Without this, the old
   ; process keeps owning 127.0.0.1:48121 and the web dashboard keeps reading the
   ; old version from its loopback /status endpoint, so Update never disappears.
+  ; Kill the STATUS PORT owner first: that process may run under a different
+  ; image name (a dev `electron .` instance or an old install) which taskkill
+  ; by image name would miss. NSIS `$$` escapes pass a literal `$` to PowerShell.
+  ExecWait 'powershell -NoProfile -NonInteractive -Command "$$p = (Get-NetTCPConnection -LocalPort 48121 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess; if ($$p) { Stop-Process -Id $$p -Force -ErrorAction SilentlyContinue }"' $0
+  DetailPrint "Status-port owner check completed (exit $0)."
   ExecWait 'taskkill /IM "Employee Activity Agent.exe" /F /T' $0
   DetailPrint "Previous agent process check completed (taskkill exit $0)."
 !macroend

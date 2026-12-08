@@ -89,6 +89,12 @@ class ScreenshotEngine extends EventEmitter {
     this.capturing = false;
 
     this.startedAt = null;
+    // Why the engine is not running (null while running): 'policy' when the
+    // server's monitoring gate stopped capture. policyAllowed mirrors the
+    // last server decision so the capture watchdog can tell "admin said no"
+    // apart from "engine died and must be revived".
+    this.stopReason = null;
+    this.policyAllowed = true;
   }
 
   /**
@@ -112,6 +118,7 @@ class ScreenshotEngine extends EventEmitter {
 
     this.attendanceId = attendanceId;
     this.isRunning = true;
+    this.stopReason = null;
     this.startedAt = new Date();
     this.consecutiveFailures = 0;
 
@@ -153,10 +160,12 @@ class ScreenshotEngine extends EventEmitter {
       const config = await this.apiService.fetchAgentConfig();
       if (!config) return;
 
+      this.policyAllowed = config.allowed !== false;
       if (config.allowed === false) {
         // Consent withdrawn or monitoring paused: stop capturing immediately.
         if (this.isRunning) {
           console.log(`📸 Capture halted by policy (${config.reason || 'not allowed'})`);
+          this.stopReason = 'policy';
           this.stop();
         }
         return;
@@ -535,6 +544,8 @@ class ScreenshotEngine extends EventEmitter {
     return {
       disabled: SCREENSHOTS_DISABLED,
       running: this.isRunning,
+      stop_reason: this.stopReason || null,
+      policy_allowed: this.policyAllowed,
       mode: this.policy.mode,
       periodic_enabled: this.policy.periodic_enabled,
       interval_minutes: this.policy.interval_minutes,

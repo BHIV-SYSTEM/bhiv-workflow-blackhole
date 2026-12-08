@@ -774,7 +774,9 @@ function updateCaptureStatus(status) {
 
   if (!status || !status.running) {
     dot.className = 'capture-dot';
-    text.textContent = 'Capture: standby';
+    text.textContent = status && status.stop_reason === 'policy'
+      ? 'Capture: paused by admin policy'
+      : 'Capture: standby';
     next.textContent = '';
     return;
   }
