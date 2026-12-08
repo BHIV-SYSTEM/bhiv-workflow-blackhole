@@ -844,7 +844,12 @@ function TaskDetails() {
         return
       }
 
-      submissionData.append("task", id)
+      if (!submissionData.get("task")) {
+        submissionData.append("task", id)
+      }
+      if (!submissionData.get("taskId")) {
+        submissionData.append("taskId", id)
+      }
 
       if (submission) {
         await axios.put(`${API_URL}/submissions/${submission._id}`, submissionData, config)
@@ -885,6 +890,7 @@ function TaskDetails() {
         description: error?.response?.data?.error || "Failed to submit task",
         variant: "destructive",
       })
+      throw error
     }
   }
 

@@ -203,8 +203,17 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
     try {
       const storedUser = localStorage.getItem("WorkflowUser")
       const userId = storedUser ? JSON.parse(storedUser).id : undefined
+      const resolvedTaskMongoId =
+        task?._id ||
+        task?.id ||
+        (typeof existingSubmission?.task === "object" ? existingSubmission?.task?._id : existingSubmission?.task) ||
+        ""
       setIsSubmitting(true)
       const submissionData = new FormData()
+      if (resolvedTaskMongoId) {
+        submissionData.append("task", resolvedTaskMongoId)
+        submissionData.append("taskId", resolvedTaskMongoId)
+      }
       submissionData.append("githubLink", formData.githubLink)
       submissionData.append("notes", formData.notes)
       if (userId) {
@@ -218,11 +227,8 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
       }
 
       await onSubmit(submissionData)
-      toast.success(existingSubmission ? "Task updated and resubmitted to admin for review" : "Task submitted successfully")
     } catch (error) {
       console.error("Error submitting task:", error)
-      const errorMsg = error?.response?.data?.error || error?.response?.data?.message || "Failed to submit task"
-      toast.error(errorMsg)
     } finally {
       setIsSubmitting(false)
     }

@@ -234,7 +234,14 @@ function MyTasks() {
           "Content-Type": "multipart/form-data",
         },
       }
-      const existingSubmission = submissions[submissionData.get("taskId")]
+      const taskMongoId = submissionData.get("taskId") || submissionData.get("task") || selectedTask?._id
+      if (taskMongoId && !submissionData.get("task")) {
+        submissionData.append("task", taskMongoId)
+      }
+      if (taskMongoId && !submissionData.get("taskId")) {
+        submissionData.append("taskId", taskMongoId)
+      }
+      const existingSubmission = taskMongoId ? submissions[taskMongoId] : null
 
       if (existingSubmission) {
         await axios.put(`${API_URL}/submissions/${existingSubmission._id}`, submissionData, config)
@@ -259,6 +266,7 @@ function MyTasks() {
         description: error?.response?.data?.error || "Failed to submit task",
         variant: "destructive",
       })
+      throw error
     }
   }
 
