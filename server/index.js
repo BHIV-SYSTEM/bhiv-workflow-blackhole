@@ -634,6 +634,7 @@ app.use('/api/chatbot', chatbotRoutes); // Admin chatbot routes
 app.use('/api/biometric', biometricAttendanceRoutes); // Biometric attendance and salary management routes
 app.use('/api/hourly-salary', hourlyBasedSalaryRoutes); // Hourly-based salary management routes
 app.use('/api/new-salary', newSalaryRoutes); // New salary management system
+app.use('/api/geolocation', require('./routes/geolocation')); // Hybrid geolocation endpoints (WiFi, IP, GPS, manual)
 app.use('/api/branches', branchRoutes); // Branch management routes
 app.use('/api/projects', projectRoutes); // Project management routes
 app.use('/api/tester', testerRoutes); // Tester routes

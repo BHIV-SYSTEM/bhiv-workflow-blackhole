@@ -17,6 +17,7 @@ import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/auth-context';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
+import { priceEmployeeRange } from '@/lib/salaryMath';
 
 const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateChange }) => {
   const { user } = useAuth();
@@ -75,20 +76,23 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     setHolidayHours(holidays.length * 8);
   }, [holidays]);
 
-  // Calculate salary for each user when rates or hours change
+  // Preview each employee's salary as the admin types a rate. Uses the same
+  // 8h regular / 1.5x overtime split the server applies on save, so the number
+  // in the table matches the number that gets confirmed.
   useEffect(() => {
     const updatedUsers = usersData.map(userData => {
       const perHourRate = parseFloat(userRates[userData.userId] || 0);
-      const totalCumulativeHours = (userData.cumulativeHours || 0) + holidayHours;
-      const calculatedSalary = perHourRate > 0 && totalCumulativeHours > 0 
-        ? perHourRate * totalCumulativeHours 
-        : 0;
-      
+      const priced = priceEmployeeRange(userData, holidayHours, perHourRate);
+
       return {
         ...userData,
         perHourRate,
-        totalCumulativeHours,
-        calculatedSalary
+        totalCumulativeHours: priced.totalCumulativeHours,
+        regularHours: priced.regularHours,
+        overtimeHours: priced.overtimeHours,
+        regularEarnings: priced.regularEarnings,
+        overtimeEarnings: priced.overtimeEarnings,
+        calculatedSalary: priced.totalEarnings
       };
     });
     setUsersData(updatedUsers);
@@ -190,24 +194,15 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
 
     setCalculating(true);
     try {
-      // Calculate salary for each user
-      const calculations = usersWithHours.map(userData => {
-        const perHourRate = parseFloat(userRates[userData.userId]);
-        const totalCumulativeHours = (userData.cumulativeHours || 0) + holidayHours;
-        const calculatedSalary = perHourRate * totalCumulativeHours;
-
-        return {
-          userId: userData.userId,
-          startDate: format(startDate, 'yyyy-MM-dd'),
-          endDate: format(endDate, 'yyyy-MM-dd'),
-          holidays: holidays,
-          perHourRate: perHourRate,
-          workingHours: userData.cumulativeHours || 0,
-          holidayHours: holidayHours,
-          totalCumulativeHours: totalCumulativeHours,
-          calculatedSalary: calculatedSalary
-        };
-      });
+      // Only send what the server needs — it computes hours and pay itself
+      // using the same rules as the table above.
+      const calculations = usersWithHours.map(userData => ({
+        userId: userData.userId,
+        startDate: format(startDate, 'yyyy-MM-dd'),
+        endDate: format(endDate, 'yyyy-MM-dd'),
+        holidays: holidays,
+        perHourRate: parseFloat(userRates[userData.userId])
+      }));
 
       // Save all calculations
       const savePromises = calculations.map(calc => 
@@ -275,32 +270,34 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
 
     setCalculating(true);
     try {
-      const totalCumulativeHours = (userData.cumulativeHours || 0) + holidayHours;
-      const calculatedSalary = perHourRate * totalCumulativeHours;
-
-      // Save the calculation first
+      // The server is the single source of truth for hours and pay: it applies
+      // the same 8h regular / 1.5x overtime split as the rest of the workflow
+      // and reads the same attendance records shown in the table above. Any
+      // figure computed here would risk disagreeing with what gets saved.
       const calcResponse = await api.post('/new-salary/calculate', {
         userId: userData.userId,
         startDate: format(startDate, 'yyyy-MM-dd'),
         endDate: format(endDate, 'yyyy-MM-dd'),
         holidays: holidays,
-        perHourRate: perHourRate,
-        workingHours: userData.cumulativeHours || 0,
-        holidayHours: holidayHours,
-        totalCumulativeHours: totalCumulativeHours,
-        calculatedSalary: calculatedSalary
+        perHourRate: perHourRate
       });
 
       if (calcResponse.success) {
+        const saved = calcResponse.data.salaryRecord;
         // Now open confirm dialog with the record ID
         setSelectedUserForConfirm({
           ...userData,
-          recordId: calcResponse.data.salaryRecord._id,
-          calculatedSalary: calculatedSalary,
-          perHourRate: perHourRate,
-          totalCumulativeHours: totalCumulativeHours
+          recordId: saved._id,
+          calculatedSalary: saved.calculatedSalary,
+          perHourRate: saved.perHourRate,
+          totalCumulativeHours: saved.totalCumulativeHours,
+          regularHours: saved.regularHours,
+          overtimeHours: saved.overtimeHours,
+          regularEarnings: saved.regularEarnings,
+          overtimeEarnings: saved.overtimeEarnings,
+          overtimeRate: saved.overtimeRate
         });
-        setConfirmSalaryValue(calculatedSalary.toFixed(2));
+        setConfirmSalaryValue(Number(saved.calculatedSalary).toFixed(2));
         setConfirmNotes('');
         setConfirmDialogOpen(true);
       }
@@ -404,26 +401,23 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     try {
       for (const userData of usersToConfirm) {
         const perHourRate = parseFloat(userRates[userData.userId]);
-        const totalCumulativeHours = (userData.cumulativeHours || 0) + holidayHours;
-        const calculatedSalary = perHourRate * totalCumulativeHours;
 
-        // First save the calculation
+        // First save the calculation — the server returns the authoritative
+        // amount, which is what must be confirmed. Confirming a figure worked
+        // out in the browser would let the paid amount drift from the record.
         const calcResponse = await api.post('/new-salary/calculate', {
           userId: userData.userId,
           startDate: format(startDate, 'yyyy-MM-dd'),
           endDate: format(endDate, 'yyyy-MM-dd'),
           holidays: holidays,
-          perHourRate: perHourRate,
-          workingHours: userData.cumulativeHours || 0,
-          holidayHours: holidayHours,
-          totalCumulativeHours: totalCumulativeHours,
-          calculatedSalary: calculatedSalary
+          perHourRate: perHourRate
         });
 
         if (calcResponse.success) {
+          const saved = calcResponse.data.salaryRecord;
           // Then confirm the salary
-          const confirmResponse = await api.put(`/new-salary/confirm/${calcResponse.data.salaryRecord._id}`, {
-            confirmedSalary: calculatedSalary,
+          const confirmResponse = await api.put(`/new-salary/confirm/${saved._id}`, {
+            confirmedSalary: saved.calculatedSalary,
             confirmationNotes: 'Bulk confirmed'
           });
 

@@ -8,6 +8,7 @@ const NewSalaryRecord = require('../models/NewSalaryRecord');
 const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
+const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance } = require('../utils/salaryHours');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -372,6 +373,8 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
         role: user.role,
         stillExist: user.stillExist !== undefined ? user.stillExist : 1,
         cumulativeHours: 0,
+        regularHours: 0,
+        overtimeHours: 0,
         totalDays: 0
       });
       userDatesMap.set(userId, new Set());
@@ -509,11 +512,14 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
         
         // Only count unique dates
         if (!userDates.has(dateStr)) {
-          userData.cumulativeHours += hours;
+          const split = splitHours(hours);
+          userData.cumulativeHours += split.totalHours;
+          userData.regularHours += split.regularHours;
+          userData.overtimeHours += split.overtimeHours;
           userData.totalDays += 1;
           userDates.add(dateStr);
           recordsProcessed++;
-          console.log(`   ✅ Added ${hours} hrs for user ${userId} on ${dateStr}`);
+          console.log(`   ✅ Added ${split.totalHours} hrs (${split.regularHours} regular + ${split.overtimeHours} OT) for user ${userId} on ${dateStr}`);
         } else {
           recordsSkipped++;
         }
@@ -541,7 +547,10 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
           
           // Only count unique dates
           if (!userDates.has(dateStr)) {
-            userData.cumulativeHours += hours;
+            const split = splitHours(hours);
+            userData.cumulativeHours += split.totalHours;
+            userData.regularHours += split.regularHours;
+            userData.overtimeHours += split.overtimeHours;
             userData.totalDays += 1;
             userDates.add(dateStr);
           }
@@ -566,7 +575,10 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
           
           // Only count unique dates
           if (!userDates.has(dateStr)) {
-            userData.cumulativeHours += hours;
+            const split = splitHours(hours);
+            userData.cumulativeHours += split.totalHours;
+            userData.regularHours += split.regularHours;
+            userData.overtimeHours += split.overtimeHours;
             userData.totalDays += 1;
             userDates.add(dateStr);
           }
@@ -586,7 +598,9 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
     const usersWithHours = Array.from(userHoursMap.values())
       .map(user => ({
         ...user,
-        cumulativeHours: Math.round(user.cumulativeHours * 100) / 100
+        cumulativeHours: Math.round(user.cumulativeHours * 100) / 100,
+        regularHours: Math.round(user.regularHours * 100) / 100,
+        overtimeHours: Math.round(user.overtimeHours * 100) / 100
       }))
       .sort(compareBySurname);
     
@@ -1120,30 +1134,61 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: 'Start date must be before end date' });
     }
 
-    // Fetch working hours from attendance
+    // Fetch working hours from attendance using the SAME query and the SAME
+    // hour-splitting rules as GET /hours/all, so the figure the admin saw in
+    // the table is exactly the figure that gets saved and paid.
     const attendanceRecords = await DailyAttendance.find({
       user: userId,
       date: {
         $gte: start,
         $lte: end
       },
-      startDayTime: { $exists: true }
-    }).select('date totalHoursWorked');
+      $or: [
+        { totalHoursWorked: { $gt: 0 } },
+        { startDayTime: { $exists: true }, endDayTime: { $exists: true } },
+        { biometricTimeIn: { $exists: true }, biometricTimeOut: { $exists: true } }
+      ],
+      $and: [
+        {
+          $or: [
+            { autoEnded: { $exists: false } },
+            { autoEnded: false },
+            { autoEnded: true, spamStatus: 'Valid' }
+          ]
+        },
+        {
+          $or: [
+            { spamStatus: { $exists: false } },
+            { spamStatus: { $ne: 'Spam' } }
+          ]
+        }
+      ]
+    })
+      .select('date totalHoursWorked startDayTime endDayTime biometricTimeIn biometricTimeOut breakTime')
+      .lean();
 
-    // Calculate total working hours
-    const workingHours = attendanceRecords.reduce((sum, record) => {
-      return sum + (record.totalHoursWorked || 0);
-    }, 0);
+    const aggregated = aggregateDailyAttendance(attendanceRecords);
+    const hoursForUser = aggregated.get(String(userId)) || { totalHours: 0, regularHours: 0, overtimeHours: 0, totalDays: 0 };
 
-    // Process holidays (each holiday = 8 hours)
+    const workingHours = hoursForUser.totalHours;
+    const workedRegularHours = hoursForUser.regularHours;
+    const workedOvertimeHours = hoursForUser.overtimeHours;
+
+    // Process holidays (each holiday = 8 hours). Holidays are non-working
+    // days, so they are always priced as regular time.
     const holidayDates = holidays && Array.isArray(holidays) ? holidays.map(h => new Date(h)) : [];
     const holidayHours = holidayDates.length * 8;
 
-    // Calculate total cumulative hours
+    // Total hours are worked hours + holidays, but the regular/overtime split
+    // only applies to hours actually worked.
     const totalCumulativeHours = workingHours + holidayHours;
+    const regularHours = workedRegularHours + holidayHours;
+    const overtimeHours = workedOvertimeHours;
 
-    // Calculate salary
-    const calculatedSalary = totalCumulativeHours * perHourRate;
+    // Price through the same engine the Enhanced Salary Dashboard uses:
+    // regular hours at the rate, overtime at 1.5x.
+    const priced = priceHours({ regularHours, overtimeHours }, perHourRate);
+    const calculatedSalary = priced.totalEarnings;
 
     // Create or update salary record
     const salaryRecord = await NewSalaryRecord.findOneAndUpdate(
@@ -1163,7 +1208,12 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
         workingHours: Math.round(workingHours * 100) / 100,
         holidayHours: holidayHours,
         totalCumulativeHours: Math.round(totalCumulativeHours * 100) / 100,
+        regularHours: Math.round(regularHours * 100) / 100,
+        overtimeHours: Math.round(overtimeHours * 100) / 100,
         perHourRate: perHourRate,
+        overtimeRate: priced.overtimeRate,
+        regularEarnings: priced.regularEarnings,
+        overtimeEarnings: priced.overtimeEarnings,
         calculatedSalary: Math.round(calculatedSalary * 100) / 100,
         calculatedBy: req.user.id,
         notes: notes || '',
@@ -1189,7 +1239,12 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
           holidayCount: holidayDates.length,
           holidayHours: salaryRecord.holidayHours,
           totalCumulativeHours: salaryRecord.totalCumulativeHours,
+          regularHours: salaryRecord.regularHours,
+          overtimeHours: salaryRecord.overtimeHours,
           perHourRate: salaryRecord.perHourRate,
+          overtimeRate: salaryRecord.overtimeRate,
+          regularEarnings: salaryRecord.regularEarnings,
+          overtimeEarnings: salaryRecord.overtimeEarnings,
           calculatedSalary: salaryRecord.calculatedSalary,
           notes: salaryRecord.notes,
           calculatedAt: salaryRecord.calculatedAt
@@ -1421,11 +1476,24 @@ router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: 'This salary record is not confirmed yet' });
     }
 
-    // Update per hour rate if provided
+    // Update per hour rate if provided - recalculate using the same 8h/1.5x OT split
     if (perHourRate !== undefined && perHourRate !== null) {
       record.perHourRate = parseFloat(perHourRate);
-      // Recalculate the calculated salary based on new rate
-      record.calculatedSalary = parseFloat(perHourRate) * record.totalCumulativeHours;
+      
+      // Use the same pricing logic as /calculate: regular hours at rate, OT at 1.5x
+      const regularHours = record.regularHours || 0;
+      const overtimeHours = record.overtimeHours || 0;
+      const holidayHours = record.holidayHours || 0;
+      const rate = parseFloat(perHourRate);
+      
+      const regularEarnings = regularHours * rate;
+      const overtimeEarnings = overtimeHours * rate * 1.5; // 1.5x OT
+      const calculatedSalary = regularEarnings + overtimeEarnings;
+      
+      record.regularEarnings = regularEarnings;
+      record.overtimeEarnings = overtimeEarnings;
+      record.overtimeRate = rate * 1.5;
+      record.calculatedSalary = Math.round(calculatedSalary * 100) / 100;
     }
     
     if (confirmedSalary !== undefined && confirmedSalary !== null) {
@@ -1714,6 +1782,151 @@ router.delete('/history/delete-bucket', auth, adminAuth, async (req, res) => {
       success: false,
       error: 'Failed to delete bucket' 
     });
+  }
+});
+
+/**
+ * GET /api/new-salary/analytics
+ * Get salary analytics for charts and reports
+ * Query params: month, year (optional - defaults to current)
+ * Admin only
+ */
+router.get('/analytics', auth, adminAuth, async (req, res) => {
+  try {
+    const { month, year } = req.query;
+    
+    const targetMonth = month ? parseInt(month) : new Date().getMonth() + 1;
+    const targetYear = year ? parseInt(year) : new Date().getFullYear();
+    
+    // Get first and last day of the month
+    const startDate = new Date(targetYear, targetMonth - 1, 1);
+    const endDate = new Date(targetYear, targetMonth, 0, 23, 59, 59, 999);
+
+    // Get all confirmed salary records for this month (including bucketed ones)
+    const records = await NewSalaryRecord.find({
+      isConfirmed: true,
+      startDate: { $gte: startDate, $lte: endDate }
+    })
+      .populate('user', 'name email employeeId department')
+      .lean();
+
+    if (records.length === 0) {
+      return res.json({
+        success: true,
+        data: {
+          summary: {
+            totalPayroll: 0,
+            avgSalary: 0,
+            totalEmployees: 0,
+            totalHours: 0,
+            avgHoursPerEmployee: 0
+          },
+          byDepartment: [],
+          salaryDistribution: [],
+          monthlyTrends: []
+        }
+      });
+    }
+
+    // Calculate summary
+    const totalPayroll = records.reduce((sum, r) => sum + (r.confirmedSalary || 0), 0);
+    const totalEmployees = records.length;
+    const avgSalary = totalPayroll / totalEmployees;
+    const totalHours = records.reduce((sum, r) => sum + (r.totalCumulativeHours || 0), 0);
+    const avgHoursPerEmployee = totalHours / totalEmployees;
+
+    // Group by department
+    const byDepartmentMap = new Map();
+    records.forEach(record => {
+      const dept = record.user?.department?.name || 'No Department';
+      if (!byDepartmentMap.has(dept)) {
+        byDepartmentMap.set(dept, {
+          department: dept,
+          totalSalary: 0,
+          totalHours: 0,
+          employeeCount: 0
+        });
+      }
+      const deptData = byDepartmentMap.get(dept);
+      deptData.totalSalary += record.confirmedSalary || 0;
+      deptData.totalHours += record.totalCumulativeHours || 0;
+      deptData.employeeCount += 1;
+    });
+
+    const byDepartment = Array.from(byDepartmentMap.values()).map(dept => ({
+      department: dept.department,
+      totalSalary: Math.round(dept.totalSalary * 100) / 100,
+      avgSalary: Math.round((dept.totalSalary / dept.employeeCount) * 100) / 100,
+      totalHours: Math.round(dept.totalHours * 100) / 100,
+      avgHours: Math.round((dept.totalHours / dept.employeeCount) * 100) / 100,
+      employeeCount: dept.employeeCount
+    }));
+
+    // Salary distribution ranges
+    const distribution = [
+      { range: 'Under ₹5k', min: 0, max: 5000, count: 0 },
+      { range: '₹5k-10k', min: 5000, max: 10000, count: 0 },
+      { range: '₹10k-20k', min: 10000, max: 20000, count: 0 },
+      { range: '₹20k-30k', min: 20000, max: 30000, count: 0 },
+      { range: '₹30k+', min: 30000, max: Infinity, count: 0 }
+    ];
+    records.forEach(record => {
+      const salary = record.confirmedSalary || 0;
+      const range = distribution.find(r => salary >= r.min && salary < r.max);
+      if (range) range.count++;
+    });
+
+    // Get monthly trends (last 6 months)
+    const sixMonthsAgo = new Date();
+    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+    sixMonthsAgo.setDate(1);
+
+    const monthlyRecords = await NewSalaryRecord.find({
+      isConfirmed: true,
+      startDate: { $gte: sixMonthsAgo }
+    })
+      .populate('user', 'name email')
+      .lean();
+
+    // Group by month
+    const trendsMap = new Map();
+    monthlyRecords.forEach(record => {
+      const monthKey = `${record.startDate.getFullYear()}-${String(record.startDate.getMonth() + 1).padStart(2, '0')}`;
+      if (!trendsMap.has(monthKey)) {
+        trendsMap.set(monthKey, { totalSalary: 0, count: 0 });
+      }
+      const trend = trendsMap.get(monthKey);
+      trend.totalSalary += record.confirmedSalary || 0;
+      trend.count += 1;
+    });
+
+    const monthlyTrends = Array.from(trendsMap.entries())
+      .map(([month, data]) => ({
+        month: month,
+        totalPayroll: Math.round(data.totalSalary * 100) / 100,
+        avgSalary: Math.round((data.totalSalary / data.count) * 100) / 100,
+        employeeCount: data.count
+      }))
+      .sort((a, b) => a.month.localeCompare(b.month));
+
+    res.json({
+      success: true,
+      data: {
+        summary: {
+          totalPayroll: Math.round(totalPayroll * 100) / 100,
+          avgSalary: Math.round(avgSalary * 100) / 100,
+          totalEmployees: totalEmployees,
+          totalHours: Math.round(totalHours * 100) / 100,
+          avgHoursPerEmployee: Math.round(avgHoursPerEmployee * 100) / 100
+        },
+        byDepartment,
+        salaryDistribution: distribution.map(d => ({ range: d.range, count: d.count })),
+        monthlyTrends
+      }
+    });
+  } catch (error) {
+    console.error('Error fetching analytics:', error);
+    res.status(500).json({ error: 'Failed to fetch analytics', details: error.message });
   }
 });
 

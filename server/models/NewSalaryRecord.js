@@ -52,11 +52,40 @@ const newSalaryRecordSchema = new mongoose.Schema({
     required: true,
     min: 0
   },
-  
+
+  // Regular vs overtime split (8h/day rule, same as DailyAttendance and the
+  // enhanced salary dashboard). Working hours exclude holidays; holiday hours
+  // are always priced as regular time.
+  regularHours: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  overtimeHours: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+
   // Salary Calculation
   perHourRate: {
     type: Number,
     required: true,
+    min: 0
+  },
+  overtimeRate: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  regularEarnings: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  overtimeEarnings: {
+    type: Number,
+    default: 0,
     min: 0
   },
   calculatedSalary: {
