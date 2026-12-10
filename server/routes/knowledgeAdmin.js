@@ -1632,23 +1632,130 @@ router.post('/syllabus/check', auth, async (req, res) => {
     }
 });
 
+const PARIKSHAK_APP_INSTALL_URL = 'https://github.com/apps/bhiv-parikshak-evaluator';
+const DEFAULT_REPO_REMEDIATION_STEPS = [
+    'Make the repository Public: GitHub repo → Settings → General → Danger Zone → Change repository visibility → Make public.',
+    'Or push/host the repository inside an authorized organization (BHIV-SYSTEM or BHIV-Engineering-Exchange), where Parikshak already has access.',
+    'After making the change, click Re-check Access before submitting.'
+];
+
+function parseGitHubOwnerRepo(rawUrl) {
+    try {
+        const parsed = new URL(String(rawUrl || '').trim());
+        const host = parsed.hostname.toLowerCase();
+        if (host !== 'github.com' && host !== 'www.github.com') {
+            return null;
+        }
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        if (parts.length < 2) return null;
+        const owner = parts[0];
+        const repo = parts[1].replace(/\.git$/i, '');
+        if (!owner || !repo) return null;
+        return { owner, repo, canonicalUrl: `https://github.com/${owner}/${repo}` };
+    } catch {
+        return null;
+    }
+}
+
 /**
  * POST /preflight-check
+ * Verifies repository reachability via Parikshak (GitHub App / PAT / Public),
+ * falling back to GitHub public metadata lookup if Parikshak is unreachable.
  */
 router.post('/preflight-check', auth, async (req, res) => {
     try {
-        const { repositoryUrl } = req.body;
-        if (!repositoryUrl) {
+        const rawUrl = (req.body?.repositoryUrl || req.body?.repository_url || '').toString().trim();
+        if (!rawUrl) {
             return res.status(400).json({ error: "repositoryUrl is required", detail: "repositoryUrl is required" });
         }
-        const isGithub = repositoryUrl.includes('github.com');
-        return res.json({
-            status: "SUCCESS",
-            repo_url: repositoryUrl,
-            repo_accessible: isGithub,
-            error_code: isGithub ? null : "INVALID_URL",
-            error_message: isGithub ? null : "Repository URL is not a standard GitHub repository."
-        });
+
+        const parsed = parseGitHubOwnerRepo(rawUrl);
+        if (!parsed) {
+            return res.json({
+                status: "SUCCESS",
+                repo_url: rawUrl,
+                repo_accessible: false,
+                error_code: "INVALID_URL",
+                error_message: "Please enter a valid GitHub repository URL (e.g. https://github.com/owner/repo).",
+                remediation_hint: "Use the format https://github.com/<owner>/<repo>.",
+                remediation_steps: DEFAULT_REPO_REMEDIATION_STEPS,
+                app_install_url: PARIKSHAK_APP_INSTALL_URL
+            });
+        }
+
+        // 1. Prefer live Parikshak preflight so GitHub App & PAT permissions are checked accurately
+        try {
+            const baseUrl = getParikshakBaseUrl();
+            const config = { ...getAxiosConfig(), timeout: 10000 };
+            const resp = await axios.post(
+                `${baseUrl}/api/v1/knowledge/preflight-check`,
+                { repository_url: parsed.canonicalUrl },
+                config
+            );
+            if (resp.status === 200 && typeof resp.data?.repo_accessible === 'boolean') {
+                const accessible = resp.data.repo_accessible;
+                const steps = Array.isArray(resp.data.remediation_steps) && resp.data.remediation_steps.length > 0
+                    ? resp.data.remediation_steps
+                    : (accessible ? [] : DEFAULT_REPO_REMEDIATION_STEPS);
+                return res.json({
+                    ...resp.data,
+                    status: "SUCCESS",
+                    repo_url: parsed.canonicalUrl,
+                    remediation_steps: steps,
+                    app_install_url: resp.data.app_install_url || PARIKSHAK_APP_INSTALL_URL
+                });
+            }
+        } catch (parikshakErr) {
+            console.warn("[PREFLIGHT-CHECK] Parikshak preflight unavailable, falling back to GitHub API:", parikshakErr.message);
+        }
+
+        // 2. Fallback: direct public GitHub check if Parikshak preflight endpoint is unreachable
+        try {
+            const ghResp = await axios.get(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}`, {
+                headers: {
+                    Accept: 'application/vnd.github.v3+json',
+                    'User-Agent': 'Niyantran-Preflight'
+                },
+                timeout: 5000,
+                validateStatus: (s) => s < 600
+            });
+            if (ghResp.status === 200 && ghResp.data?.name) {
+                return res.json({
+                    status: "SUCCESS",
+                    repo_url: parsed.canonicalUrl,
+                    repo_accessible: true,
+                    auth_method: "public",
+                    error_code: null,
+                    error_message: "Public GitHub repository verified and accessible.",
+                    remediation_hint: "Repository is valid and publicly accessible.",
+                    remediation_steps: [],
+                    app_install_url: PARIKSHAK_APP_INSTALL_URL
+                });
+            }
+            return res.json({
+                status: "SUCCESS",
+                repo_url: parsed.canonicalUrl,
+                repo_accessible: false,
+                auth_method: null,
+                error_code: ghResp.status === 404 ? "REPO_NOT_FOUND_OR_PRIVATE" : "REPO_AUTH_FAILED",
+                error_message: "This appears to be a private repository without Parikshak access. Your submission might not be evaluated or accepted.",
+                remediation_hint: "Make the repository Public or host it under BHIV-SYSTEM / BHIV-Engineering-Exchange.",
+                remediation_steps: DEFAULT_REPO_REMEDIATION_STEPS,
+                app_install_url: PARIKSHAK_APP_INSTALL_URL
+            });
+        } catch (ghErr) {
+            return res.json({
+                status: "SUCCESS",
+                repo_url: parsed.canonicalUrl,
+                repo_accessible: false,
+                auth_method: null,
+                error_code: "PREFLIGHT_UNAVAILABLE",
+                error_message: "Could not verify repository reachability right now. Ensure it is public or has bhiv-Parikshak Evaluator access.",
+                remediation_hint: `Install bhiv-Parikshak Evaluator (${PARIKSHAK_APP_INSTALL_URL}) or verify repository URL.`,
+                remediation_steps: DEFAULT_REPO_REMEDIATION_STEPS,
+                app_install_url: PARIKSHAK_APP_INSTALL_URL
+            });
+        }
     } catch (err) {
         return res.status(500).json({ error: err.message, detail: err.message });
     }

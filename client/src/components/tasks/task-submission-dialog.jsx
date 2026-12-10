@@ -2,7 +2,7 @@ import { toast } from "react-toastify";
 
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 import axios from "axios"
 import { API_URL, getAuthToken } from "@/lib/api"
@@ -33,6 +33,11 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
   const [validatingContext, setValidatingContext] = useState(false)
   const [contextValidation, setContextValidation] = useState(null)
   const [contextWarningOpen, setContextWarningOpen] = useState(false)
+
+  // Live GitHub repository access preflight state (non-blocking)
+  const [checkingRepo, setCheckingRepo] = useState(false)
+  const [repoPreflight, setRepoPreflight] = useState(null)
+  const repoCheckIdRef = useRef(0)
 
   // Target product ID grounding
   const targetProductId = useMemo(() => {
@@ -143,14 +148,75 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
     return Object.keys(newErrors).length === 0
   }
 
-  const isValidGithubUrl = (string) => {
+  const isValidGithubUrl = useCallback((string) => {
     try {
-      const url = new URL(string)
-      return url.hostname === "github.com" && url.pathname.split("/").filter(Boolean).length >= 2
+      const url = new URL((string || "").trim())
+      const host = url.hostname.toLowerCase()
+      return (host === "github.com" || host === "www.github.com") && url.pathname.split("/").filter(Boolean).length >= 2
     } catch {
       return false
     }
-  }
+  }, [])
+
+  const runRepoPreflightCheck = useCallback(async (repoUrl) => {
+    const trimmed = (repoUrl || "").trim()
+    if (!trimmed || !isValidGithubUrl(trimmed)) {
+      setRepoPreflight(null)
+      setCheckingRepo(false)
+      return
+    }
+    const checkId = ++repoCheckIdRef.current
+    setCheckingRepo(true)
+    try {
+      const token = getAuthToken()
+      const headers = token ? { "x-auth-token": token, Authorization: `Bearer ${token}` } : {}
+      const res = await axios.post(
+        `${API_URL}/knowledge/preflight-check`,
+        { repositoryUrl: trimmed },
+        { headers, timeout: 12000 }
+      )
+      if (repoCheckIdRef.current === checkId) {
+        setRepoPreflight(res.data)
+      }
+    } catch (err) {
+      if (repoCheckIdRef.current === checkId) {
+        setRepoPreflight({
+          repo_accessible: false,
+          error_code: "PREFLIGHT_UNAVAILABLE",
+          error_message: err?.response?.data?.error || "Could not verify repository access. If this is a private repository, it might not be evaluated or accepted.",
+          remediation_steps: [
+            "Make the repository Public: GitHub repo → Settings → General → Danger Zone → Change repository visibility → Make public.",
+            "Or push/host the repository inside an authorized organization (BHIV-SYSTEM or BHIV-Engineering-Exchange), where Parikshak already has access.",
+            "After making the change, click Re-check Access below before submitting."
+          ]
+        })
+      }
+    } finally {
+      if (repoCheckIdRef.current === checkId) {
+        setCheckingRepo(false)
+      }
+    }
+  }, [isValidGithubUrl])
+
+  // Debounced live repository access check whenever githubLink changes in open modal
+  useEffect(() => {
+    if (!open) {
+      setRepoPreflight(null)
+      setCheckingRepo(false)
+      return
+    }
+    const trimmed = (formData.githubLink || "").trim()
+    if (!trimmed || !isValidGithubUrl(trimmed)) {
+      repoCheckIdRef.current += 1
+      setRepoPreflight(null)
+      setCheckingRepo(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      runRepoPreflightCheck(trimmed)
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [open, formData.githubLink, isValidGithubUrl, runRepoPreflightCheck])
 
   // Navigation redirect to Knowledge Admin with product and task details pre-selected
   const handleRedirectToKnowledge = (action = "add") => {
@@ -346,10 +412,23 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
             )}
 
             <div className="space-y-2">
-              <Label htmlFor="githubLink" className="flex items-center gap-1 text-gray-900 dark:text-white">
-                <Github className="h-4 w-4 text-gray-700 dark:text-gray-300" />
-                Repository Link
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="githubLink" className="flex items-center gap-1 text-gray-900 dark:text-white">
+                  <Github className="h-4 w-4 text-gray-700 dark:text-gray-300" />
+                  Repository Link
+                </Label>
+                {formData.githubLink && isValidGithubUrl(formData.githubLink) && (
+                  <button
+                    type="button"
+                    onClick={() => runRepoPreflightCheck(formData.githubLink)}
+                    disabled={checkingRepo}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${checkingRepo ? "animate-spin" : ""}`} />
+                    {checkingRepo ? "Checking..." : "Re-check Access"}
+                  </button>
+                )}
+              </div>
               <Input
                 id="githubLink"
                 name="githubLink"
@@ -359,6 +438,79 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
                 className={`h-12 px-4 bg-gray-50 dark:bg-gray-900 border-2 border-gray-300 dark:border-gray-700 hover:border-primary/40 focus:border-primary focus-visible:ring-4 focus-visible:ring-primary/10 rounded-xl transition-all duration-300 text-base font-medium placeholder:text-gray-400 dark:placeholder:text-gray-500 text-gray-900 dark:text-gray-100 ${errors.githubLink ? "border-destructive" : ""}`}
               />
               {errors.githubLink && <p className="text-xs text-red-500">{errors.githubLink}</p>}
+
+              {checkingRepo && (
+                <div className="p-2.5 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-800 flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-500 shrink-0" />
+                  <span>Verifying repository access for Parikshak...</span>
+                </div>
+              )}
+
+              {!checkingRepo && repoPreflight?.repo_accessible && (
+                <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700/60 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-200 font-medium">
+                    <CheckCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Repository verified &amp; accessible for Parikshak evaluation.</span>
+                  </div>
+                  {repoPreflight.auth_method && (
+                    <Badge variant="outline" className="text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 shrink-0">
+                      {repoPreflight.auth_method === "github_app"
+                        ? "GitHub App"
+                        : repoPreflight.auth_method === "pat"
+                          ? "Evaluator Token"
+                          : "Public Repo"}
+                    </Badge>
+                  )}
+                </div>
+              )}
+
+              {!checkingRepo && repoPreflight && !repoPreflight.repo_accessible && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border-2 border-amber-300 dark:border-amber-700/60 space-y-2.5 shadow-sm">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                        Private or Inaccessible Repository ({repoPreflight.error_code || "PRIVATE_REPO"})
+                      </p>
+                      <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                        {repoPreflight.error_message || "This appears to be your private repository (or Parikshak cannot access it). Your submission might not be evaluated or accepted."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-white/75 dark:bg-gray-900/75 border border-amber-200 dark:border-amber-800/60 p-2.5 space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                      How to make it accessible before submitting:
+                    </p>
+                    <ol className="list-decimal list-inside space-y-1 text-xs text-gray-800 dark:text-gray-200 leading-relaxed">
+                      {(repoPreflight.remediation_steps && repoPreflight.remediation_steps.length > 0
+                        ? repoPreflight.remediation_steps
+                        : [
+                            "Make the repository Public: GitHub repo → Settings → General → Danger Zone → Change repository visibility → Make public.",
+                            "Or push/host it under an authorized BHIV organization (BHIV-SYSTEM or BHIV-Engineering-Exchange), where Parikshak already has access.",
+                            "After updating visibility or organization, click Re-check Access below."
+                          ]
+                      ).map((step, idx) => (
+                        <li key={idx}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => runRepoPreflightCheck(formData.githubLink)}
+                      disabled={checkingRepo}
+                      className="h-8 px-3 text-xs font-semibold rounded-lg border-amber-400/70 bg-amber-600 hover:bg-amber-700 text-white hover:text-white"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                      Re-check Access
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
