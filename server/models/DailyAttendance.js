@@ -23,12 +23,18 @@ const dailyAttendanceSchema = new mongoose.Schema({
     longitude: Number,
     address: String,
     accuracy: Number,
-    timestamp: Date
+    timestamp: Date,
+    // 'device' (browser/Windows GPS fix) or 'office_network' (office network
+    // attestation used for PCs without GPS hardware).
+    source: String
   },
   startDayDevice: {
     userAgent: String,
     ipAddress: String,
-    deviceType: String
+    deviceType: String,
+    locationSource: String,
+    officeNetworkAttested: Boolean,
+    networkSsid: String
   },
   
   // End Day Information

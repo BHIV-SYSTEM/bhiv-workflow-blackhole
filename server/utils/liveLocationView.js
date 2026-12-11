@@ -4,6 +4,7 @@
 // employee shows the same place, the same label and the same work mode
 // everywhere.
 const geolocationService = require('../services/geolocationService');
+const { lookupIpLocality } = require('../services/ipGeolocation');
 
 // Literal placeholders written when no real address was captured. They carry
 // no information and must never be shown as a location.
@@ -156,6 +157,144 @@ const startLocationRejection = (reading) => {
   return null;
 };
 
+// ---------------------------------------------------------------------------
+// Tier 1 — office network attestation.
+//
+// Many office PCs have no GPS chip at all, so they can never produce the
+// GPS-grade fix the gate above demands. For those machines the strongest
+// available evidence is not a coordinate, it is network presence: the request
+// arrived from a configured office network address, which means the machine is
+// on the office LAN. That is exact (it identifies the building) and it cannot
+// be reproduced from home, whereas GPS can be fabricated by a mock-location
+// app.
+//
+// When the office network is confirmed, the office coordinates are emitted as
+// the start-day reading with accuracy 10 m and source "office_network". The
+// reading is honest: we know where the office is and we know this connection
+// comes from its network.
+//
+// Off the office network NOTHING changes — the exact device-fix gate applies
+// exactly as before, so remote/WFH days still require a real fix.
+// ---------------------------------------------------------------------------
+const OFFICE_NETWORK_ACCURACY_METERS = 10;
+
+// How far outside the office an IP locality must sit before it is treated as
+// conclusively Remote rather than ambiguous. IP lookups are typically accurate
+// to 5–50 km, so the margin keeps a city centroid from ever landing inside the
+// 1.5 km geofence by chance.
+const REMOTE_ATTESTATION_MARGIN_METERS = 50000;
+
+const officeNetworkReading = (ipAddress) => {
+  if (!hasOfficeNetworkConfiguration() || isLoopbackIp(ipAddress) || !isOfficeIp(ipAddress)) {
+    return null;
+  }
+  return {
+    latitude: geolocationService.officeCoordinates.latitude,
+    longitude: geolocationService.officeCoordinates.longitude,
+    accuracy: OFFICE_NETWORK_ACCURACY_METERS,
+    timestamp: new Date().toISOString(),
+    source: 'office_network'
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Resolve the start-day reading for any of the start routes.
+//
+// 1. A real device fix is used as-is (any network).
+// 2. No fix + the office network observes this address → office attestation.
+// 3. No fix + the client allowed a network attestation and the address
+//    resolves far from the office → Remote attestation, so a WFH employee on
+//    a PC without GPS starts the day instead of hitting a location error.
+//    Ambiguous addresses (same city as the office) are accepted too, but only
+//    as Pending — they are never Office and are flagged for review.
+// 4. Otherwise the exact device-fix rejection is returned, unchanged.
+// ---------------------------------------------------------------------------
+const resolveStartReading = async (reading, ipAddress, options = {}) => {
+  const rejection = startLocationRejection(reading);
+  if (!rejection) {
+    // A client may only label a fix as office-network derived when the
+    // office network actually observes this connection; otherwise the claim
+    // is treated as absent so the normal gate decides.
+    if (reading && reading.source === 'office_network' && !officeNetworkReading(ipAddress)) {
+      return {
+        reading,
+        rejection: {
+          code: 'OFFICE_NETWORK_REQUIRED',
+          error: 'Office network verification failed. Connect to the office network, or allow precise location and retry.'
+        },
+        attested: false,
+        source: null
+      };
+    }
+    return { reading, rejection: null, attested: false, source: reading?.source || 'device' };
+  }
+
+  const office = officeNetworkReading(ipAddress);
+  if (office) {
+    return { reading: office, rejection: null, attested: true, source: 'office_network' };
+  }
+
+  if (options.allowNetworkAttestation !== true || isLoopbackIp(ipAddress)) {
+    return { reading, rejection, attested: false, source: null };
+  }
+
+  // Remote attestation: prove the day is NOT in the office.
+  let locality = null;
+  try {
+    locality = await lookupIpLocality(ipAddress);
+  } catch (error) {
+    console.warn('⚠️ Network location attestation skipped:', error.message);
+  }
+  if (!locality) {
+    return { reading, rejection, attested: false, source: null };
+  }
+
+  const distance = geolocationService.calculateDistance(
+    geolocationService.officeCoordinates.latitude,
+    geolocationService.officeCoordinates.longitude,
+    locality.latitude,
+    locality.longitude
+  );
+  const conclusivelyRemote = Number.isFinite(distance) &&
+    distance > geolocationService.officeRadius + REMOTE_ATTESTATION_MARGIN_METERS;
+
+  return {
+    // The original (unusable) reading is returned unchanged: an approximate
+    // network position is never stored as a device fix.
+    reading,
+    rejection: null,
+    attested: true,
+    source: 'ip_network',
+    attestation: {
+      kind: 'ip_network',
+      classification: conclusivelyRemote ? 'Remote' : 'Pending',
+      distance: Number.isFinite(distance) ? distance : null,
+      locality: locality.locality || null,
+      address: locality.locality ? `${locality.locality} (network location)` : 'Network location'
+    }
+  };
+};
+
+// Apply a network attestation on top of the classification the device fix
+// would have produced. Without a usable fix classifyLocation() can only say
+// Pending; an attestation may upgrade that to a verified Remote when the
+// address is conclusively outside the office, and must never say Office.
+const applyStartAttestation = (locationResult, resolvedStart) => {
+  const attestation = resolvedStart?.attestation;
+  if (!attestation) return locationResult;
+  const remote = attestation.classification === 'Remote';
+  return {
+    ...locationResult,
+    classification: remote ? 'Remote' : 'Pending',
+    verificationStatus: remote ? 'Verified' : 'Pending',
+    reason: remote
+      ? `NETWORK_LOCATION_FAR_FROM_OFFICE${attestation.distance ? ` (${Math.round(attestation.distance)} m)` : ''}`
+      : 'NETWORK_LOCATION_NEAR_OFFICE',
+    distance: Number.isFinite(attestation.distance) ? attestation.distance : locationResult.distance,
+    officeName: null
+  };
+};
+
 // Build the shared location view for one attendance record. Evidence order:
 // live location history -> start-day fix -> legacy field -> address-only ->
 // "Location not shared". There is deliberately NO approximate (IP-based)
@@ -225,7 +364,12 @@ module.exports = {
   resolveWorkLocationType,
   resolvePendingWorkMode,
   startLocationRejection,
+  resolveStartReading,
+  applyStartAttestation,
+  officeNetworkReading,
   MAX_START_ACCURACY_METERS,
+  OFFICE_NETWORK_ACCURACY_METERS,
+  REMOTE_ATTESTATION_MARGIN_METERS,
   normalisePoint,
   pointLabel,
   usableAddress,

@@ -9,6 +9,7 @@ const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
 const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance } = require('../utils/salaryHours');
+const WorkSession = require('../models/WorkSession');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -181,11 +182,12 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
 
     console.log(`📋 Found ${confirmedUserIds.size} users with confirmed salaries for this exact date range`);
 
-    // Filter out confirmed users
-    const users = allUsers.filter(user => !confirmedUserIds.has(user._id.toString()));
-    
-    console.log(`📋 ${allUsers.length - users.length} users filtered out (already confirmed)`);
-    console.log(`📋 ${users.length} users remaining for salary calculation`);
+    // Everyone is returned — employees who already have a confirmed salary for
+    // this exact range are flagged rather than dropped, so the list is stable
+    // and no one silently disappears from the page.
+    const users = allUsers;
+
+    console.log(`📋 ${confirmedUserIds.size} of ${users.length} users already confirmed for this range (flagged, not filtered)`);
 
     if (!users || users.length === 0) {
       return res.json({
@@ -375,7 +377,8 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
         cumulativeHours: 0,
         regularHours: 0,
         overtimeHours: 0,
-        totalDays: 0
+        totalDays: 0,
+        days: []
       });
       userDatesMap.set(userId, new Set());
     });
@@ -517,6 +520,12 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
           userData.regularHours += split.regularHours;
           userData.overtimeHours += split.overtimeHours;
           userData.totalDays += 1;
+          userData.days.push({
+            date: dateStr,
+            hours: split.totalHours,
+            regularHours: split.regularHours,
+            overtimeHours: split.overtimeHours
+          });
           userDates.add(dateStr);
           recordsProcessed++;
           console.log(`   ✅ Added ${split.totalHours} hrs (${split.regularHours} regular + ${split.overtimeHours} OT) for user ${userId} on ${dateStr}`);
@@ -552,6 +561,12 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
             userData.regularHours += split.regularHours;
             userData.overtimeHours += split.overtimeHours;
             userData.totalDays += 1;
+            userData.days.push({
+              date: dateStr,
+              hours: split.totalHours,
+              regularHours: split.regularHours,
+              overtimeHours: split.overtimeHours
+            });
             userDates.add(dateStr);
           }
         }
@@ -580,6 +595,12 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
             userData.regularHours += split.regularHours;
             userData.overtimeHours += split.overtimeHours;
             userData.totalDays += 1;
+            userData.days.push({
+              date: dateStr,
+              hours: split.totalHours,
+              regularHours: split.regularHours,
+              overtimeHours: split.overtimeHours
+            });
             userDates.add(dateStr);
           }
         }
@@ -594,13 +615,73 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
     const maxDaysInRange = Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
     console.log(`Date range: ${maxDaysInRange} days (${startDate.toISOString().split('T')[0]} to ${endDate.toISOString().split('T')[0]})`);
 
+    // Attach idle/active time from the monitoring system. This is display-only
+    // information — it never reduces payable hours — but it lets the admin see
+    // how much of the recorded day was actually spent working.
+    try {
+      const sessions = await WorkSession.find({
+        employee: { $in: Array.from(userHoursMap.keys()) },
+        date: { $gte: startDate, $lte: endDate }
+      }).select('employee date productivity').lean();
+
+      const idleByKey = new Map();
+      sessions.forEach((s) => {
+        if (!s.employee || !s.date) return;
+        const d = new Date(s.date);
+        if (Number.isNaN(d.getTime())) return;
+        const key = `${s.employee}|${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const idle = Number(s.productivity?.idleTime) || 0;
+        const active = Number(s.productivity?.activeTime) || 0;
+        const prev = idleByKey.get(key) || { idleMinutes: 0, activeMinutes: 0 };
+        idleByKey.set(key, { idleMinutes: prev.idleMinutes + idle, activeMinutes: prev.activeMinutes + active });
+      });
+
+      userHoursMap.forEach((userData, userId) => {
+        userData.days.forEach((day) => {
+          const stats = idleByKey.get(`${userId}|${day.date}`);
+          day.idleMinutes = stats ? stats.idleMinutes : 0;
+          day.activeMinutes = stats ? stats.activeMinutes : 0;
+        });
+      });
+      console.log(`⏱️  Merged monitoring idle/active time for ${sessions.length} work sessions`);
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle/active time (non-fatal):', idleErr.message);
+      userHoursMap.forEach((userData) => {
+        userData.days.forEach((day) => {
+          day.idleMinutes = 0;
+          day.activeMinutes = 0;
+        });
+      });
+    }
+
     // Convert map to array and sort alphabetically by surname (last name)
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const usersWithHours = Array.from(userHoursMap.values())
       .map(user => ({
         ...user,
-        cumulativeHours: Math.round(user.cumulativeHours * 100) / 100,
-        regularHours: Math.round(user.regularHours * 100) / 100,
-        overtimeHours: Math.round(user.overtimeHours * 100) / 100
+        cumulativeHours: round2(user.cumulativeHours),
+        regularHours: round2(user.regularHours),
+        overtimeHours: round2(user.overtimeHours),
+        // Day-wise record, chronological, with a running total so the UI can
+        // show "worked 8h today, 24h so far" without recomputing anything.
+        days: (user.days || [])
+          .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+          .reduce((acc, day) => {
+            const previous = acc.length ? acc[acc.length - 1].cumulativeHours : 0;
+            acc.push({
+              ...day,
+              hours: round2(day.hours),
+              regularHours: round2(day.regularHours),
+              overtimeHours: round2(day.overtimeHours),
+              idleMinutes: round2(day.idleMinutes || 0),
+              activeMinutes: round2(day.activeMinutes || 0),
+              cumulativeHours: round2(previous + day.hours)
+            });
+            return acc;
+          }, []),
+        // Whether this employee already has a confirmed salary covering this
+        // exact range. Reported, never filtered — the list shows everyone.
+        confirmedForRange: confirmedUserIds.has(String(user.userId))
       }))
       .sort(compareBySurname);
     
@@ -1446,9 +1527,27 @@ router.get('/confirmed', auth, adminAuth, async (req, res) => {
 
     records.sort(compareBySurname);
 
+    // Every employee is returned too, so the tab can show who has NOT been
+    // confirmed yet instead of silently omitting them.
+    const branchQuery = getBranchQuery(req);
+    const allUsers = await User.find({ stillExist: 1, ...branchQuery })
+      .select('name email employeeId department role branch stillExist')
+      .lean();
+
     res.json({
       success: true,
-      data: records
+      data: {
+        records,
+        allUsers: sortBySurname(allUsers.map((u) => ({
+          _id: u._id,
+          name: u.name,
+          email: u.email,
+          employeeId: u.employeeId,
+          department: u.department,
+          role: u.role,
+          stillExist: u.stillExist
+        })))
+      }
     });
   } catch (error) {
     console.error('Error fetching confirmed salaries:', error);

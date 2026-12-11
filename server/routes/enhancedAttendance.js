@@ -6,7 +6,7 @@ const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
-const { resolvePendingWorkMode, startLocationRejection } = require('../utils/liveLocationView');
+const { resolvePendingWorkMode, startLocationRejection, resolveStartReading, applyStartAttestation } = require('../utils/liveLocationView');
 const { reverseGeocode } = require('../utils/reverseGeocode');
 const enhancedSalaryCalculator = require('../services/enhancedSalaryCalculator');
 const {
@@ -16,6 +16,16 @@ const {
 } = require('../utils/progressValidation');
 
 const MAX_WORKING_HOURS = parseInt(process.env.MAX_WORKING_HOURS) || 10;
+
+// Address the employee's connection arrives from (the office-network
+// attestation and the Office-start IP gate both read this).
+const getClientIp = (req) => {
+  const forwarded = req.headers['x-forwarded-for'];
+  const address = forwarded
+    ? String(forwarded).split(',')[0].trim()
+    : (req.ip || req.socket?.remoteAddress || '');
+  return String(address).replace(/^::ffff:/, '');
+};
 
 // Start day with enhanced validation and status tracking
 router.post('/start-day', auth, async (req, res) => {
@@ -30,13 +40,22 @@ router.post('/start-day', auth, async (req, res) => {
       previousDayProgressReason
     } = req.body;
     const userId = req.user.id;
-    const reading = { latitude, longitude, accuracy, timestamp };
-    // Exact device location is mandatory: no approximate/IP fallback.
-    const locationRejection = startLocationRejection(reading);
-    if (locationRejection) {
-      return res.status(400).json({ success: false, ...locationRejection });
+    const rawReading = { latitude, longitude, accuracy, timestamp };
+    // Exact device location is mandatory: no approximate/IP fallback —
+    // unless the office network attests for a PC with no GPS hardware, or
+    // the client asked for the network attestation that proves a WFH day on
+    // a PC with no GPS.
+    const resolvedStart = await resolveStartReading(rawReading, getClientIp(req), {
+      allowNetworkAttestation: req.body?.allowNetworkAttestation === true
+    });
+    const reading = resolvedStart.reading;
+    if (resolvedStart.rejection) {
+      return res.status(400).json({ success: false, ...resolvedStart.rejection });
     }
-    const locationResult = geolocationService.classifyLocation(reading);
+    const locationResult = applyStartAttestation(
+      geolocationService.classifyLocation(reading),
+      resolvedStart
+    );
     if (workFromHome === true && locationResult.classification === 'Office') {
       return res.status(400).json({
         success: false,
@@ -86,20 +105,27 @@ router.post('/start-day', auth, async (req, res) => {
     const startTime = new Date();
     // Store the reading whenever it is a real device fix (the gate above
     // already refused missing/IP-grade coordinates), even when the fix is
-    // too coarse for a Verified classification.
+    // too coarse for a Verified classification. An office-network attested
+    // reading is stored too, labelled with its source.
     const hasUsableCoordinates = !startLocationRejection(reading);
     const startDayLocation = {
       address: locationResult.classification === 'Office'
         ? geolocationService.officeName
         : locationResult.classification === 'Pending'
           ? 'Location verification pending'
-          : 'Remote location'
+          : 'Remote location',
+      source: resolvedStart.source || 'device'
     };
     if (hasUsableCoordinates) {
-      startDayLocation.latitude = Number(latitude);
-      startDayLocation.longitude = Number(longitude);
-      startDayLocation.accuracy = Number(accuracy);
-      startDayLocation.timestamp = new Date(timestamp);
+      startDayLocation.latitude = Number(reading.latitude);
+      startDayLocation.longitude = Number(reading.longitude);
+      startDayLocation.accuracy = Number(reading.accuracy);
+      startDayLocation.timestamp = new Date(reading.timestamp);
+    }
+    // An approximate network position is never stored as coordinates — only
+    // the locality it proves, labelled as a network location.
+    if (resolvedStart.attestation?.address && !hasUsableCoordinates) {
+      startDayLocation.address = resolvedStart.attestation.address;
     }
     if (locationResult.classification === 'Remote' && hasUsableCoordinates) {
       try {
@@ -109,7 +135,7 @@ router.post('/start-day', auth, async (req, res) => {
         console.warn('Remote locality lookup failed:', geocodeError.message);
       }
     }
-    const workLocationType = resolvePendingWorkMode(locationResult.classification, req.ip);
+    const workLocationType = resolvePendingWorkMode(locationResult.classification, getClientIp(req));
     const startDayData = {
       user: userId,
       date: today,
@@ -121,8 +147,13 @@ router.post('/start-day', auth, async (req, res) => {
       locationDistanceFromOffice: locationResult.distance,
       startDayDevice: {
         userAgent: req.headers['user-agent'],
-        ipAddress: req.ip,
-        deviceType: deviceInfo?.deviceType || 'Unknown'
+        ipAddress: getClientIp(req),
+        deviceType: deviceInfo?.deviceType || 'Unknown',
+        locationSource: resolvedStart.source || 'device',
+        officeNetworkAttested: resolvedStart.attested === true,
+        networkSsid: deviceInfo?.network?.ssid
+          ? String(deviceInfo.network.ssid).slice(0, 64)
+          : undefined
       },
       source: 'StartDay',
       status: 'Present',

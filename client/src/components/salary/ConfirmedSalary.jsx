@@ -31,7 +31,25 @@ const ConfirmedSalary = () => {
     try {
       const response = await api.get('/new-salary/confirmed');
       if (response.success) {
-        setConfirmedRecords(sortBySurname(response.data || []));
+        const payload = response.data;
+        // New shape: { records, allUsers }. Legacy shape was a bare array.
+        const records = Array.isArray(payload) ? payload : (payload?.records || []);
+        const allUsers = Array.isArray(payload) ? [] : (payload?.allUsers || []);
+        const confirmedIds = new Set(records.map((r) => String(r.user?._id)).filter((id) => id !== 'undefined'));
+
+        // Employees with no confirmation record are appended as placeholders so
+        // the list shows everyone, with their confirmation status.
+        const placeholders = allUsers
+          .filter((u) => !confirmedIds.has(String(u._id)))
+          .map((u) => ({
+            _id: `unconfirmed-${u._id}`,
+            user: { _id: u._id, name: u.name, email: u.email, employeeId: u.employeeId },
+            isConfirmed: false,
+            startDate: null,
+            endDate: null
+          }));
+
+        setConfirmedRecords(sortBySurname([...records, ...placeholders]));
       }
     } catch (error) {
       console.error('Error fetching confirmed salaries:', error);
@@ -135,13 +153,17 @@ const ConfirmedSalary = () => {
     }
   };
 
+  // Only real confirmations take part in totals, buckets and exports —
+  // placeholder rows (employees not yet confirmed) are display-only.
+  const confirmedOnly = confirmedRecords.filter((r) => r.isConfirmed !== false);
+
   const getTotalConfirmedSalary = () => {
-    return confirmedRecords.reduce((sum, record) => sum + (record.confirmedSalary || 0), 0);
+    return confirmedOnly.reduce((sum, record) => sum + (record.confirmedSalary || 0), 0);
   };
 
   // Create bucket - move all confirmed salaries to history
   const handleCreateBucket = async () => {
-    if (confirmedRecords.length === 0) {
+    if (confirmedOnly.length === 0) {
       toast({
         title: 'No Records',
         description: 'No confirmed salaries to create bucket',
@@ -150,23 +172,23 @@ const ConfirmedSalary = () => {
       return;
     }
 
-    if (!confirm(`Are you sure you want to create a bucket with ${confirmedRecords.length} salary record(s)?\n\nThis will move all confirmed salaries to History and clear this list.`)) {
+    if (!confirm(`Are you sure you want to create a bucket with ${confirmedOnly.length} salary record(s)?\n\nThis will move all confirmed salaries to History and clear this list.`)) {
       return;
     }
 
     setCreatingBucket(true);
     try {
       const response = await api.post('/new-salary/history/create-bucket', {
-        recordIds: confirmedRecords.map(r => r._id)
+        recordIds: confirmedOnly.map(r => r._id)
       });
 
       if (response.success) {
         toast({
           title: 'Bucket Created',
-          description: `Successfully created bucket with ${confirmedRecords.length} salary record(s). View in History tab.`,
+          description: `Successfully created bucket with ${confirmedOnly.length} salary record(s). View in History tab.`,
         });
-        // Clear the confirmed records list
-        setConfirmedRecords([]);
+        // Keep employees who are still unconfirmed visible in the list
+        setConfirmedRecords(confirmedRecords.filter((r) => r.isConfirmed === false));
       }
     } catch (error) {
       console.error('Error creating bucket:', error);
@@ -182,7 +204,7 @@ const ConfirmedSalary = () => {
 
   // Download PDF function
   const handleDownloadPDF = () => {
-    if (confirmedRecords.length === 0) {
+    if (confirmedOnly.length === 0) {
       toast({
         title: 'No Data',
         description: 'No confirmed salaries to download',
@@ -298,7 +320,7 @@ const ConfirmedSalary = () => {
         <div class="summary">
           <div class="summary-item">
             <div class="summary-label">Total Employees</div>
-            <div class="summary-value">${confirmedRecords.length}</div>
+            <div class="summary-value">${confirmedOnly.length}</div>
           </div>
           <div class="summary-item">
             <div class="summary-label">Total Confirmed Salary</div>
@@ -323,7 +345,7 @@ const ConfirmedSalary = () => {
             </tr>
           </thead>
           <tbody>
-            ${confirmedRecords.map((record, index) => `
+            ${confirmedOnly.map((record, index) => `
               <tr>
                 <td class="text-center">${index + 1}</td>
                 <td>${record.user?.name || 'Unknown'}</td>
@@ -383,7 +405,7 @@ const ConfirmedSalary = () => {
               variant="outline" 
               size="sm" 
               onClick={handleCreateBucket}
-              disabled={confirmedRecords.length === 0 || creatingBucket}
+              disabled={confirmedOnly.length === 0 || creatingBucket}
               className="bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 border-blue-500/30"
             >
               <FolderPlus className="h-4 w-4 mr-2" />
@@ -393,7 +415,7 @@ const ConfirmedSalary = () => {
               variant="outline" 
               size="sm" 
               onClick={handleDownloadPDF}
-              disabled={confirmedRecords.length === 0}
+              disabled={confirmedOnly.length === 0}
               className="bg-green-500/10 hover:bg-green-500/20 text-green-600 border-green-500/30"
             >
               <Download className="h-4 w-4 mr-2" />
@@ -419,7 +441,7 @@ const ConfirmedSalary = () => {
               </div>
               <div className="text-right">
                 <p className="text-sm text-muted-foreground">Total Records</p>
-                <p className="text-2xl font-bold">{confirmedRecords.length}</p>
+                <p className="text-2xl font-bold">{confirmedOnly.length}</p>
               </div>
             </div>
           </CardContent>
@@ -471,41 +493,58 @@ const ConfirmedSalary = () => {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="text-sm">
-                        <p>{format(new Date(record.startDate), 'dd MMM yyyy')}</p>
-                        <p className="text-muted-foreground">to {format(new Date(record.endDate), 'dd MMM yyyy')}</p>
-                      </div>
+                      {record.startDate ? (
+                        <div className="text-sm">
+                          <p>{format(new Date(record.startDate), 'dd MMM yyyy')}</p>
+                          <p className="text-muted-foreground">to {format(new Date(record.endDate), 'dd MMM yyyy')}</p>
+                        </div>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] text-muted-foreground border-dashed">
+                          No period yet
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">{record.regularHours?.toFixed(2) || 0} hrs</TableCell>
                     <TableCell className="text-right">{record.overtimeHours?.toFixed(2) || 0} hrs</TableCell>
                     <TableCell className="text-right">{record.holidayHours || 0} hrs</TableCell>
                     <TableCell className="text-right font-medium">{record.totalCumulativeHours?.toFixed(2) || 0} hrs</TableCell>
-                    <TableCell className="text-right">₹{record.perHourRate}</TableCell>
+                    <TableCell className="text-right">₹{record.perHourRate || '-'}</TableCell>
                     <TableCell className="text-right">
                       <span className="text-muted-foreground">
-                        ₹{record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        ₹{record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}
                       </span>
                       <div className="text-xs text-muted-foreground">
                         ({record.regularEarnings?.toFixed(0) || 0} reg + {record.overtimeEarnings?.toFixed(0) || 0} OT)
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      <span className="font-bold text-green-600">
-                        ₹{record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                      </span>
-                      {record.confirmedSalary !== record.calculatedSalary && (
-                        <Badge variant="outline" className="ml-2 text-xs">Adjusted</Badge>
+                      {record.isConfirmed === false ? (
+                        <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-500/40 bg-amber-500/10">
+                          Not confirmed
+                        </Badge>
+                      ) : (
+                        <>
+                          <span className="font-bold text-green-600">
+                            ₹{record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </span>
+                          {record.confirmedSalary !== record.calculatedSalary && (
+                            <Badge variant="outline" className="ml-2 text-xs">Adjusted</Badge>
+                          )}
+                        </>
                       )}
                     </TableCell>
                     <TableCell>
                       <div className="text-sm">
-                        <p>{record.confirmedBy?.name || 'Admin'}</p>
+                        <p>{record.confirmedBy?.name || (record.isConfirmed === false ? '—' : 'Admin')}</p>
                         <p className="text-xs text-muted-foreground">
                           {record.confirmedAt && format(new Date(record.confirmedAt), 'dd MMM yyyy, h:mm a')}
                         </p>
                       </div>
                     </TableCell>
                     <TableCell>
+                      {record.isConfirmed === false ? (
+                        <span className="text-xs text-muted-foreground">Confirm from Calculation</span>
+                      ) : (
                       <div className="flex gap-2">
                         <Button
                           variant="outline"
@@ -522,7 +561,8 @@ const ConfirmedSalary = () => {
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
-                      </div>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

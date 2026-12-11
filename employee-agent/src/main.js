@@ -9,6 +9,7 @@ const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
 const { resolveLocation, getLocationFailure } = require('./utils/geolocation');
+const { getNetworkInfo } = require('./utils/networkInfo');
 
 // Real agent version from package.json (bumped with each agent release) so the
 // loopback /status endpoint and heartbeats never report a stale hard-coded value.
@@ -957,6 +958,25 @@ function startLocalStatusServer() {
             }));
           } catch (e) {
             res.end(JSON.stringify({ success: false, error: 'Windows Location request failed. Turn on Location in Settings > Privacy & security > Location, then retry.' }));
+          }
+        })();
+      } else if (req.url === '/network' || req.url === '/network/') {
+        // Office network attestation evidence (Tier 1): the Wi-Fi SSID/BSSID
+        // this PC is joined to, its LAN address and the default gateway.
+        // Read-only — no coordinates are produced here; the backend verifies
+        // the request's own address before accepting an office start.
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        (async () => {
+          try {
+            const network = await getNetworkInfo({ allowCache: false });
+            if (!network) {
+              res.end(JSON.stringify({ success: false, error: 'Network details are unavailable on this PC.' }));
+              return;
+            }
+            res.end(JSON.stringify({ success: true, network, timestamp: Date.now() }));
+          } catch (e) {
+            res.end(JSON.stringify({ success: false, error: 'Network details are unavailable on this PC.' }));
           }
         })();
       } else if (req.url === '/shutdown' || req.url === '/shutdown/') {

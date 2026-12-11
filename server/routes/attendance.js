@@ -30,6 +30,8 @@ const {
   resolveWorkLocationType,
   resolvePendingWorkMode,
   startLocationRejection,
+  resolveStartReading,
+  applyStartAttestation,
 } = require('../utils/liveLocationView');
 
 // Helper to get branch filter from request
@@ -131,7 +133,7 @@ router.get('/office-network', auth, (req, res) => {
   });
 });
 
-const getStartLocationDetails = async (reading, result) => {
+const getStartLocationDetails = async (reading, result, resolvedStart = null) => {
   // Store the reading whenever it is a real device fix (the Start Day gate
   // already refused missing/IP-grade coordinates). Classification may still
   // be Pending for a coarse-but-real fix; the coordinates remain the best
@@ -142,7 +144,11 @@ const getStartLocationDetails = async (reading, result) => {
       ? geolocationService.officeName
       : result.classification === 'Pending'
         ? 'Location verification pending'
-        : 'Remote location'
+        : 'Remote location',
+    // Where the fix came from: a device GPS/Windows fix, the office network
+    // attestation used for PCs without GPS, or a network (IP) attestation
+    // used for WFH PCs without GPS.
+    source: resolvedStart?.source || (reading && reading.source) || 'device'
   };
 
   if (hasUsableCoordinates) {
@@ -150,6 +156,13 @@ const getStartLocationDetails = async (reading, result) => {
     location.longitude = Number(reading.longitude);
     location.accuracy = Number(reading.accuracy);
     location.timestamp = new Date(reading.timestamp);
+  }
+
+  // An approximate network position is deliberately NOT stored as coordinates.
+  // Only the locality it proves ("Pune, Maharashtra") is kept, labelled so no
+  // one mistakes it for a device fix.
+  if (resolvedStart?.attestation?.address && !hasUsableCoordinates) {
+    location.address = resolvedStart.attestation.address;
   }
 
   if (result.classification === 'Remote' && hasUsableCoordinates) {
@@ -163,8 +176,8 @@ const getStartLocationDetails = async (reading, result) => {
   return location;
 };
 
-const getClassifiedLocationDetails = async (reading, result) => {
-  const location = await getStartLocationDetails(reading, result);
+const getClassifiedLocationDetails = async (reading, result, resolvedStart = null) => {
+  const location = await getStartLocationDetails(reading, result, resolvedStart);
   return {
     ...location,
     classification: result.classification,
@@ -210,18 +223,27 @@ router.post('/start', auth, async (req, res) => {
   try {
     const userId = req.user.id; // Get userId from auth token
     const { location, notes, latitude, longitude, accuracy, timestamp, workFromHome } = req.body;
-    const reading = {
+    const reading0 = {
       latitude: latitude ?? location?.latitude,
       longitude: longitude ?? location?.longitude,
       accuracy: accuracy ?? location?.accuracy,
       timestamp: timestamp ?? location?.timestamp
     };
-    // Exact device location is mandatory: no approximate/IP fallback.
-    const locationRejection = startLocationRejection(reading);
-    if (locationRejection) {
-      return res.status(400).json(locationRejection);
+    // Exact device location is mandatory: no approximate/IP fallback — except
+    // for the office network attestation (Tier 1), which vouches for office
+    // PCs that have no GPS hardware at all, and the optional network
+    // attestation that proves a WFH day on a PC with no GPS.
+    const resolvedStart = await resolveStartReading(reading0, getClientIp(req), {
+      allowNetworkAttestation: req.body?.allowNetworkAttestation === true
+    });
+    const reading = resolvedStart.reading;
+    if (resolvedStart.rejection) {
+      return res.status(400).json(resolvedStart.rejection);
     }
-    const locationResult = geolocationService.classifyLocation(reading);
+    const locationResult = applyStartAttestation(
+      geolocationService.classifyLocation(reading),
+      resolvedStart
+    );
     if (workFromHome && locationResult.classification === 'Office') {
       return res.status(400).json({
         error: 'Your verified location is inside the office geofence and cannot be changed to remote.',
@@ -254,7 +276,7 @@ router.post('/start', auth, async (req, res) => {
     }
 
     const startTime = new Date();
-    const startLocation = await getStartLocationDetails(reading, locationResult);
+    const startLocation = await getStartLocationDetails(reading, locationResult, resolvedStart);
     let workLocationType = resolvePendingWorkMode(locationResult.classification, observedIp);
     // An explicit Work From Home choice is recorded as Remote; it never
     // overrides a verified Office reading (rejected above).
@@ -264,7 +286,11 @@ router.post('/start', auth, async (req, res) => {
     const startDeviceInfo = {
       userAgent: req.headers['user-agent'] || null,
       ipAddress: observedIp || null,
-      deviceType: /mobile|android|iphone|ipad/i.test(req.headers['user-agent'] || '') ? 'Mobile' : 'Desktop'
+      deviceType: /mobile|android|iphone|ipad/i.test(req.headers['user-agent'] || '') ? 'Mobile' : 'Desktop',
+      // Evidence for an office-network attested start (no GPS hardware).
+      ...(resolvedStart.attested
+        ? { officeNetworkAttested: true, locationSource: 'office_network' }
+        : { locationSource: resolvedStart.source || 'device' })
     };
 
     if (existingRecord) {
@@ -345,15 +371,23 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       deviceId: explicitDeviceId,
       previousDayProgressReason
     } = req.body;
-    const reading = { latitude, longitude, accuracy, timestamp };
+    const rawReading = { latitude, longitude, accuracy, timestamp };
     // Exact device location is mandatory: no approximate/IP fallback. This
     // runs before every other start-day check so the employee always sees
-    // the permission error first.
-    const locationRejection = startLocationRejection(reading);
-    if (locationRejection) {
-      return res.status(400).json(locationRejection);
+    // the permission error first — unless the office network attests for a
+    // PC that has no GPS hardware (Tier 1), or the client asked for the
+    // network attestation that proves a WFH day on a PC with no GPS.
+    const resolvedStart = await resolveStartReading(rawReading, getClientIp(req), {
+      allowNetworkAttestation: req.body?.allowNetworkAttestation === true
+    });
+    const reading = resolvedStart.reading;
+    if (resolvedStart.rejection) {
+      return res.status(400).json(resolvedStart.rejection);
     }
-    const locationResult = geolocationService.classifyLocation(reading);
+    const locationResult = applyStartAttestation(
+      geolocationService.classifyLocation(reading),
+      resolvedStart
+    );
     
     // Verify user authorization
     if (!await canAccessEmployeeAttendance(req, userId)) {
@@ -431,7 +465,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     }
     
     const startTime = new Date();
-    const startLocation = await getStartLocationDetails(reading, locationResult);
+    const startLocation = await getStartLocationDetails(reading, locationResult, resolvedStart);
     let workLocationType = resolvePendingWorkMode(locationResult.classification, observedIp);
     // An explicit Work From Home choice is recorded as Remote; it never
     // overrides a verified Office reading (rejected above).
@@ -441,7 +475,14 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     const startDeviceInfo = {
       userAgent: req.headers['user-agent'] || null,
       ipAddress: observedIp || null,
-      deviceType: clientDeviceType === 'mobile' ? 'Mobile' : 'Desktop'
+      deviceType: clientDeviceType === 'mobile' ? 'Mobile' : 'Desktop',
+      // Evidence for an office-network attested start (no GPS hardware).
+      ...(resolvedStart.attested
+        ? { officeNetworkAttested: true, locationSource: 'office_network' }
+        : { locationSource: resolvedStart.source || 'device' }),
+      ...(req.body?.deviceInfo?.network?.ssid
+        ? { networkSsid: String(req.body.deviceInfo.network.ssid).slice(0, 64) }
+        : {})
     };
 
     // Create or update attendance record

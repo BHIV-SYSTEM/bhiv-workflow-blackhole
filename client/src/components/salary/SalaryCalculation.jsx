@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
-import { Calculator, CalendarIcon, X, Users, CheckCircle, CheckCheck } from 'lucide-react';
+import { Calculator, CalendarIcon, X, Users, CheckCircle, CheckCheck, ChevronDown, ChevronRight, ListOrdered } from 'lucide-react';
 import { format } from 'date-fns';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
@@ -30,6 +30,7 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
   const [userRates, setUserRates] = useState(persistedState?.userRates || {}); // userId -> perHourRate
   const [holidayHours, setHolidayHours] = useState((persistedState?.holidays?.length || 0) * 8);
   const [statusTab, setStatusTab] = useState('active');
+  const [expandedUserId, setExpandedUserId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
@@ -99,20 +100,23 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userRates, holidayHours]);
 
+  // Employees with worked hours — only these take part in bulk calculate/confirm.
   const usersWithWorkingHours = useMemo(
     () => usersData.filter(u => Number.isFinite(u.cumulativeHours) && u.cumulativeHours > 0),
     [usersData]
   );
-  const activeUsersCount = usersWithWorkingHours.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
-  const exitedUsersCount = usersWithWorkingHours.filter(u => u.stillExist === 0).length;
+  // The table itself lists EVERY employee (0 hours and already-confirmed ones
+  // included) so nobody silently disappears from the page.
+  const activeUsersCount = usersData.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
+  const exitedUsersCount = usersData.filter(u => u.stillExist === 0).length;
   const filteredUsersData = useMemo(() => {
-    const filtered = usersWithWorkingHours.filter(u => {
+    const filtered = usersData.filter(u => {
       if (statusTab === 'active') return u.stillExist === undefined || u.stillExist === 1;
       if (statusTab === 'exited') return u.stillExist === 0;
       return true;
     });
     return sortBySurname(filtered);
-  }, [usersWithWorkingHours, statusTab]);
+  }, [usersData, statusTab]);
 
   const fetchAllUsersHours = async () => {
     if (!startDate || !endDate) return;
@@ -658,16 +662,33 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
                           filteredUsersData.map((userData) => {
                             const totalHours = (userData.cumulativeHours || 0) + holidayHours;
                             const salary = userData.calculatedSalary || 0;
-                            
+                            const days = Array.isArray(userData.days) ? userData.days : [];
+                            const isExpanded = expandedUserId === userData.userId;
+
                             return (
-                              <TableRow key={userData.userId}>
+                              <React.Fragment key={userData.userId}>
+                              <TableRow>
                                 <TableCell className="align-middle">
                                   <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedUserId(isExpanded ? null : userData.userId)}
+                                      className="inline-flex items-center justify-center h-6 w-6 shrink-0 rounded border border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
+                                      title={isExpanded ? 'Hide day-wise breakdown' : 'Show day-wise breakdown'}
+                                      aria-label={isExpanded ? 'Hide day-wise breakdown' : 'Show day-wise breakdown'}
+                                    >
+                                      {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                                    </button>
                                     <div className="flex items-center gap-2 min-w-[140px]">
                                       <span className="font-medium">{userData.name}</span>
                                       {userData.stillExist === 0 && (
                                         <Badge variant="outline" className="text-[10px] px-1 py-0 bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-400">
                                           Exited
+                                        </Badge>
+                                      )}
+                                      {userData.confirmedForRange && (
+                                        <Badge variant="outline" className="text-[10px] px-1 py-0 bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400">
+                                          Confirmed
                                         </Badge>
                                       )}
                                     </div>
@@ -689,7 +710,12 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
                                   {userData.department || '-'}
                                 </TableCell>
                                 <TableCell className="text-right align-middle">
-                                  {userData.cumulativeHours.toFixed(2)} hrs
+                                  <div>{(userData.cumulativeHours || 0).toFixed(2)} hrs</div>
+                                  {(userData.overtimeHours || 0) > 0 && (
+                                    <div className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                                      incl. {(userData.overtimeHours || 0).toFixed(2)} OT
+                                    </div>
+                                  )}
                                 </TableCell>
                                 <TableCell className="text-right align-middle">
                                   {holidayHours} hrs
@@ -719,6 +745,69 @@ const SalaryCalculation = ({ userId, onConfirmSalary, persistedState, onStateCha
                                   </Button>
                                 </TableCell>
                               </TableRow>
+                              {isExpanded && (
+                                <TableRow>
+                                  <TableCell colSpan={7} className="bg-muted/30 px-6 py-4">
+                                    <div className="flex items-center gap-2 mb-2">
+                                      <ListOrdered className="h-4 w-4 text-muted-foreground" />
+                                      <span className="text-sm font-semibold">
+                                        Day-wise breakdown — {userData.name}
+                                      </span>
+                                      <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+                                        {(userData.totalDays || days.length)} working day{(userData.totalDays || days.length) === 1 ? '' : 's'}
+                                      </Badge>
+                                    </div>
+                                    {days.length === 0 ? (
+                                      <p className="text-sm text-muted-foreground">
+                                        No recorded work days in this range. Hours come from the monitoring system.
+                                      </p>
+                                    ) : (
+                                      <div className="rounded-md border border-border/60 overflow-hidden">
+                                        <div className="grid grid-cols-6 gap-2 px-3 py-2 bg-muted/60 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                          <span>Date</span>
+                                          <span className="text-right">Hours</span>
+                                          <span className="text-right">Regular</span>
+                                          <span className="text-right">OT</span>
+                                          <span className="text-right">Cumulative</span>
+                                          <span className="text-right">Idle / Active</span>
+                                        </div>
+                                        {days.map((day) => {
+                                          const idleH = (day.idleMinutes || 0) / 60;
+                                          const activeH = (day.activeMinutes || 0) / 60;
+                                          return (
+                                            <div
+                                              key={day.date}
+                                              className="grid grid-cols-6 gap-2 px-3 py-1.5 text-sm border-t border-border/40 odd:bg-background even:bg-muted/20"
+                                            >
+                                              <span>{day.date}</span>
+                                              <span className="text-right font-medium">{(day.hours || 0).toFixed(2)}</span>
+                                              <span className="text-right">{(day.regularHours || 0).toFixed(2)}</span>
+                                              <span className={`text-right ${(day.overtimeHours || 0) > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'}`}>
+                                                {(day.overtimeHours || 0) > 0 ? `+${(day.overtimeHours || 0).toFixed(2)}` : '0.00'}
+                                              </span>
+                                              <span className="text-right text-muted-foreground">{(day.cumulativeHours || 0).toFixed(2)}</span>
+                                              <span className="text-right text-muted-foreground">
+                                                {idleH.toFixed(1)}h / {activeH.toFixed(1)}h
+                                              </span>
+                                            </div>
+                                          );
+                                        })}
+                                        <div className="grid grid-cols-6 gap-2 px-3 py-2 bg-muted/60 text-sm font-semibold border-t border-border/60">
+                                          <span>Total</span>
+                                          <span className="text-right">{(userData.cumulativeHours || 0).toFixed(2)}</span>
+                                          <span className="text-right">{(userData.regularHours || 0).toFixed(2)}</span>
+                                          <span className="text-right text-amber-600 dark:text-amber-400">{(userData.overtimeHours || 0).toFixed(2)}</span>
+                                          <span className="text-right text-muted-foreground font-normal">—</span>
+                                          <span className="text-right text-muted-foreground font-normal">
+                                            {((days.reduce((s, d) => s + (d.idleMinutes || 0), 0)) / 60).toFixed(1)}h idle
+                                          </span>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </TableCell>
+                                </TableRow>
+                              )}
+                              </React.Fragment>
                             );
                           })
                         )}

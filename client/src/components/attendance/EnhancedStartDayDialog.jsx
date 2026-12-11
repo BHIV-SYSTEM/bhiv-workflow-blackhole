@@ -53,11 +53,23 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   const [reasonPrompt, setReasonPrompt] = useState({ open: false, previousDateLabel: '', minLength: 10 });
   const [previousDayReason, setPreviousDayReason] = useState('');
   const [agentStatus, setAgentStatus] = useState(null); // {installed, online} for desktop gating
+  // Tier 1 evidence reported by the desktop agent: Wi-Fi SSID/BSSID, local
+  // address and default gateway. Stored with the start-day record as
+  // corroboration of the office-network attestation.
+  const [agentNetwork, setAgentNetwork] = useState(null);
   const [workFromHome, setWorkFromHome] = useState(false);
   const [isInOfficeRange, setIsInOfficeRange] = useState(false);
   const [distanceFromOffice, setDistanceFromOffice] = useState(null);
   const [officeConfig, setOfficeConfig] = useState(null); // {latitude, longitude, radius} from server
   const [officeNetwork, setOfficeNetwork] = useState(null); // {configured, ipAddress, onOfficeNetwork}
+  // Tier 1: true when the PC has no GPS fix but the backend confirms this
+  // connection comes from the office network — the day starts on that
+  // evidence instead of a coordinate.
+  const [networkAttested, setNetworkAttested] = useState(false);
+  // Tier 1b: true when the PC has no GPS fix and the day will start on the
+  // network (IP) attestation as Work From Home. The server re-verifies the
+  // address and can only ever record this as Remote.
+  const [remoteAttested, setRemoteAttested] = useState(false);
   // Real failure reason from the local agent's Windows Location call (set by
   // getAgentLocation) — shown instead of blaming the browser when the OS
   // location service is the actual blocker.
@@ -70,6 +82,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       getBatteryInfo();
       fetchAgentStatus();
       fetchOfficeContext();
+      if (!isMobileDevice) fetchAgentNetwork();
     }
   }, [isOpen]);
 
@@ -94,6 +107,8 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     setWorkFromHome(false);
     setIsInOfficeRange(false);
     setDistanceFromOffice(null);
+    setNetworkAttested(false);
+    setRemoteAttested(false);
     setMonitoringConsent(true);
     setReasonPrompt({ open: false, previousDateLabel: '', minLength: 10 });
     setPreviousDayReason('');
@@ -138,6 +153,27 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       setAgentStatus(res || { installed: false, online: false });
     } catch (_) {
       setAgentStatus({ installed: false, online: false });
+    }
+  };
+
+  // Tier 1 evidence from the desktop agent: Wi-Fi SSID/BSSID, local address
+  // and default gateway. Recorded with the start-day record as corroboration
+  // of the office-network attestation — the server gate itself keys off the
+  // request address, which a browser cannot fake.
+  const fetchAgentNetwork = async () => {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 2500);
+      const res = await fetch('http://127.0.0.1:48121/network', { signal: controller.signal });
+      clearTimeout(t);
+      if (!res.ok) {
+        setAgentNetwork(null);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      setAgentNetwork(data && data.success ? data.network || null : null);
+    } catch (_) {
+      setAgentNetwork(null);
     }
   };
 
@@ -274,7 +310,55 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
           }
         }
       }
-      if (!coords) throw browserError || new Error('location unavailable');
+      if (!coords) {
+        // No GPS fix. Rather than failing, resolve what this connection can
+        // prove about the day: the office network starts an Office day, and
+        // any other network starts a Work From Home day on the network
+        // attestation (the server verifies the address independently). The
+        // exact device-fix gate still applies whenever neither is available.
+        let networkData = null;
+        try {
+          const netRes = await api.get('/attendance/office-network');
+          networkData = netRes?.data || {};
+        } catch (_) {
+          networkData = null; // status unknown → the server decides
+        }
+
+        if (networkData && networkData.configured && networkData.onOfficeNetwork) {
+          setOfficeNetwork({
+            configured: true,
+            ipAddress: networkData.ipAddress || null,
+            onOfficeNetwork: true
+          });
+          setNetworkAttested(true);
+          setRemoteAttested(false);
+          setLocation(null);
+          setDistanceFromOffice(0);
+          setIsInOfficeRange(true);
+          setWorkFromHome(false);
+          setStep('validation');
+          return;
+        }
+
+        if (networkData && networkData.configured) {
+          setOfficeNetwork({
+            configured: true,
+            ipAddress: networkData.ipAddress || null,
+            onOfficeNetwork: false
+          });
+        }
+        // Not on the office network (or unknown): the day is Remote. Only
+        // preselect Work From Home when we positively know the office
+        // network is not the one answering.
+        setRemoteAttested(true);
+        setNetworkAttested(false);
+        setLocation(null);
+        setDistanceFromOffice(null);
+        setIsInOfficeRange(false);
+        setWorkFromHome(Boolean(networkData && networkData.configured));
+        setStep('validation');
+        return;
+      }
 
       let office = officeConfig;
       if (!office) {
@@ -312,7 +396,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   };
 
   const handleStartDay = async (reasonOverride = null) => {
-    if (!location) {
+    if (!location && !networkAttested && !remoteAttested) {
       toast.error('Location permission is required to start your day. Allow location access, then retry.', { duration: 6000 });
       return;
     }
@@ -353,11 +437,18 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
           accuracy: location.accuracy,
           timestamp: location.timestamp
         } : {}),
+        // No GPS fix: the server verifies this connection's address against
+        // the configured office network before accepting the attestation.
+        ...(networkAttested && !location ? { officeNetworkAttestation: true } : {}),
+        // No GPS fix outside the office network: the server resolves the
+        // address and records the day as Remote (never as Office).
+        ...(remoteAttested && !location ? { allowNetworkAttestation: true } : {}),
         workFromHome: Boolean(workFromHome),
         monitoringConsent: Boolean(monitoringConsent),
         deviceInfo: {
           ...deviceInfo,
-          deviceType: isMobileDevice ? 'Mobile' : 'Desktop'
+          deviceType: isMobileDevice ? 'Mobile' : 'Desktop',
+          ...(agentNetwork ? { network: agentNetwork } : {})
         }
       };
       if (reasonToSend && reasonToSend.trim()) {
@@ -423,6 +514,13 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
         });
         setLocation(null);
         setStep('location');
+      } else if (errorData?.code === 'OFFICE_NETWORK_REQUIRED') {
+        toast.error(errorData.error || 'Office network verification failed. Connect to the office network, or allow precise location and retry.', {
+          duration: 6000,
+        });
+        setNetworkAttested(false);
+        setLocation(null);
+        setStep('location');
       } else {
         toast.error(errorData?.error || error.message || 'Failed to start day');
       }
@@ -442,9 +540,11 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   const officeIpMissing = Boolean(
     officeNetwork?.configured && officeNetwork.ipAddress && !officeNetwork.onOfficeNetwork
   );
-  const canStartOffice = isInOfficeRange && !officeIpMissing;
+  const canStartOffice = !remoteAttested && (networkAttested || (isInOfficeRange && !officeIpMissing));
 
   const getLocationStatusColor = () => {
+    if (networkAttested && !location) return 'bg-green-500';
+    if (remoteAttested && !location) return 'bg-blue-500';
     if (!location) return 'bg-gray-500';
     if (workFromHome) return 'bg-blue-500';
     if (isInOfficeRange) return 'bg-green-500';
@@ -452,6 +552,8 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
   };
 
   const getLocationStatusText = () => {
+    if (networkAttested && !location) return 'Office network verified';
+    if (remoteAttested && !location) return 'Work From Home (network location)';
     if (!location) return 'Location not detected';
     if (workFromHome) return 'Work From Home';
     if (isInOfficeRange) return 'At Blackhole Office';
@@ -783,6 +885,183 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                       {loading ? 'Detecting your current location...' : 'Retry location detection'}
                     </Button>
                   </>
+                ) : networkAttested ? (
+                  <>
+                    {/* No GPS on this PC — the day starts on office network
+                        evidence. The server re-verifies the address. */}
+                    <div className="text-center py-4">
+                      <div className="relative inline-block mb-4">
+                        <div className="absolute inset-0 bg-green-500 opacity-30 rounded-full blur-2xl animate-pulse"></div>
+                        <div className="relative w-20 h-20 bg-green-500 rounded-full flex items-center justify-center shadow-2xl">
+                          <Wifi className="w-10 h-10 text-white" />
+                        </div>
+                      </div>
+                      <h3 className="text-2xl font-bold mb-3 text-white">Office Network Verified</h3>
+                      <Badge
+                        variant="outline"
+                        className="px-5 py-2 text-sm font-bold shadow-lg backdrop-blur-sm border border-green-400 text-green-300 bg-green-500/20"
+                      >
+                        {getLocationStatusText()}
+                      </Badge>
+                    </div>
+
+                    <div className="rounded-xl p-4 text-sm leading-relaxed border border-emerald-500/30 bg-emerald-600/15 text-emerald-200 backdrop-blur-sm">
+                      <span>
+                        ✅ Connected to the office network
+                        {officeNetwork?.ipAddress ? ` (${officeNetwork.ipAddress})` : ''}.
+                        {agentNetwork?.ssid ? ` Wi-Fi: ${agentNetwork.ssid}.` : ''}
+                        {' '}This PC has no GPS, so your day starts on the office network — no location permission needed.
+                      </span>
+                    </div>
+
+                    {/* Office range / WFH panel */}
+                    <div className="relative overflow-hidden rounded-xl p-5 shadow-lg backdrop-blur-sm border border-green-500/30 bg-green-600/20">
+                      <div className="flex items-start space-x-4">
+                        <div className="p-3 rounded-2xl shadow-lg bg-green-500">
+                          <CheckCircle className="w-7 h-7 text-white" />
+                        </div>
+                        <div className="flex-1">
+                          <h4 className="font-bold text-lg mb-2 text-green-300">
+                            ✅ At Blackhole Office
+                          </h4>
+                          <p className="text-sm leading-relaxed text-green-200">
+                            🏢 Verified through the office network. You can start your day as Office.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Work location choice */}
+                    <div className="space-y-3">
+                      <h4 className="font-bold text-base text-white flex items-center gap-2">
+                        <MapPinned className="w-5 h-5 text-blue-400" />
+                        Choose Work Location:
+                      </h4>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <Button
+                          variant={!workFromHome ? "default" : "outline"}
+                          onClick={() => setWorkFromHome(false)}
+                          className={`relative h-20 flex-col space-y-2 transition-all duration-200 ${
+                            !workFromHome
+                              ? 'bg-blue-500/90 hover:bg-blue-600/90 text-white shadow-lg border border-blue-400/50'
+                              : 'border border-gray-500/30 bg-gray-600/50 hover:bg-gray-600/60 text-white backdrop-blur-sm'
+                          }`}
+                        >
+                          <Building className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Office</span>
+                          {!workFromHome && (
+                            <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-green-400 rounded-full animate-pulse"></div>
+                          )}
+                        </Button>
+
+                        <Button
+                          variant={workFromHome ? "default" : "outline"}
+                          onClick={() => setWorkFromHome(true)}
+                          className={`relative h-20 flex-col space-y-2 transition-all duration-200 ${
+                            workFromHome
+                              ? 'bg-green-500/90 hover:bg-green-600/90 text-white shadow-lg border border-green-400/50'
+                              : 'border border-gray-500/30 bg-gray-600/50 hover:bg-gray-600/60 text-white backdrop-blur-sm'
+                          }`}
+                        >
+                          <Home className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Work From Home</span>
+                          {workFromHome && (
+                            <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-blue-400 rounded-full animate-pulse"></div>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleGetLocation}
+                      disabled={loading}
+                      className="w-full border-gray-500/40 text-white"
+                    >
+                      {loading ? 'Detecting your location...' : 'Use GPS location instead'}
+                    </Button>
+                  </>
+                ) : remoteAttested ? (
+                  <>
+                    {/* No GPS on this PC and not on the office network: the
+                        day starts as Work From Home on the network
+                        attestation. The server re-verifies the address and
+                        can only ever record this as Remote. */}
+                    <div className="text-center py-4">
+                      <div className="relative inline-block mb-4">
+                        <div className="absolute inset-0 bg-blue-500 opacity-30 rounded-full blur-2xl animate-pulse"></div>
+                        <div className="relative w-20 h-20 bg-blue-500 rounded-full flex items-center justify-center shadow-2xl">
+                          <Home className="w-10 h-10 text-white" />
+                        </div>
+                      </div>
+                      <h3 className="text-2xl font-bold mb-3 text-white">Work From Home</h3>
+                      <Badge
+                        variant="outline"
+                        className="px-5 py-2 text-sm font-bold shadow-lg backdrop-blur-sm border border-blue-400 text-blue-300 bg-blue-500/20"
+                      >
+                        {getLocationStatusText()}
+                      </Badge>
+                    </div>
+
+                    <div className="rounded-xl p-4 text-sm leading-relaxed border border-blue-500/30 bg-blue-600/15 text-blue-200 backdrop-blur-sm">
+                      <span>
+                        🏠 This PC has no GPS and is not on the office network
+                        {officeNetwork?.ipAddress ? ` (your address: ${officeNetwork.ipAddress})` : ''}.
+                        Your day will start as <strong>Work From Home</strong> using your network location —
+                        no location permission needed. Turn on Windows Location if you want an exact fix instead.
+                      </span>
+                    </div>
+
+                    {/* Work location choice — Office needs GPS or the office network */}
+                    <div className="space-y-3">
+                      <h4 className="font-bold text-base text-white flex items-center gap-2">
+                        <MapPinned className="w-5 h-5 text-blue-400" />
+                        Choose Work Location:
+                      </h4>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <Button
+                          variant="outline"
+                          disabled
+                          className="relative h-20 flex-col space-y-2 border border-gray-600/40 bg-gray-700/30 text-gray-400 cursor-not-allowed opacity-40"
+                        >
+                          <Building className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Office</span>
+                          <span className="text-[10px] font-bold bg-amber-500/40 text-amber-100 px-2 py-0.5 rounded-full">
+                            Needs GPS or office network
+                          </span>
+                        </Button>
+
+                        <Button
+                          variant={workFromHome ? "default" : "outline"}
+                          onClick={() => setWorkFromHome(true)}
+                          className={`relative h-20 flex-col space-y-2 transition-all duration-200 ${
+                            workFromHome
+                              ? 'bg-green-500/90 hover:bg-green-600/90 text-white shadow-lg border border-green-400/50'
+                              : 'border border-gray-500/30 bg-gray-600/50 hover:bg-gray-600/60 text-white backdrop-blur-sm'
+                          }`}
+                        >
+                          <Home className="w-7 h-7" />
+                          <span className="font-semibold text-sm">Work From Home</span>
+                          {workFromHome && (
+                            <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-blue-400 rounded-full animate-pulse"></div>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleGetLocation}
+                      disabled={loading}
+                      className="w-full border-gray-500/40 text-white"
+                    >
+                      {loading ? 'Detecting your location...' : 'Use GPS location instead'}
+                    </Button>
+                  </>
                 ) : (
                   <>
                     <div className="text-center py-4">
@@ -915,9 +1194,9 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                     onClick={handleStartDay}
                     disabled={
                       loading ||
-                      !location ||
+                      (!location && !networkAttested && !remoteAttested) ||
                       (!isMobileDevice && !(agentStatus && agentStatus.online)) ||
-                      (location && !workFromHome && !canStartOffice)
+                      ((location || networkAttested || remoteAttested) && !workFromHome && !canStartOffice)
                     }
                     className="flex-1 h-11 bg-green-500/90 hover:bg-green-600/90 text-white shadow-lg font-semibold transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed border border-green-400/50"
                   >
