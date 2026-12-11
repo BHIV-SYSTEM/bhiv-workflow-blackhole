@@ -18,7 +18,7 @@
  */
 export const PRIVACY_WINDOW_REGEX = new RegExp(
   '\\b(' +
-    'whatsapp|telegram|signal|' +
+    'web\\.whatsapp\\.com|whatsapp(?:\\s+web)?|telegram|signal|' +
     'gmail|email|outlook|thunderbird|protonmail|mail|' +
     'photos?|google\\s?drive|onedrive|dropbox|drive|' +
     'keepass|1password|bitwarden' +

@@ -20,7 +20,7 @@
  */
 const PRIVACY_WINDOW_REGEX = new RegExp(
   '\\b(' +
-    'whatsapp|telegram|signal|' + // personal messengers (incl. browser tabs)
+    'web\\.whatsapp\\.com|whatsapp(?:\\s+web)?|telegram|signal|' + // personal messengers (incl. WhatsApp Web tabs)
     'gmail|email|outlook|thunderbird|protonmail|mail|' + // mail clients / webmail
     'photos?|google\\s?drive|onedrive|dropbox|drive|' + // personal media + cloud drives
     'keepass|1password|bitwarden' + // password managers
