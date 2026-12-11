@@ -154,10 +154,10 @@ function getPerformanceGroup(avgProductivity) {
   if (pct >= 80) {
     return { tier: 'high', label: 'High Performance (>=80%)', sortOrder: 0 };
   }
-  if (pct >= 70) {
-    return { tier: 'moderate', label: 'Moderate Performance (70%-79%)', sortOrder: 1 };
+  if (pct >= 65) {
+    return { tier: 'moderate', label: 'Moderate Performance (65%-79%)', sortOrder: 1 };
   }
-  return { tier: 'low', label: 'Low Performance (<70%)', sortOrder: 2 };
+  return { tier: 'low', label: 'Low Performance (<65%)', sortOrder: 2 };
 }
 
 function computeCombinedScore({ rating, avgProductivity, activeSeconds }) {
@@ -244,8 +244,8 @@ function formatReportDateDisplay(startDate, endDate) {
 
 const TIER_STYLES = {
   high: { fill: 'FFD1FAE5', font: 'FF065F46' },     // Green (>= 80%)
-  moderate: { fill: 'FFFED7AA', font: 'FF9A3412' }, // Orange/Yellow (70% - 79%)
-  low: { fill: 'FF991B1B', font: 'FFFFFFFF' }       // Dark Red (< 70%)
+  moderate: { fill: 'FFFED7AA', font: 'FF9A3412' }, // Yellow / Orange (65% - 79%)
+  low: { fill: 'FF991B1B', font: 'FFFFFFFF' }       // Dark Red (< 65%)
 };
 
 const CELL_HIGHLIGHT_STYLES = {
@@ -335,13 +335,13 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
   sheet.getCell('A5').value = 'Row Performance Colors:';
   sheet.getCell('A5').font = { name: 'Calibri', size: 9.5, bold: true };
   sheet.mergeCells('B5:Q5');
-  sheet.getCell('B5').value = 'GREEN: Productivity >= 80% | YELLOW/ORANGE: Productivity 70% - 79% | DARK RED: Productivity < 70%';
+  sheet.getCell('B5').value = 'GREEN: Productivity >= 80% | YELLOW/ORANGE: Productivity 65% - 79% | DARK RED: Productivity < 65%';
   sheet.getCell('B5').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
 
   sheet.getCell('A6').value = 'Cell Highlight & Rating Rules:';
   sheet.getCell('A6').font = { name: 'Calibri', size: 9.5, bold: true };
   sheet.mergeCells('B6:Q6');
-  sheet.getCell('B6').value = "• Key Strokes (Blue): Missing Key Strokes | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all missing; 'None' if one missing | Rating: Assessed on Aim, Execution, Achievements, Quality, Consistency, Blockers & Evidence.";
+  sheet.getCell('B6').value = "• Key Strokes (Blue): Missing Key Strokes (-) | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all three missing; 'None'/'NOT Mention' if one or more missing | Rating: Assessed on Aim, Execution, Achievements, Quality, Consistency, Blockers & Evidence.";
   sheet.getCell('B6').font = { name: 'Calibri', size: 9, color: { argb: 'FF475569' } };
   sheet.getCell('B6').alignment = { wrapText: true };
   sheet.getRow(6).height = 28;
@@ -509,14 +509,14 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
       style: TIER_STYLES.high
     },
     {
-      label: 'Moderate Performance Tier (70% - 79% — Yellow/Orange)',
-      value: totalEmp > 0 ? { formula: `COUNTIFS('Team Report'!F${dataStartRow}:F${lastDataRow},">=0.7",'Team Report'!F${dataStartRow}:F${lastDataRow},"<0.8")`, result: moderateCount } : 0,
+      label: 'Moderate Performance Tier (65% - 79% — Yellow/Orange)',
+      value: totalEmp > 0 ? { formula: `COUNTIFS('Team Report'!F${dataStartRow}:F${lastDataRow},">=0.65",'Team Report'!F${dataStartRow}:F${lastDataRow},"<0.8")`, result: moderateCount } : 0,
       numFmt: '0',
       style: TIER_STYLES.moderate
     },
     {
-      label: 'Low Performance Tier (< 70% — Dark Red)',
-      value: totalEmp > 0 ? { formula: `COUNTIF('Team Report'!F${dataStartRow}:F${lastDataRow},"<0.7")`, result: lowCount } : 0,
+      label: 'Low Performance Tier (< 65% — Dark Red)',
+      value: totalEmp > 0 ? { formula: `COUNTIF('Team Report'!F${dataStartRow}:F${lastDataRow},"<0.65")`, result: lowCount } : 0,
       numFmt: '0',
       style: TIER_STYLES.low
     },
@@ -601,6 +601,8 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
 }
 
 module.exports = {
+  TIER_STYLES,
+  CELL_HIGHLIGHT_STYLES,
   isExcludedReportUser,
   normalizeMemberGoalFields,
   computeQualitativeRating,

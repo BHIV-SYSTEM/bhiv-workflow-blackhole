@@ -1487,6 +1487,32 @@ export function ReportsGenerator({
               </CardHeader>
 
               <CardContent className="p-0 overflow-x-auto">
+                <div className="px-4 py-2.5 border-b border-border bg-muted/30 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+                  <span className="font-bold text-foreground">Row Performance:</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                    Green (&ge; 80%)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" />
+                    Yellow / Orange (65% &ndash; 79%)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-red-800 dark:text-red-300">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-[#991b1b]" />
+                    Dark Red (&lt; 65%)
+                  </span>
+                  <span className="text-muted-foreground hidden sm:inline">|</span>
+                  <span className="font-bold text-foreground">Highlights:</span>
+                  <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-[#1d4ed8] text-white font-semibold">
+                    Key Strokes: Missing (-)
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-[#6b21a8] text-white font-semibold">
+                    Active Hour &gt; 8h
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-[#7f1d1d] text-white font-semibold">
+                    Active Hour &lt; 1h / All Work Logs Missing
+                  </span>
+                </div>
                 <table className="w-full text-xs text-left">
                   <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase font-bold text-[11px]">
                     <tr>
@@ -1528,79 +1554,138 @@ export function ReportsGenerator({
                         const empIdText = m.employeeId || formatEmployeeId(m.email);
                         const teamEffLabel = dayEfficiencyLabel(dayScore(m), m.dayProductivity?.zone || m.zone);
 
+                        const hasMetrics = m.totalActivities > 0 || m.activeSeconds > 0;
+                        const activeSec = Number(m.activeSeconds || 0);
+                        const isOverEightHours = hasMetrics && activeSec > 8 * 3600;
+                        const isUnderOneHour = hasMetrics && activeSec < 3600;
+                        const isMissingKeystrokes = !m.totalKeystrokes || m.totalKeystrokes <= 0;
+                        const allLogsMissing = Boolean(m.allLogsMissing);
+
+                        const perfTier = hasMetrics
+                          ? (m.performanceTier || (Number(m.avgProductivity || 0) >= 80 ? 'high' : Number(m.avgProductivity || 0) >= 65 ? 'moderate' : 'low'))
+                          : 'inactive';
+                        const isLowTier = perfTier === 'low';
+
+                        const rowClass = perfTier === 'high'
+                          ? 'bg-emerald-500/10 hover:bg-emerald-500/15 border-l-4 border-l-emerald-500 transition-colors'
+                          : perfTier === 'moderate'
+                            ? 'bg-amber-500/10 hover:bg-amber-500/15 border-l-4 border-l-amber-500 transition-colors'
+                            : perfTier === 'low'
+                              ? 'bg-[#991b1b] hover:bg-[#881616] text-white border-l-4 border-l-[#450a0a] transition-colors'
+                              : 'hover:bg-muted/30 transition-colors';
+
+                        const prodPct = Number(m.avgProductivity ?? dayScore(m) ?? 0);
+                        const prodTextClass = perfTier === 'high'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : perfTier === 'moderate'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : isLowTier
+                              ? 'text-white'
+                              : 'text-muted-foreground';
+                        const prodDotClass = perfTier === 'high'
+                          ? 'bg-emerald-500'
+                          : perfTier === 'moderate'
+                            ? 'bg-amber-500'
+                            : isLowTier
+                              ? 'bg-red-200'
+                              : 'bg-slate-400';
+
                         return (
-                          <tr key={m.id} className="hover:bg-muted/30 transition-colors">
+                          <tr key={m.id} className={rowClass}>
                             {/* 0. Employee ID */}
-                            <td className="p-3.5 font-bold font-mono text-primary text-xs whitespace-nowrap">
+                            <td className={`p-3.5 font-bold font-mono text-xs whitespace-nowrap ${isLowTier ? 'text-red-100' : 'text-primary'}`}>
                               {empIdText}
                             </td>
 
                             {/* 1. Name */}
                             <td className="p-3.5">
-                              <div className="font-bold text-foreground">{m.name}</div>
-                              <div className="text-[10px] text-muted-foreground truncate max-w-[180px]">
+                              <div className={`font-bold ${isLowTier ? 'text-white' : 'text-foreground'}`}>{m.name}</div>
+                              <div className={`text-[10px] truncate max-w-[180px] ${isLowTier ? 'text-red-100/85' : 'text-muted-foreground'}`}>
                                 {m.department || 'General'}
                               </div>
                             </td>
 
                             {/* 2. Date */}
-                            <td className="p-3.5 text-center font-bold text-muted-foreground">
+                            <td className={`p-3.5 text-center font-bold ${isLowTier ? 'text-red-100' : 'text-muted-foreground'}`}>
                               {dateText}
                             </td>
 
                             {/* 2a. AIM */}
-                            <td className="p-3.5 text-xs text-foreground max-w-[200px]">
-                              <div className="line-clamp-2" title={m.aim || '-'}>{m.aim || '-'}</div>
+                            <td className={`p-3.5 text-xs max-w-[200px] ${allLogsMissing ? 'bg-[#7f1d1d] text-white font-semibold' : isLowTier ? 'text-white' : 'text-foreground'}`}>
+                              <div className="line-clamp-2" title={m.aim || 'NOT Mention'}>{m.aim || 'NOT Mention'}</div>
                             </td>
 
                             {/* 2b. Blocker */}
-                            <td className="p-3.5 text-xs text-amber-400/90 max-w-[170px]">
-                              <div className="line-clamp-2" title={m.blocker || '-'}>{m.blocker || '-'}</div>
+                            <td className={`p-3.5 text-xs max-w-[170px] ${allLogsMissing ? 'bg-[#7f1d1d] text-white font-semibold' : isLowTier ? 'text-amber-200' : 'text-amber-600 dark:text-amber-400/90'}`}>
+                              <div className="line-clamp-2" title={m.blocker || 'NOT Mention'}>{m.blocker || 'NOT Mention'}</div>
                             </td>
 
                             {/* 2c. Key Achievements */}
-                            <td className="p-3.5 text-xs text-emerald-400/90 max-w-[200px]">
-                              <div className="line-clamp-2" title={m.achievement || '-'}>{m.achievement || '-'}</div>
+                            <td className={`p-3.5 text-xs max-w-[200px] ${allLogsMissing ? 'bg-[#7f1d1d] text-white font-semibold' : isLowTier ? 'text-emerald-200' : 'text-emerald-600 dark:text-emerald-400/90'}`}>
+                              <div className="line-clamp-2" title={m.achievement || 'NOT Mention'}>{m.achievement || 'NOT Mention'}</div>
                             </td>
 
                             {/* 3. Activities */}
-                            <td className="p-3.5 text-center font-semibold text-foreground">
+                            <td className={`p-3.5 text-center font-semibold ${isLowTier ? 'text-white' : 'text-foreground'}`}>
                               {m.totalActivities > 0 ? m.totalActivities : '-'}
                             </td>
 
                             {/* 4. Productivity */}
-                            <td className={`p-3.5 text-center font-bold ${dayScoreStyle(m).text}`}>
-                              {m.totalActivities > 0 ? (
+                            <td className={`p-3.5 text-center font-bold ${prodTextClass}`}>
+                              {hasMetrics ? (
                                 <div className="flex items-center justify-center gap-1.5">
-                                  {dayScore(m)}%
-                                  <span className={`h-2 w-2 rounded-full ${dayScoreStyle(m).dot}`} />
-                                  <span className="text-[10px] font-semibold">{dayScoreStyle(m).label}</span>
+                                  {prodPct}%
+                                  <span className={`h-2 w-2 rounded-full ${prodDotClass}`} />
                                 </div>
                               ) : '-'}
                             </td>
 
                             {/* 4b. Rating */}
-                            <td className="p-3.5 text-center font-bold text-foreground tabular-nums">
-                              {(m.totalActivities > 0 || m.activeSeconds > 0) ? `${Number(m.rating || 0).toFixed(1)}/5` : '-'}
+                            <td className={`p-3.5 text-center font-bold tabular-nums ${isLowTier ? 'text-white' : 'text-foreground'}`}>
+                              {hasMetrics ? `${Number(m.rating || 0).toFixed(1)}/5` : '-'}
                             </td>
 
-                            {/* 5. Active Hour */}
-                            <td className="p-3.5 text-center text-foreground font-bold whitespace-nowrap">
-                              {(m.totalActivities > 0 || m.activeSeconds > 0) ? (m.activeHoursFormatted || `${m.activeHours}h`) : '-'}
+                            {/* 5. Active Hour (>8h Purple, <1h Dark Red) */}
+                            <td className="p-3.5 text-center font-bold whitespace-nowrap">
+                              {hasMetrics ? (
+                                isOverEightHours ? (
+                                  <span className="inline-block rounded-md px-2 py-0.5 bg-[#6b21a8] text-white font-bold">
+                                    {m.activeHoursFormatted || `${m.activeHours}h`}
+                                  </span>
+                                ) : isUnderOneHour ? (
+                                  <span className="inline-block rounded-md px-2 py-0.5 bg-[#7f1d1d] text-white font-bold">
+                                    {m.activeHoursFormatted || `${m.activeHours}h`}
+                                  </span>
+                                ) : (
+                                  <span className={isLowTier ? 'text-white' : 'text-foreground'}>
+                                    {m.activeHoursFormatted || `${m.activeHours}h`}
+                                  </span>
+                                )
+                              ) : (
+                                <span className={isLowTier ? 'text-red-100' : 'text-muted-foreground'}>-</span>
+                              )}
                             </td>
 
                             {/* 5b. Idle Time */}
-                            <td className="p-3.5 text-center text-muted-foreground font-semibold whitespace-nowrap">
-                              {(m.idleSeconds > 0 || m.totalActivities > 0 || m.activeSeconds > 0) ? (m.idleTimeFormatted || '0h 0m') : '-'}
+                            <td className={`p-3.5 text-center font-semibold whitespace-nowrap ${isLowTier ? 'text-red-100' : 'text-muted-foreground'}`}>
+                              {(m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-'}
                             </td>
 
-                            {/* 6. Key Strokes */}
-                            <td className="p-3.5 text-center text-muted-foreground font-medium">
-                              {m.totalKeystrokes > 0 ? m.totalKeystrokes.toLocaleString() : '-'}
+                            {/* 6. Key Strokes (Blue highlight when missing '-') */}
+                            <td className="p-3.5 text-center font-medium">
+                              {isMissingKeystrokes ? (
+                                <span className="inline-block rounded-md px-2.5 py-0.5 bg-[#1d4ed8] text-white font-bold">
+                                  -
+                                </span>
+                              ) : (
+                                <span className={isLowTier ? 'text-red-100' : 'text-muted-foreground'}>
+                                  {m.totalKeystrokes.toLocaleString()}
+                                </span>
+                              )}
                             </td>
 
                             {/* 7. Mouse Score */}
-                            <td className="p-3.5 text-center text-muted-foreground font-medium">
+                            <td className={`p-3.5 text-center font-medium ${isLowTier ? 'text-red-100' : 'text-muted-foreground'}`}>
                               {m.totalActivities > 0 ? `${m.avgMouse}%` : '-'}
                             </td>
 
@@ -1609,32 +1694,32 @@ export function ReportsGenerator({
                               {m.totalActivities > 0 ? (
                                 <Badge
                                   variant="outline"
-                                  className={`text-[10px] font-bold ${dayScoreStyle(m).badge}`}
+                                  className={`text-[10px] font-bold ${isLowTier ? 'border-white/40 bg-white/10 text-white' : dayScoreStyle(m).badge}`}
                                 >
                                   {teamEffLabel}
                                 </Badge>
                               ) : (
-                                <span className="text-muted-foreground">-</span>
+                                <span className={isLowTier ? 'text-red-100' : 'text-muted-foreground'}>-</span>
                               )}
                             </td>
 
                             {/* 9. Performance Tier */}
                             <td className="p-3.5 text-center whitespace-nowrap">
-                              {(m.totalActivities > 0 || m.activeSeconds > 0) ? (
+                              {hasMetrics ? (
                                 <Badge
                                   variant="outline"
                                   className={`text-[10px] font-bold ${
-                                    m.performanceTier === 'high'
-                                      ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
-                                      : m.performanceTier === 'moderate'
-                                      ? 'text-amber-400 bg-amber-500/10 border-amber-500/30'
-                                      : 'text-rose-400 bg-rose-500/10 border-rose-500/30'
+                                    perfTier === 'high'
+                                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border-emerald-500/40'
+                                      : perfTier === 'moderate'
+                                      ? 'text-amber-700 dark:text-amber-300 bg-amber-500/15 border-amber-500/40'
+                                      : 'text-white bg-[#7f1d1d] border-white/30'
                                   }`}
                                 >
                                   {m.performanceGroup}
                                 </Badge>
                               ) : (
-                                <span className="text-muted-foreground">-</span>
+                                <span className={isLowTier ? 'text-red-100' : 'text-muted-foreground'}>-</span>
                               )}
                             </td>
 
@@ -1650,7 +1735,7 @@ export function ReportsGenerator({
                                     setReportMode('individual');
                                   }
                                 }}
-                                className="text-[11px] h-7 px-2.5 text-primary hover:text-primary font-bold hover:bg-primary/10 rounded-lg"
+                                className={`text-[11px] h-7 px-2.5 font-bold rounded-lg ${isLowTier ? 'text-white hover:text-white hover:bg-white/15' : 'text-primary hover:text-primary hover:bg-primary/10'}`}
                               >
                                 View Report <ChevronRight className="h-3 w-3 ml-1" />
                               </Button>

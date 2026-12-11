@@ -105,14 +105,14 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
           name: 'Gauri Deshpande',
           email: 'gauri@blackholeinfiverse.com',
           totalActivities: 95,
-          avgProductivity: 72,
+          avgProductivity: 67, // 65% - 79% -> Moderate (Yellow/Orange)
           activeSeconds: 6 * 3600,
           activeHoursFormatted: '6h 0m',
           idleSeconds: 1800,
           idleTimeFormatted: '0h 30m',
           totalKeystrokes: 0, // missing keystrokes -> Blue highlight
           avgMouse: 75,
-          efficiency: getEfficiencyLabel(72, true),
+          efficiency: getEfficiencyLabel(67, true),
           aim: 'Complete UI/UX build for module',
           blocker: 'Work in progress',
           achievement: ''
@@ -190,23 +190,34 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
       expect(teamSheet.getRow(9).getCell(8).fill.fgColor.argb).toBe('FF6B21A8');
       expect(teamSheet.getRow(9).getCell(1).fill.fgColor.argb).toBe('FFD1FAE5');
 
-      // Row 10: Moderate (70%-79%), Missing Keystrokes -> Blue, empty Achievement -> 'None'
+      // Row 10: Moderate (65%-79%), Missing Keystrokes -> Blue, empty Achievement -> 'None'
       expect(teamSheet.getRow(10).getCell(3).value).toBe('Gauri Deshpande');
+      expect(teamSheet.getRow(10).getCell(1).fill.fgColor.argb).toBe('FFFED7AA');
       expect(teamSheet.getRow(10).getCell(10).value).toBe('-');
       expect(teamSheet.getRow(10).getCell(10).fill.fgColor.argb).toBe('FF1D4ED8');
       expect(teamSheet.getRow(10).getCell(15).value).toBe('None');
+      expect(teamSheet.getRow(10).getCell(17).value).toBe('Moderate Performance (65%-79%)');
 
-      // Row 11: Low (<70%), Active < 1h -> Dark Red, all 3 missing -> NOT Mention + Rating 0.0
+      // Row 11: Low (<65%), Dark Red row, Active < 1h -> Dark Red, all 3 missing -> NOT Mention + Rating 0.0
       expect(teamSheet.getRow(11).getCell(3).value).toBe('Karan Bharda');
+      expect(teamSheet.getRow(11).getCell(1).fill.fgColor.argb).toBe('FF991B1B');
       expect(teamSheet.getRow(11).getCell(7).value).toBe(0);
       expect(teamSheet.getRow(11).getCell(8).fill.fgColor.argb).toBe('FF7F1D1D');
       expect(teamSheet.getRow(11).getCell(13).value).toBe('NOT Mention');
       expect(teamSheet.getRow(11).getCell(13).fill.fgColor.argb).toBe('FF7F1D1D');
+      expect(teamSheet.getRow(11).getCell(17).value).toBe('Low Performance (<65%)');
+
+      // Executive Summary formulas use 65% and <65%
+      const summarySheet = wb.getWorksheet('Executive Summary');
+      expect(summarySheet.getRow(6).getCell(1).value).toContain('65% - 79%');
+      expect(summarySheet.getRow(6).getCell(2).value.formula).toContain('">=0.65"');
+      expect(summarySheet.getRow(7).getCell(1).value).toContain('< 65%');
+      expect(summarySheet.getRow(7).getCell(2).value.formula).toContain('"<0.65"');
 
       expect(getPerformanceGroup(80).tier).toBe('high');
       expect(getPerformanceGroup(79).tier).toBe('moderate');
-      expect(getPerformanceGroup(70).tier).toBe('moderate');
-      expect(getPerformanceGroup(69).tier).toBe('low');
+      expect(getPerformanceGroup(65).tier).toBe('moderate');
+      expect(getPerformanceGroup(64).tier).toBe('low');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

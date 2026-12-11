@@ -1609,7 +1609,7 @@ class ReportGenerator {
         {
           label: 'Team Avg Productivity',
           value: `${avgTeamProd}%`,
-          color: avgTeamProd >= 80 ? '#10b981' : (avgTeamProd >= 70 ? '#f59e0b' : '#dc2626')
+          color: avgTeamProd >= 80 ? '#10b981' : (avgTeamProd >= 65 ? '#f59e0b' : '#991b1b')
         },
         {
           label: 'Avg Rating (out of 5.0)',
@@ -1644,7 +1644,7 @@ class ReportGenerator {
       const stripY = boxY + boxHeight + 8;
       doc.roundedRect(35, stripY, 772, 22, 4).fillAndStroke('#f1f5f9', '#cbd5e1');
       doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#0f172a').text(
-        `Executive Summary:  Active: ${rankedMembers.length}   |   High (>=80% Green): ${highTierCount}   |   Moderate (70-79% Orange): ${moderateTierCount}   |   Low (<70% Dark Red): ${lowTierCount}   |   Missing Keys (Blue): ${missingKeyCount}   |   >8h Active (Purple): ${overEightCount}   |   <1h Active (Red): ${underOneCount}`,
+        `Executive Summary:  Active: ${rankedMembers.length}   |   High (>=80% Green): ${highTierCount}   |   Moderate (65-79% Orange): ${moderateTierCount}   |   Low (<65% Dark Red): ${lowTierCount}   |   Missing Keys (Blue): ${missingKeyCount}   |   >8h Active (Purple): ${overEightCount}   |   <1h Active (Dark Red): ${underOneCount}`,
         43,
         stripY + 7,
         { width: 756, ellipsis: true }
@@ -1700,16 +1700,17 @@ class ReportGenerator {
           currentY = printTableHeader(52);
         }
 
+        const isLowTier = m.performanceTier === 'low';
         const tierBg = m.performanceTier === 'high'
           ? '#dcfce7'
           : m.performanceTier === 'moderate'
             ? '#ffedd5'
-            : '#fee2e2';
+            : '#991b1b';
         const tierFont = m.performanceTier === 'high'
           ? '#065f46'
           : m.performanceTier === 'moderate'
             ? '#9a3412'
-            : '#991b1b';
+            : '#ffffff';
 
         doc.rect(tableX, currentY, tableWidth, rowHeight).fill(tierBg);
         doc.rect(tableX, currentY + rowHeight - 1, tableWidth, 1).fill('#cbd5e1');
@@ -1717,28 +1718,29 @@ class ReportGenerator {
         doc.fontSize(6.8).font('Helvetica');
 
         // 0. Rank
-        doc.fillColor('#0f172a').font('Helvetica-Bold').text(String(m.rank), tableX + 2, currentY + 5, { width: 20, align: 'center' });
+        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(String(m.rank), tableX + 2, currentY + 5, { width: 20, align: 'center' });
 
         // 1. Emp ID
-        doc.fillColor('#4338ca').font('Helvetica-Bold').text(m.employeeId || 'N/A', tableX + 24, currentY + 5, { width: 42, ellipsis: true });
+        doc.fillColor(isLowTier ? '#e2e8f0' : '#4338ca').font('Helvetica-Bold').text(m.employeeId || 'N/A', tableX + 24, currentY + 5, { width: 42, ellipsis: true });
 
         // 2. Name
-        doc.fillColor('#0f172a').font('Helvetica-Bold').text(m.name, tableX + 68, currentY + 5, { width: 68, ellipsis: true });
+        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(m.name, tableX + 68, currentY + 5, { width: 68, ellipsis: true });
 
         // 3. AIMS / Blockers / Achievements
         if (m.allLogsMissing) {
-          doc.fillColor('#991b1b').font('Helvetica-Bold');
+          doc.rect(tableX + 136, currentY + 1, 276, rowHeight - 2).fill('#7f1d1d');
+          doc.fillColor('#ffffff').font('Helvetica-Bold');
           doc.text(aimText, tableX + 138, currentY + 5, { width: 96 });
           doc.text(blockerText, tableX + 236, currentY + 5, { width: 76 });
           doc.text(achievementText, tableX + 314, currentY + 5, { width: 96 });
         } else {
-          doc.fillColor('#1e293b').font('Helvetica').text(aimText, tableX + 138, currentY + 5, { width: 96 });
-          doc.fillColor('#92400e').text(blockerText, tableX + 236, currentY + 5, { width: 76 });
-          doc.fillColor('#065f46').text(achievementText, tableX + 314, currentY + 5, { width: 96 });
+          doc.fillColor(isLowTier ? '#ffffff' : '#1e293b').font('Helvetica').text(aimText, tableX + 138, currentY + 5, { width: 96 });
+          doc.fillColor(isLowTier ? '#fde68a' : '#92400e').text(blockerText, tableX + 236, currentY + 5, { width: 76 });
+          doc.fillColor(isLowTier ? '#bbf7d0' : '#065f46').text(achievementText, tableX + 314, currentY + 5, { width: 96 });
         }
 
         // 4. Activities
-        doc.fillColor('#334155').font('Helvetica').text(m.totalActivities > 0 ? m.totalActivities.toString() : '0', tableX + 412, currentY + 5, { width: 28, align: 'center' });
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalActivities > 0 ? m.totalActivities.toString() : '0', tableX + 412, currentY + 5, { width: 28, align: 'center' });
 
         // 5. Productivity
         const hasMetrics = m.totalActivities > 0 || m.activeSeconds > 0;
@@ -1746,7 +1748,7 @@ class ReportGenerator {
            .text(hasMetrics ? `${m.avgProductivity}%` : '-', tableX + 442, currentY + 5, { width: 32, align: 'center' });
 
         // 6. Rating
-        doc.fillColor('#0f172a').font('Helvetica-Bold')
+        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold')
            .text(Number(m.rating || 0).toFixed(1), tableX + 476, currentY + 5, { width: 32, align: 'center' });
 
         // 7. Active Hour (>8h Purple, <1h Dark Red)
@@ -1758,23 +1760,23 @@ class ReportGenerator {
           doc.roundedRect(tableX + 511, currentY + 3, 38, 13, 3).fill('#7f1d1d');
           doc.fillColor('#ffffff').font('Helvetica-Bold').text(activeText, tableX + 510, currentY + 6, { width: 40, align: 'center' });
         } else {
-          doc.fillColor('#0f172a').font('Helvetica').text(activeText, tableX + 510, currentY + 5, { width: 40, align: 'center' });
+          doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica').text(activeText, tableX + 510, currentY + 5, { width: 40, align: 'center' });
         }
 
         // 8. Idle Time
         const idleText = (m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-';
-        doc.fillColor('#334155').font('Helvetica').text(idleText, tableX + 552, currentY + 5, { width: 38, align: 'center' });
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(idleText, tableX + 552, currentY + 5, { width: 38, align: 'center' });
 
         // 9. Key Strokes (Blue highlight if missing)
         if (!m.totalKeystrokes || m.totalKeystrokes <= 0) {
           doc.roundedRect(tableX + 594, currentY + 3, 34, 13, 3).fill('#1d4ed8');
           doc.fillColor('#ffffff').font('Helvetica-Bold').text('-', tableX + 592, currentY + 6, { width: 38, align: 'center' });
         } else {
-          doc.fillColor('#334155').font('Helvetica').text(m.totalKeystrokes.toLocaleString(), tableX + 592, currentY + 5, { width: 38, align: 'center' });
+          doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalKeystrokes.toLocaleString(), tableX + 592, currentY + 5, { width: 38, align: 'center' });
         }
 
         // 10. Mouse Score
-        doc.fillColor('#334155').text(`${m.avgMouse || 0}%`, tableX + 632, currentY + 5, { width: 32, align: 'center' });
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').text(`${m.avgMouse || 0}%`, tableX + 632, currentY + 5, { width: 32, align: 'center' });
 
         // 11. Performance Group / Efficiency
         doc.fillColor(tierFont).font('Helvetica-Bold')
