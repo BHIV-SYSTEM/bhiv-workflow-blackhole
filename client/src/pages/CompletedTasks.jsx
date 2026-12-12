@@ -53,6 +53,7 @@ const CompletedTasks = () => {
     status: "Approved",
     feedback: "",
   })
+  const [activeTab, setActiveTab] = useState("tasks")
   const [submissionFilter, setSubmissionFilter] = useState("all")
   const [showStats, setShowStats] = useState(true)
   const [page, setPage] = useState(1)
@@ -177,13 +178,20 @@ const CompletedTasks = () => {
       .catch(() => {})
   }, [])
 
-  // Re-fetch from page 1 whenever any filter changes (also runs on mount)
+  // Re-fetch from page 1 whenever any filter or tab changes (also runs on mount)
   useEffect(() => {
     setPage(1)
-    fetchData(1, debouncedSearch, selectedDepartment, submissionFilter)
-  }, [debouncedSearch, selectedDepartment, submissionFilter])
+    fetchData(1, debouncedSearch, selectedDepartment, submissionFilter, activeTab)
+  }, [debouncedSearch, selectedDepartment, submissionFilter, activeTab])
 
-  const fetchData = useCallback(async (pageNum = 1, search = debouncedSearch, dept = selectedDepartment, subStatus = submissionFilter) => {
+  const handleTabChange = (nextTab) => {
+    if (nextTab === "submissions" && submissionFilter === "noSubmission") {
+      setSubmissionFilter("all")
+    }
+    setActiveTab(nextTab)
+  }
+
+  const fetchData = useCallback(async (pageNum = 1, search = debouncedSearch, dept = selectedDepartment, subStatus = submissionFilter, tab = activeTab) => {
     // Cancel any in-flight request
     if (abortRef.current) abortRef.current.abort()
     const controller = new AbortController()
@@ -198,16 +206,26 @@ const CompletedTasks = () => {
       const headers = { "x-auth-token": token }
       const signal = controller.signal
 
+      const isSubmissionsTab = tab === "submissions"
       const params = new URLSearchParams({
         status: subStatus === "rejected"
           ? "Completed,Submitted for Review,Closed,In Progress"
           : "Completed,Submitted for Review,Closed",
         page: pageNum,
         limit: LIMIT,
+        includeSubmitted: "1",
       })
+      if (isSubmissionsTab) {
+        params.set("onlyWithSubmissions", "1")
+        params.set("sortBy", "submission")
+      } else if (subStatus && subStatus !== "all" && subStatus !== "noSubmission") {
+        params.set("sortBy", "submission")
+      }
       if (search) params.set("search", search)
       if (dept && dept !== "all") params.set("department", dept)
-      if (subStatus && subStatus !== "all") params.set("submissionStatus", subStatus)
+      if (subStatus && subStatus !== "all" && !(isSubmissionsTab && subStatus === "noSubmission")) {
+        params.set("submissionStatus", subStatus)
+      }
 
       const tasksRes = await axios.get(`${API_URL}/tasks?${params}`, { headers, signal })
 
@@ -215,7 +233,9 @@ const CompletedTasks = () => {
       setTasks(Array.isArray(tasksData) ? tasksData : [])
       if (tasksRes.data.pages !== undefined) {
         setTotalPages(tasksRes.data.pages)
-        setTotalTasks(tasksRes.data.total ?? 0)
+        if (!isSubmissionsTab) {
+          setTotalTasks(tasksRes.data.total ?? 0)
+        }
         setTotalSubmissions(
           tasksRes.data.totalSubmissions ??
             (Array.isArray(tasksData) ? tasksData.filter((t) => t.submission).length : 0)
@@ -232,7 +252,7 @@ const CompletedTasks = () => {
       setIsPageLoading(false)
       initialLoadDoneRef.current = true
     }
-  }, [debouncedSearch, selectedDepartment, submissionFilter])
+  }, [debouncedSearch, selectedDepartment, submissionFilter, activeTab])
 
 
 const [isReviewing, setIsReviewing] = useState(false)
@@ -518,7 +538,9 @@ const [isReviewing, setIsReviewing] = useState(false)
                   <SelectItem value="pending">Pending Review</SelectItem>
                   <SelectItem value="approved">Approved</SelectItem>
                   <SelectItem value="rejected">Rejected</SelectItem>
-                  <SelectItem value="noSubmission">No Submission</SelectItem>
+                  {activeTab !== "submissions" && (
+                    <SelectItem value="noSubmission">No Submission</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
 
@@ -559,7 +581,7 @@ const [isReviewing, setIsReviewing] = useState(false)
         </div>
 
       {/* ========== TABS SECTION ========== */}
-      <Tabs defaultValue="tasks" className="w-full">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
         <TabsList className="h-auto p-1 bg-muted/40 border border-border/60 rounded-xl inline-flex gap-1 mb-5">
           <TabsTrigger 
             value="tasks" 

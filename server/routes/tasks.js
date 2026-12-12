@@ -1,6 +1,7 @@
 const express = require("express")
 const router = express.Router()
 const Task = require("../models/Task")
+const TaskSubmission = require("../models/TaskSubmission")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const auth = require("../middleware/auth")
@@ -225,7 +226,19 @@ const MAX_UNPAGINATED_LIMIT = 100
 // Get all tasks - optimized with aggregation (eliminates N+1 query)
 router.get("/", auth, async (req, res) => {
   try {
-    const { department, status, dueDate, priority, page, limit, search, submissionStatus } = req.query
+    const {
+      department,
+      status,
+      dueDate,
+      priority,
+      page,
+      limit,
+      search,
+      submissionStatus,
+      includeSubmitted,
+      onlyWithSubmissions,
+      sortBy,
+    } = req.query
     const branchQuery = getBranchQuery(req)
 
     const limitNum = parseInt(limit) || 0
@@ -242,15 +255,12 @@ router.get("/", auth, async (req, res) => {
       })
     }
 
+    const wantSubmittedIncluded = includeSubmitted === "1" || includeSubmitted === "true"
+    const wantOnlySubmitted = onlyWithSubmissions === "1" || onlyWithSubmissions === "true"
+    const wantSubmissionSort = sortBy === "submission"
+
     const filter = { ...branchQuery }
     if (department) filter.department = new mongoose.Types.ObjectId(department)
-    if (status) {
-      if (status.includes(",")) {
-        filter.status = { $in: status.split(",").map(s => s.trim()).filter(Boolean) }
-      } else {
-        filter.status = status
-      }
-    }
     if (priority) filter.priority = priority
     if (dueDate) {
       const date = new Date(dueDate)
@@ -264,39 +274,88 @@ router.get("/", auth, async (req, res) => {
       filter.$or = [{ title: re }, { description: re }]
     }
 
+    // Parse status list and optionally retain submitted tasks even after rejection reopens task.status to In Progress
+    let statusFilterClause = null
+    if (status) {
+      const statusList = status.includes(",")
+        ? status.split(",").map(s => s.trim()).filter(Boolean)
+        : [status.trim()].filter(Boolean)
+      if (statusList.length > 0) {
+        statusFilterClause = statusList.length > 1 ? { $in: statusList } : statusList[0]
+      }
+    }
+
+    let submittedTaskIds = null
+    if (wantOnlySubmitted || (wantSubmittedIncluded && submissionStatus !== "noSubmission")) {
+      submittedTaskIds = (await TaskSubmission.distinct("task")).filter(Boolean)
+    }
+
+    const matchAndClauses = [filter]
+    if (wantOnlySubmitted) {
+      matchAndClauses.push({ _id: { $in: submittedTaskIds || [] } })
+    } else if (wantSubmittedIncluded && submissionStatus !== "noSubmission" && statusFilterClause) {
+      matchAndClauses.push({
+        $or: [
+          { status: statusFilterClause },
+          ...(submittedTaskIds && submittedTaskIds.length > 0 ? [{ _id: { $in: submittedTaskIds } }] : []),
+        ],
+      })
+    } else if (statusFilterClause) {
+      filter.status = statusFilterClause
+    }
+
+    const finalMatchFilter = matchAndClauses.length > 1 ? { $and: matchAndClauses } : filter
+
     const pageNum = parseInt(page) || 1
     const skip = (pageNum - 1) * limitNum
 
-    // Base pipeline stages shared by both data + count
-    const basePipeline = [
-      { $match: filter },
-      // Join submissions only when submissionStatus filter is active
-      ...( submissionStatus ? [
-        {
-          $lookup: {
-            from: "tasksubmissions",
-            localField: "_id",
-            foreignField: "task",
-            pipeline: [
-              { $sort: { createdAt: -1 } },
-              { $limit: 1 },
-              { $project: { status: 1 } }
-            ],
-            as: "_sub"
-          }
-        },
-        {
-          $match: submissionStatus === "noSubmission"
-            ? { "_sub": { $size: 0 } }
-            : { "_sub.0.status": submissionStatus.charAt(0).toUpperCase() + submissionStatus.slice(1) }
+    const normalizedSubStatus = submissionStatus && submissionStatus !== "all"
+      ? submissionStatus
+      : null
+
+    const shouldLookupSubmission = Boolean(
+      wantOnlySubmitted ||
+      wantSubmissionSort ||
+      wantSubmittedIncluded ||
+      normalizedSubStatus ||
+      (filter.status === "Completed" ||
+        filter.status === "Submitted for Review" ||
+        filter.status === "Closed" ||
+        (filter.status && filter.status.$in && (
+          filter.status.$in.includes("Completed") ||
+          filter.status.$in.includes("Submitted for Review") ||
+          filter.status.$in.includes("Closed")
+        )))
+    )
+
+    const latestSubSort = { resubmittedAt: -1, updatedAt: -1, createdAt: -1 }
+    const submissionLookupPipeline = [
+      { $sort: latestSubSort },
+      { $limit: 1 },
+      {
+        $lookup: {
+          from: "users",
+          localField: "user",
+          foreignField: "_id",
+          pipeline: [{ $project: { name: 1, avatar: 1, email: 1, employeeId: 1, canonicalEmployeeId: 1 } }],
+          as: "userArr"
         }
-      ] : [] )
+      },
+      { $addFields: { user: { $arrayElemAt: ["$userArr", 0] } } },
+      { $project: { userArr: 0 } }
     ]
 
-    const dataPipeline = [
-      ...basePipeline,
-      { $sort: { updatedAt: -1 } },
-      { $skip: skip }, { $limit: limitNum },
+    const latestSubmissionLookupStage = {
+      $lookup: {
+        from: "tasksubmissions",
+        localField: "_id",
+        foreignField: "task",
+        pipeline: submissionLookupPipeline,
+        as: "_subArr"
+      }
+    }
+
+    const enrichTaskStages = [
       {
         $lookup: {
           from: "users",
@@ -315,42 +374,6 @@ router.get("/", auth, async (req, res) => {
           as: "departmentData"
         }
       },
-      // Always embed latest submission for completed, submitted-for-review, or closed tasks, or when submission filter is active
-      ...( (filter.status === "Completed" ||
-            filter.status === "Submitted for Review" ||
-            filter.status === "Closed" ||
-            (filter.status && filter.status.$in && (
-              filter.status.$in.includes("Completed") ||
-              filter.status.$in.includes("Submitted for Review") ||
-              filter.status.$in.includes("Closed")
-            )) ||
-            Boolean(submissionStatus)) ? [
-        {
-          $lookup: {
-            from: "tasksubmissions",
-            localField: "_id",
-            foreignField: "task",
-            pipeline: [
-              { $sort: { createdAt: -1 } },
-              { $limit: 1 },
-              {
-                $lookup: {
-                  from: "users",
-                  localField: "user",
-                  foreignField: "_id",
-                  pipeline: [{ $project: { name: 1, avatar: 1, email: 1, employeeId: 1, canonicalEmployeeId: 1 } }],
-                  as: "userArr"
-                }
-              },
-              { $addFields: { user: { $arrayElemAt: ["$userArr", 0] } } },
-              { $project: { userArr: 0 } }
-            ],
-            as: "submissionArr"
-          }
-        },
-        { $addFields: { submission: { $arrayElemAt: ["$submissionArr", 0] } } },
-        { $project: { submissionArr: 0 } }
-      ] : [] ),
       {
         $addFields: {
           department: { $arrayElemAt: ["$departmentData", 0] },
@@ -378,10 +401,93 @@ router.get("/", auth, async (req, res) => {
           }
         }
       },
-      { $project: { assigneeData: 0, departmentData: 0, _sub: 0 } }
+      { $project: { assigneeData: 0, departmentData: 0, _sub: 0, _subArr: 0, _submissionSortAt: 0 } }
     ]
 
-    const hasSubmissionFilter = Boolean(submissionStatus)
+    const submissionStatusMatchStage = normalizedSubStatus
+      ? [
+          {
+            $match: normalizedSubStatus === "noSubmission"
+              ? { "_subArr": { $size: 0 } }
+              : { "_subArr.0.status": normalizedSubStatus.charAt(0).toUpperCase() + normalizedSubStatus.slice(1) }
+          }
+        ]
+      : []
+
+    // Base pipeline shared when filtering or counting
+    const basePipeline = [
+      { $match: finalMatchFilter },
+      ...(normalizedSubStatus
+        ? [
+            {
+              $lookup: {
+                from: "tasksubmissions",
+                localField: "_id",
+                foreignField: "task",
+                pipeline: [
+                  { $sort: latestSubSort },
+                  { $limit: 1 },
+                  { $project: { status: 1, createdAt: 1, updatedAt: 1, resubmittedAt: 1 } }
+                ],
+                as: "_sub"
+              }
+            },
+            {
+              $match: normalizedSubStatus === "noSubmission"
+                ? { "_sub": { $size: 0 } }
+                : { "_sub.0.status": normalizedSubStatus.charAt(0).toUpperCase() + normalizedSubStatus.slice(1) }
+            }
+          ]
+        : [])
+    ]
+
+    let dataPipeline
+    if (wantSubmissionSort) {
+      // Join latest submission timestamp before skip/limit so newest submissions & resubmissions sort first
+      dataPipeline = [
+        { $match: finalMatchFilter },
+        latestSubmissionLookupStage,
+        ...submissionStatusMatchStage,
+        {
+          $addFields: {
+            submission: { $arrayElemAt: ["$_subArr", 0] },
+            _submissionSortAt: {
+              $let: {
+                vars: { sub: { $arrayElemAt: ["$_subArr", 0] } },
+                in: {
+                  $ifNull: [
+                    "$$sub.resubmittedAt",
+                    {
+                      $ifNull: [
+                        "$$sub.updatedAt",
+                        { $ifNull: ["$$sub.createdAt", "$updatedAt"] }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        { $sort: { _submissionSortAt: -1, updatedAt: -1 } },
+        { $skip: skip },
+        { $limit: limitNum },
+        ...enrichTaskStages,
+      ]
+    } else {
+      dataPipeline = [
+        ...basePipeline,
+        { $sort: { updatedAt: -1 } },
+        { $skip: skip }, { $limit: limitNum },
+        ...(shouldLookupSubmission ? [
+          latestSubmissionLookupStage,
+          { $addFields: { submission: { $arrayElemAt: ["$_subArr", 0] } } },
+        ] : []),
+        ...enrichTaskStages,
+      ]
+    }
+
+    const hasSubmissionFilter = Boolean(normalizedSubStatus)
     const countPipeline = [
       ...basePipeline,
       ...(hasSubmissionFilter
@@ -424,22 +530,16 @@ router.get("/", auth, async (req, res) => {
 // Get aggregate stats for all completed tasks (used by CompletedTasksStats)
 router.get("/stats", auth, async (req, res) => {
   try {
-    const TaskSubmission = require("../models/TaskSubmission")
     const branchQuery = getBranchQuery(req)
 
-    // Rejected tasks move back to In Progress; include any task whose latest submission is Rejected
-    const rejectedSubDocs = await TaskSubmission.aggregate([
-      { $sort: { createdAt: -1 } },
-      { $group: { _id: "$task", latestStatus: { $first: "$status" } } },
-      { $match: { latestStatus: "Rejected" } },
-    ])
-    const rejectedTaskIds = rejectedSubDocs.map(r => r._id).filter(Boolean)
+    // Include any task that has a TaskSubmission (even if AI/manual rejection returned task.status to In Progress)
+    const submittedTaskIds = (await TaskSubmission.distinct("task")).filter(Boolean)
 
     const matchFilter = {
       ...branchQuery,
       $or: [
         { status: { $in: ["Completed", "Closed", "Submitted for Review"] } },
-        ...(rejectedTaskIds.length > 0 ? [{ _id: { $in: rejectedTaskIds } }] : []),
+        ...(submittedTaskIds.length > 0 ? [{ _id: { $in: submittedTaskIds } }] : []),
       ],
     }
 
@@ -449,7 +549,7 @@ router.get("/stats", auth, async (req, res) => {
         localField: "_id",
         foreignField: "task",
         pipeline: [
-          { $sort: { createdAt: -1 } },
+          { $sort: { resubmittedAt: -1, updatedAt: -1, createdAt: -1 } },
           { $limit: 1 },
           { $project: { status: 1 } }
         ],
