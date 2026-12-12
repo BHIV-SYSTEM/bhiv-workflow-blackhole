@@ -758,87 +758,100 @@ export function UserManagement() {
               <p className="text-xs mt-1">Try adjusting your search query, status tab, or role filter.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/30 hover:bg-muted/30 border-b border-border/60">
-                    <TableHead className="w-12 pl-5">
+            <Table className="w-full min-w-[820px] lg:min-w-0 lg:table-fixed">
+              <TableHeader>
+                <TableRow className="bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                  <TableHead className="w-[4%] pl-3 pr-1">
+                    <input
+                      type="checkbox"
+                      checked={selectedUsers.length === filteredUsers.length && filteredUsers.length > 0}
+                      onChange={(e) => handleSelectAll(e.target.checked)}
+                      className="h-4 w-4 rounded border-border accent-emerald-500 cursor-pointer"
+                    />
+                  </TableHead>
+                  <TableHead className="w-[8%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Emp ID</TableHead>
+                  <TableHead className="w-[16%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Member</TableHead>
+                  <TableHead className="w-[22%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Email</TableHead>
+                  <TableHead className="w-[14%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Role</TableHead>
+                  <TableHead className="w-[12%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Department</TableHead>
+                  <TableHead className="w-[9%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Status</TableHead>
+                  <TableHead className="w-[10%] px-2 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Joined</TableHead>
+                  <TableHead className="w-[5%] text-right pl-1 pr-3 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredUsers.map((user) => {
+                  const roleMeta = getRoleMeta(user.role)
+                  const canManage = canManageTargetUser(currentUser, user.role)
+                  const canDelete = canDeleteTargetUser(currentUser, user.role) && user._id !== currentUser?.id
+                  const nextPromoRole = actorIsSuperAdmin ? getNextPromotionRole(user.role) : null
+                  const nextDemoRole = actorIsSuperAdmin ? getNextDemotionRole(user.role) : null
+                  const initials = (user.name || "U")
+                    .split(" ")
+                    .map((n) => n[0])
+                    .join("")
+                    .toUpperCase()
+                    .slice(0, 2)
+                  const displayEmpId = user.employeeId || formatEmployeeId(user.email)
+                  return (
+                  <TableRow
+                    key={user._id}
+                    className="hover:bg-primary/[0.04] transition-colors border-b border-border/50"
+                  >
+                    <TableCell className="pl-3 pr-1">
                       <input
                         type="checkbox"
-                        checked={selectedUsers.length === filteredUsers.length && filteredUsers.length > 0}
-                        onChange={(e) => handleSelectAll(e.target.checked)}
-                        className="h-4 w-4 rounded border-border accent-emerald-500 cursor-pointer"
+                        checked={selectedUsers.includes(user._id)}
+                        disabled={!canManage}
+                        onChange={(e) => handleUserSelect(user._id, e.target.checked)}
+                        className="h-4 w-4 rounded border-border accent-emerald-500 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                       />
-                    </TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Employee ID</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Member</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Email</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Role</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Department</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</TableHead>
-                    <TableHead className="whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Joined</TableHead>
-                    <TableHead className="text-right pr-5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-muted-foreground">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredUsers.map((user) => {
-                    const roleMeta = getRoleMeta(user.role)
-                    const canManage = canManageTargetUser(currentUser, user.role)
-                    const canDelete = canDeleteTargetUser(currentUser, user.role) && user._id !== currentUser?.id
-                    const nextPromoRole = actorIsSuperAdmin ? getNextPromotionRole(user.role) : null
-                    const nextDemoRole = actorIsSuperAdmin ? getNextDemotionRole(user.role) : null
-                    const initials = (user.name || "U")
-                      .split(" ")
-                      .map((n) => n[0])
-                      .join("")
-                      .toUpperCase()
-                      .slice(0, 2)
-                    return (
-                    <TableRow
-                      key={user._id}
-                      className="hover:bg-primary/[0.04] transition-colors border-b border-border/50"
-                    >
-                      <TableCell className="pl-5">
-                        <input
-                          type="checkbox"
-                          checked={selectedUsers.includes(user._id)}
-                          disabled={!canManage}
-                          onChange={(e) => handleUserSelect(user._id, e.target.checked)}
-                          className="h-4 w-4 rounded border-border accent-emerald-500 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                        />
-                      </TableCell>
-                      <TableCell className="font-mono font-bold text-xs text-primary whitespace-nowrap">
-                        {user.employeeId || formatEmployeeId(user.email)}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-primary/12 border border-primary/25 text-primary flex items-center justify-center text-xs font-bold shrink-0">
-                            {initials}
-                          </div>
-                          <span className="font-semibold text-foreground">{user.name}</span>
+                    </TableCell>
+                    <TableCell className="px-2 font-mono font-bold text-xs text-primary">
+                      <span className="block truncate" title={displayEmpId}>
+                        {displayEmpId}
+                      </span>
+                    </TableCell>
+                    <TableCell className="px-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-full bg-primary/12 border border-primary/25 text-primary flex items-center justify-center text-[11px] font-bold shrink-0">
+                          {initials}
                         </div>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-sm whitespace-nowrap">{user.email}</TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge variant="outline" className={`inline-flex items-center gap-1.5 font-semibold border whitespace-nowrap ${roleMeta.badgeClass}`}>
-                          <span className={`w-1.5 h-1.5 rounded-full ${roleMeta.dotColor}`} />
-                          {roleMeta.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        {user.department?.name ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-muted/60 text-foreground border border-border/60">
-                            {user.department.name}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-muted-foreground/80">No Department</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">{getStatusBadge(user.stillExist)}</TableCell>
-                      <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
-                        {format(new Date(user.createdAt), "MMM d, yyyy")}
-                      </TableCell>
-                      <TableCell className="text-right pr-5">
+                        <span className="font-semibold text-foreground text-sm truncate" title={user.name}>
+                          {user.name}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-2 text-muted-foreground text-xs xl:text-sm">
+                      <span className="block truncate" title={user.email}>
+                        {user.email}
+                      </span>
+                    </TableCell>
+                    <TableCell className="px-2">
+                      <Badge variant="outline" className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold border whitespace-nowrap ${roleMeta.badgeClass}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${roleMeta.dotColor}`} />
+                        {roleMeta.label}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-2">
+                      {user.department?.name ? (
+                        <span
+                          className="inline-block max-w-full truncate px-2 py-0.5 rounded-full text-[11px] font-medium bg-muted/60 text-foreground border border-border/60 align-middle"
+                          title={user.department.name}
+                        >
+                          {user.department.name}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground/80 block truncate" title="No Department">
+                          No Department
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-2 whitespace-nowrap">{getStatusBadge(user.stillExist)}</TableCell>
+                    <TableCell className="px-2 text-xs text-muted-foreground whitespace-nowrap">
+                      {format(new Date(user.createdAt), "MMM d, yyyy")}
+                    </TableCell>
+                    <TableCell className="text-right pl-1 pr-3">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button variant="ghost" className="h-8 w-8 p-0">
@@ -968,7 +981,6 @@ export function UserManagement() {
                   })}
                 </TableBody>
               </Table>
-            </div>
           )}
         </CardContent>
       </Card>
