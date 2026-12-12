@@ -6,6 +6,7 @@
  */
 
 const { isMonitoringV2Active } = require('../config/featureFlags');
+const { isAdminOrAbove, isFloorManagerOrAbove, normalizeRole, ROLES } = require('../../../utils/roles');
 
 /**
  * Gatekeeper middleware: returns 404/403 if V2 is disabled.
@@ -39,12 +40,12 @@ function verifyMonitoringScope(req, res, next) {
   }
 
   // 2. SuperAdmin / Admin has organization-wide access
-  if (req.user.role === 'Admin' || req.user.role === 'SuperAdmin') {
+  if (isAdminOrAbove(req.user)) {
     return next();
   }
 
-  // 3. Manager scope verification (requires matching department)
-  if (req.user.role === 'Manager') {
+  // 3. Manager / Floor Manager scope verification
+  if (normalizeRole(req.user.role) === ROLES.MANAGER || normalizeRole(req.user.role) === ROLES.FLOOR_MANAGER) {
     // Verified against request context / target profile in subsequent service layer
     return next();
   }
@@ -64,8 +65,7 @@ function requireAdminRole(req, res, next) {
     return res.status(401).json({ error: 'Unauthorized: Authentication required', code: 'AUTH_REQUIRED' });
   }
 
-  const role = req.user.role;
-  if (role === 'Admin' || role === 'SuperAdmin' || role === 'Manager') {
+  if (isFloorManagerOrAbove(req.user)) {
     return next();
   }
 

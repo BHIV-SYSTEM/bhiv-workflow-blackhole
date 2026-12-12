@@ -3,10 +3,10 @@ const router = express.Router();
 const aiReviewService = require('../services/aiReviewService');
 const TaskSubmission = require('../models/TaskSubmission');
 const auth = require('../middleware/auth');
-const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 
 // Review single submission
-router.post('/review-submission', auth, adminAuth, async (req, res) => {
+router.post('/review-submission', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { taskId, submissionId, repositoryUrl, aiProvider = 'openai' } = req.body;
 
@@ -46,7 +46,7 @@ router.post('/review-submission', auth, adminAuth, async (req, res) => {
 });
 
 // Bulk review submissions
-router.post('/bulk-review', auth, adminAuth, async (req, res) => {
+router.post('/bulk-review', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { submissionIds, aiProvider = 'openai' } = req.body;
 
@@ -132,7 +132,7 @@ router.get('/task/:taskId/reviews', auth, async (req, res) => {
 });
 
 // Get pending submissions for review
-router.get('/pending-submissions', auth, adminAuth, async (req, res) => {
+router.get('/pending-submissions', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { limit = 20 } = req.query;
 
@@ -180,7 +180,7 @@ router.get('/pending-submissions', auth, adminAuth, async (req, res) => {
 });
 
 // Auto-review all pending submissions
-router.post('/auto-review-pending', auth, adminAuth, async (req, res) => {
+router.post('/auto-review-pending', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { aiProvider = 'openai', limit = 10 } = req.body;
 
@@ -240,7 +240,7 @@ router.post('/auto-review-pending', auth, adminAuth, async (req, res) => {
 });
 
 // Get review statistics
-router.get('/statistics', auth, adminAuth, async (req, res) => {
+router.get('/statistics', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { days = 30 } = req.query;
     const startDate = new Date();

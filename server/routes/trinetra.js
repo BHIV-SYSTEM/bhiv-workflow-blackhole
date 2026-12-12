@@ -47,6 +47,7 @@ const { formatEmployeeId } = require('../utils/employeeId');
 const { isPrivacyWindow } = require('../utils/privacyPatterns');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
 const { getIstDayBounds } = require('../utils/telemetryMetrics');
+const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
 
 const router = express.Router();
 
@@ -78,26 +79,26 @@ let schedulerState = {
 /* ------------------------------------------------------------------ */
 
 function isManager(req) {
-  return !!req.user && MANAGER_ROLES.includes(normalizeRole(req.user.role));
+  return !!req.user && isFloorManagerOrAbove(req.user);
 }
 
 function requireManager(req, res, next) {
   if (!isManager(req)) {
     return res.status(403).json({
       success: false,
-      error: 'Access denied. Admin or Manager only.'
+      error: 'Access denied. Management privileges required.'
     });
   }
   return next();
 }
 
-// Management actions that change the shared capture policy are available to
-// the same Admin/Manager roles that may access Employee Monitoring.
+// Management actions that change the shared capture policy / alerts / exports
+// are available to SuperAdmin, Admin, Manager, and Floor Manager.
 function requireAdmin(req, res, next) {
-  if (!req.user || normalizeRole(req.user.role) !== 'admin') {
+  if (!req.user || !isFloorManagerOrAbove(req.user)) {
     return res.status(403).json({
       success: false,
-      error: 'Access denied. Admin only.'
+      error: 'Access denied. Management privileges required.'
     });
   }
   return next();

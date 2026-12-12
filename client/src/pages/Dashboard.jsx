@@ -15,6 +15,7 @@ import { ProcurementAlerts } from "../components/dashboard/procurement-alerts"
 import { api } from "../lib/api"
 import { useToast } from "../hooks/use-toast"
 import { useAuth } from "../context/auth-context"
+import { isFloorManagerOrAbove } from "../lib/roles"
 import AdminChatbot from "../components/admin/admin-chatbot"
 import { AdminReportDialog } from "../components/admin/AdminReportDialog"
 import OverdueTasks from "../components/admin/OverdueTasks"
@@ -46,7 +47,7 @@ function Dashboard() {
   const [testedTaskRows, setTestedTaskRows] = useState([])
   const [isFeedLoading, setIsFeedLoading] = useState(true)
 
-  const isAdmin = user && (user.role === "Admin" || user.role === "Manager")
+  const isAdmin = isFloorManagerOrAbove(user)
 
   const handleDepartmentSelect = (department) => {
     setSelectedDepartment(department)

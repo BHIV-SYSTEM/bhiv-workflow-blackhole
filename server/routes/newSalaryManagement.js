@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const DailyAttendance = require('../models/DailyAttendance');
 const Attendance = require('../models/Attendance');
 const NewSalaryRecord = require('../models/NewSalaryRecord');
@@ -32,7 +34,7 @@ const getBranchQuery = (req) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only
  */
-router.get('/hours/all', auth, adminAuth, async (req, res) => {
+router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
 
@@ -735,7 +737,7 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only - FILTERED BY BRANCH
  */
-router.get('/debug/attendance', auth, adminAuth, async (req, res) => {
+router.get('/debug/attendance', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
     const branchQuery = getBranchQuery(req);
@@ -879,7 +881,7 @@ router.get('/hours/:userId', auth, async (req, res) => {
     const { fromDate, toDate } = req.query;
 
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -1106,7 +1108,7 @@ router.get('/hours/:userId', auth, async (req, res) => {
  * POST /api/new-salary/validate-midnight-span/:recordId
  * Admin validates midnight span record - grants fixed 8 hours
  */
-router.post('/validate-midnight-span/:recordId', auth, adminAuth, async (req, res) => {
+router.post('/validate-midnight-span/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { reason, notes } = req.body;
@@ -1190,7 +1192,7 @@ router.post('/validate-midnight-span/:recordId', auth, adminAuth, async (req, re
  * POST /api/new-salary/calculate
  * Calculate salary for an employee based on date range, holidays, and hourly rate
  */
-router.post('/calculate', auth, adminAuth, async (req, res) => {
+router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId, startDate, endDate, holidays, perHourRate, notes } = req.body;
 
@@ -1347,7 +1349,7 @@ router.get('/records/:userId', auth, async (req, res) => {
     const { userId } = req.params;
 
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -1370,7 +1372,7 @@ router.get('/records/:userId', auth, async (req, res) => {
  * GET /api/new-salary/records
  * Get all salary records (Admin only)
  */
-router.get('/records', auth, adminAuth, async (req, res) => {
+router.get('/records', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId, startDate, endDate } = req.query;
 
@@ -1404,7 +1406,7 @@ router.get('/records', auth, adminAuth, async (req, res) => {
  * DELETE /api/new-salary/records/:recordId
  * Delete a salary record (Admin only)
  */
-router.delete('/records/:recordId', auth, adminAuth, async (req, res) => {
+router.delete('/records/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
 
@@ -1435,7 +1437,7 @@ router.delete('/records/:recordId', auth, adminAuth, async (req, res) => {
  * Confirm a salary record with optional adjusted amount
  * Admin only
  */
-router.put('/confirm/:recordId', auth, adminAuth, async (req, res) => {
+router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { confirmedSalary, confirmationNotes } = req.body;
@@ -1498,7 +1500,7 @@ router.put('/confirm/:recordId', auth, adminAuth, async (req, res) => {
  * Get all confirmed salary records (not yet bucketed)
  * Admin only
  */
-router.get('/confirmed', auth, adminAuth, async (req, res) => {
+router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate, userId } = req.query;
 
@@ -1560,7 +1562,7 @@ router.get('/confirmed', auth, adminAuth, async (req, res) => {
  * Update a confirmed salary record
  * Admin only
  */
-router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
+router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { perHourRate, confirmedSalary, confirmationNotes } = req.body;
@@ -1625,7 +1627,7 @@ router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
  * Remove confirmation from a salary record (revert to calculated)
  * Admin only
  */
-router.delete('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
+router.delete('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
 
@@ -1666,7 +1668,7 @@ router.delete('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
  * Returns summary for each unique date range (only bucketed records)
  * Admin only
  */
-router.get('/history/buckets', auth, adminAuth, async (req, res) => {
+router.get('/history/buckets', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     // Aggregate bucketed salaries by date range (startDate + endDate combination)
     const buckets = await NewSalaryRecord.aggregate([
@@ -1725,7 +1727,7 @@ router.get('/history/buckets', auth, adminAuth, async (req, res) => {
  * Query params: startDate, endDate
  * Admin only
  */
-router.get('/history/bucket-details', auth, adminAuth, async (req, res) => {
+router.get('/history/bucket-details', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
 
@@ -1787,7 +1789,7 @@ router.get('/history/bucket-details', auth, adminAuth, async (req, res) => {
  * Body: { recordIds: array of record IDs }
  * Admin only
  */
-router.post('/history/create-bucket', auth, adminAuth, async (req, res) => {
+router.post('/history/create-bucket', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordIds } = req.body;
 
@@ -1837,7 +1839,7 @@ router.post('/history/create-bucket', auth, adminAuth, async (req, res) => {
  * Query params: startDate, endDate
  * Admin only
  */
-router.delete('/history/delete-bucket', auth, adminAuth, async (req, res) => {
+router.delete('/history/delete-bucket', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
 
@@ -1890,7 +1892,7 @@ router.delete('/history/delete-bucket', auth, adminAuth, async (req, res) => {
  * Query params: month, year (optional - defaults to current)
  * Admin only
  */
-router.get('/analytics', auth, adminAuth, async (req, res) => {
+router.get('/analytics', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { month, year } = req.query;
     
@@ -2041,7 +2043,7 @@ router.get('/analytics', auth, adminAuth, async (req, res) => {
  * Query params: fromDate, toDate (optional)
  * Admin only
  */
-router.get('/spam-users', auth, adminAuth, async (req, res) => {
+router.get('/spam-users', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
 
@@ -2193,7 +2195,7 @@ router.get('/spam-users', auth, adminAuth, async (req, res) => {
  * Body: { recordId, action: 'validate' | 'spam', reason? }
  * Admin only
  */
-router.post('/spam-users/validate', auth, adminAuth, async (req, res) => {
+router.post('/spam-users/validate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId, action, reason } = req.body;
 
@@ -2420,7 +2422,7 @@ router.post('/spam-users/validate', auth, adminAuth, async (req, res) => {
  * Body: { recordIds: [], action: 'validate' | 'spam', reason? }
  * Admin only
  */
-router.post('/spam-users/bulk-validate', auth, adminAuth, async (req, res) => {
+router.post('/spam-users/bulk-validate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordIds, action, reason } = req.body;
 

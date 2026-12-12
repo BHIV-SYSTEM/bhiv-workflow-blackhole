@@ -5,6 +5,16 @@ const Department = require("../models/Department")
 const Task = require("../models/Task")
 const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
+const {
+  ROLES,
+  ALL_ROLES,
+  normalizeRole,
+  isAdminOrAbove,
+  isManagerOrAbove,
+  canCreateRole,
+  canManageTargetUser,
+  canDeleteTargetUser,
+} = require("../utils/roles")
 const { isValidOrgEmail, orgEmailMongoFilter, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
 
 // Helper to get branch filter from request
@@ -32,10 +42,10 @@ router.get("/users", auth, async (req, res) => {
       baseFilter.stillExist = 1;
     }
 
-    // If manager, only return users from their department
-    if (req.user?.role === "Manager") {
+    // If manager (strictly Manager, not Admin/SuperAdmin), only return users from their department
+    if (normalizeRole(req.user?.role) === ROLES.MANAGER) {
       const manager = await User.findById(req.user.id)
-      if (!manager.department) {
+      if (!manager?.department) {
         return res.json([])
       }
 
@@ -54,7 +64,7 @@ router.get("/users", auth, async (req, res) => {
       return res.json(usersWithIndicators)
     }
 
-    // For admins, return users filtered by branch
+    // For SuperAdmin, Admin, and Floor Manager, return users filtered by branch
     const users = await User.find(baseFilter).select("-password").sort({ name: 1 })
 
     // Add blackhole indicator
@@ -72,12 +82,19 @@ router.get("/users", auth, async (req, res) => {
 })
 
 // @route   GET api/admin/users/all
-// @desc    Get all users including exited ones (admin only) - FILTERED BY BRANCH
-// @access  Admin only
+// @desc    Get all users including exited ones - FILTERED BY BRANCH & ROLE SCOPE
+// @access  SuperAdmin, Admin, or Manager (Manager sees Floor Manager & User only)
 router.get("/users/all", auth, adminAuth, async (req, res) => {
   try {
     const branchQuery = getBranchQuery(req);
-    const users = await User.find(branchQuery).select("-password").populate("department", "name").sort({ name: 1 })
+    const filter = { ...branchQuery };
+
+    // Manager only manages Floor Manager & User accounts
+    if (normalizeRole(req.user?.role) === ROLES.MANAGER) {
+      filter.role = { $in: [ROLES.FLOOR_MANAGER, ROLES.USER, "user", "floor manager"] };
+    }
+
+    const users = await User.find(filter).select("-password").populate("department", "name").sort({ name: 1 })
 
     // Add blackhole indicator
     const usersWithIndicators = users.map(user => ({
@@ -102,10 +119,10 @@ router.get("/users/:id", auth, async (req, res) => {
 
     // Allow users to access their own data
     if (userId !== req.user.id) {
-      // Check if admin
-      if (req.user.role !== "Admin") {
+      // Check if Admin or SuperAdmin
+      if (!isAdminOrAbove(req.user)) {
         // Check if manager of user's department
-        if (req.user.role === "Manager") {
+        if (normalizeRole(req.user.role) === ROLES.MANAGER) {
           const user = await User.findById(userId)
           const manager = await User.findById(req.user.id)
 
@@ -145,8 +162,8 @@ router.get("/users/:id", auth, async (req, res) => {
 })
 
 // @route   POST api/admin/users
-// @desc    Create a new user - ONLY ALLOW BLACKHOLE EMAILS
-// @access  Admin only
+// @desc    Create a new user - ROLE-HIERARCHY ENFORCED
+// @access  SuperAdmin (all roles), Admin (up to Admin), Manager (Floor Manager & User only)
 router.post("/users", auth, adminAuth, async (req, res) => {
   try {
     const { name, email, password, role, department, avatar, branch } = req.body
@@ -160,6 +177,17 @@ router.post("/users", auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: ORG_EMAIL_ERROR })
     }
 
+    const targetRole = normalizeRole(role || ROLES.USER)
+    if (!ALL_ROLES.includes(targetRole)) {
+      return res.status(400).json({ error: "Invalid role specified" })
+    }
+
+    if (!canCreateRole(req.user, targetRole)) {
+      return res.status(403).json({
+        error: `Your role (${normalizeRole(req.user?.role)}) is not authorized to create a ${targetRole} account.`,
+      })
+    }
+
     // Check if user with the same email already exists
     const existingUser = await User.findOne({ email: email.toLowerCase() })
     if (existingUser) {
@@ -171,7 +199,7 @@ router.post("/users", auth, adminAuth, async (req, res) => {
       name,
       email: email.toLowerCase(),
       password, // Store password directly without hashing
-      role: role || "User",
+      role: targetRole,
       department: (department && department !== "" && department !== "null") ? department : null,
       avatar: avatar || null,
       branch: branch || "blackhole_mumbai",
@@ -221,15 +249,22 @@ router.put("/users/:id", auth, async (req, res) => {
 
     // Check permissions
     const isSelf = req.user.id === userId
-    const isAdminUser = req.user.role === "Admin"
+    const isPrivilegedManager = isManagerOrAbove(req.user)
+    const normalizedNextRole = role !== undefined ? normalizeRole(role) : null
 
-    // Only admins can change roles, departments, or stillExist status
-    if ((role !== undefined || department !== undefined || stillExist !== undefined) && !isAdminUser) {
-      return res.status(403).json({ error: "Not authorized to change role, department, or status" })
+    if (normalizedNextRole && !ALL_ROLES.includes(normalizedNextRole)) {
+      return res.status(400).json({ error: "Invalid role specified" })
     }
 
-    // If not admin and not self, deny access
-    if (!isAdminUser && !isSelf) {
+    // Role, department, and status changes require management hierarchy permission
+    if (role !== undefined || department !== undefined || stillExist !== undefined) {
+      if (!isPrivilegedManager || !canManageTargetUser(req.user, user.role, normalizedNextRole)) {
+        return res.status(403).json({ error: "Not authorized to change role, department, or status for this user" })
+      }
+    }
+
+    // If not self, actor must be authorized to manage target user
+    if (!isSelf && (!isPrivilegedManager || !canManageTargetUser(req.user, user.role, normalizedNextRole))) {
       return res.status(403).json({ error: "Not authorized to update this user" })
     }
 
@@ -255,18 +290,18 @@ router.put("/users/:id", auth, async (req, res) => {
       user.password = password // Store password directly without hashing
     }
 
-    // Handle role update (admin only)
-    if (isAdminUser && role) {
-      user.role = role
+    // Handle role update
+    if (isPrivilegedManager && normalizedNextRole) {
+      user.role = normalizedNextRole
     }
 
-    // Handle stillExist update (admin only)
-    if (isAdminUser && stillExist !== undefined) {
+    // Handle stillExist update
+    if (isPrivilegedManager && stillExist !== undefined) {
       user.stillExist = stillExist
     }
 
-    // Handle department change (admin only)
-    if (isAdminUser && department !== undefined) {
+    // Handle department change
+    if (isPrivilegedManager && department !== undefined) {
       const oldDepartment = user.department
       user.department = department
 
@@ -334,6 +369,15 @@ router.put("/users/:id/status", auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: "Cannot change your own status" })
     }
 
+    const targetUser = await User.findById(userId)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canManageTargetUser(req.user, targetUser.role)) {
+      return res.status(403).json({ error: "Not authorized to change status for this user role" })
+    }
+
     const user = await User.findByIdAndUpdate(
       userId,
       { $set: { stillExist } },
@@ -380,6 +424,12 @@ router.delete("/users/:id", auth, adminAuth, async (req, res) => {
     const user = await User.findById(userId)
     if (!user) {
       return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canDeleteTargetUser(req.user, user.role)) {
+      return res.status(403).json({
+        error: `Not authorized to delete a ${normalizeRole(user.role)} account. Only SuperAdmin can delete any account.`,
+      })
     }
 
     // Check if there are tasks assigned to this user
@@ -429,19 +479,20 @@ router.get("/users/role/:role", auth, async (req, res) => {
     const { role } = req.params
     const branchQuery = getBranchQuery(req);
 
+    const normalizedRole = normalizeRole(role)
     // Validate role
-    if (!["Admin", "Manager", "User"].includes(role)) {
+    if (!ALL_ROLES.includes(normalizedRole)) {
       return res.status(400).json({ error: "Invalid role" })
     }
 
     const baseFilter = {
-      role,
+      role: normalizedRole,
       stillExist: 1,
       ...branchQuery
     }
 
     // If manager, only return users from their department
-    if (req.user.role === "Manager") {
+    if (normalizeRole(req.user.role) === ROLES.MANAGER) {
       const manager = await User.findById(req.user.id)
       if (!manager.department) {
         return res.json([])
@@ -827,8 +878,11 @@ router.put("/departments/:id/members", auth, async (req, res) => {
       return res.status(404).json({ error: "Department not found" })
     }
 
-    // If user is a manager, they can only modify their own department
-    if (req.user.role === "Manager" && department.lead && department.lead.toString() !== req.user.id) {
+    // Only SuperAdmin, Admin, or Manager (for their own department) can modify department members
+    if (!isManagerOrAbove(req.user)) {
+      return res.status(403).json({ error: "Not authorized to modify department members" })
+    }
+    if (normalizeRole(req.user.role) === ROLES.MANAGER && department.lead && department.lead.toString() !== req.user.id) {
       return res.status(403).json({ error: "Not authorized to modify this department" })
     }
 
@@ -878,8 +932,11 @@ router.delete("/departments/:id/members/:userId", auth, async (req, res) => {
       return res.status(404).json({ error: "Department not found" })
     }
 
-    // If user is a manager, they can only modify their own department
-    if (req.user.role === "Manager" && department.lead && department.lead.toString() !== req.user.id) {
+    // Only SuperAdmin, Admin, or Manager (for their own department) can remove department members
+    if (!isManagerOrAbove(req.user)) {
+      return res.status(403).json({ error: "Not authorized to modify department members" })
+    }
+    if (normalizeRole(req.user.role) === ROLES.MANAGER && department.lead && department.lead.toString() !== req.user.id) {
       return res.status(403).json({ error: "Not authorized to modify this department" })
     }
 
@@ -920,7 +977,7 @@ router.get("/departments/:id/tasks", auth, async (req, res) => {
     const departmentId = req.params.id
 
     // If manager, check if they belong to the requested department
-    if (req.user.role === "Manager") {
+    if (normalizeRole(req.user.role) === ROLES.MANAGER) {
       const manager = await User.findById(req.user.id)
       if (!manager.department || manager.department.toString() !== departmentId) {
         return res.status(403).json({ error: "Not authorized to access this department's tasks" })

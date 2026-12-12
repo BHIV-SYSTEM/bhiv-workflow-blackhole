@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useAuth } from '../context/auth-context';
+import { isFloorManagerOrAbove } from '../lib/roles';
 import AttendanceGrid from '../components/attendance/AttendanceGrid';
 import BiometricUpload from '../components/attendance/BiometricUpload';
 import AttendanceStats from '../components/attendance/AttendanceStats';
@@ -253,7 +254,7 @@ const AttendanceDashboard = () => {
     return () => clearInterval(interval);
   }, [refreshDashboardData]);
 
-  const isAdmin = user?.role === 'Admin' || user?.role === 'Manager';
+  const isAdmin = isFloorManagerOrAbove(user);
 
   if (!isAdmin) {
     return (

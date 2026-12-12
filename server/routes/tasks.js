@@ -5,6 +5,7 @@ const TaskSubmission = require("../models/TaskSubmission")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const auth = require("../middleware/auth")
+const { isFloorManagerOrAbove } = require("../utils/roles")
 const multer = require("multer")
 const { uploadToCloudinary } = require("../utils/cloudinary")
 const Notification = require("../models/Notification")
@@ -1027,8 +1028,7 @@ router.post("/:id/authorize", auth, async (req, res) => {
     const { action, notes, priority, scope, expectedOutcome } = req.body;
 
     const isLeadOrAdmin = req.user && (
-      req.user.role === "Admin" ||
-      req.user.role === "Manager" ||
+      isFloorManagerOrAbove(req.user) ||
       req.user.role === "Lead" ||
       req.user.role === "Governor" ||
       req.user.isAdmin
@@ -1127,7 +1127,8 @@ router.put("/:id", auth, async (req, res) => {
     const requesterId = String(req.user?.id || req.user?._id || "")
     const isLeadOrAdmin = Boolean(
       req.user && (
-        ["Admin", "Manager", "Lead", "Governor"].includes(req.user.role) ||
+        isFloorManagerOrAbove(req.user) ||
+        ["Lead", "Governor"].includes(req.user.role) ||
         req.user.isAdmin
       )
     )

@@ -811,24 +811,26 @@ export function MonthlyMonitoringView({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
             <Card className="p-4 bg-gradient-to-br from-emerald-500/10 via-background to-background border-emerald-500/30">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Active Hours</p>
+                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Total Active Hours</p>
                 <Clock className="h-4 w-4 text-emerald-400" />
               </div>
               <h3 className="text-2xl font-extrabold mt-1 text-emerald-500">
                 {empMonthlyData.employee?.totalActiveHours || activeEmployeeObj?.totalActiveHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Total Month Work</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Effective: {empMonthlyData.employee?.totalEffectiveActiveHours || empMonthlyData.employee?.totalActiveHours || '0h 0m'}
+              </p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-amber-500/10 via-background to-background border-amber-500/30">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Idle Time</p>
+                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Idle (After 1h/day)</p>
                 <Clock3 className="h-4 w-4 text-amber-400" />
               </div>
               <h3 className="text-2xl font-extrabold mt-1 text-amber-500">
                 {empMonthlyData.employee?.totalIdleHours || activeEmployeeObj?.totalIdleHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Total Month Idle</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Counted Month Idle</p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-blue-500/10 via-background to-background border-blue-500/30">
@@ -1061,8 +1063,9 @@ export function MonthlyMonitoringView({
                     <tr>
                       <th className="p-3.5">Date & Day</th>
                       <th className="p-3.5">Status</th>
-                      <th className="p-3.5">Active Hours</th>
-                      <th className="p-3.5">Idle Time</th>
+                      <th className="p-3.5">Total Active</th>
+                      <th className="p-3.5">Effective Active</th>
+                      <th className="p-3.5">Idle (After 1h)</th>
                       <th className="p-3.5">Productivity</th>
                       <th className="p-3.5">Keystrokes</th>
                       <th className="p-3.5">Mouse Score</th>
@@ -1091,6 +1094,9 @@ export function MonthlyMonitoringView({
                         </td>
                         <td className="p-3.5 font-bold text-xs text-emerald-600 dark:text-emerald-400">
                           {dayItem.activeHours}
+                        </td>
+                        <td className="p-3.5 font-bold text-xs text-teal-600 dark:text-teal-400">
+                          {dayItem.effectiveActiveHours || dayItem.activeHours}
                         </td>
                         <td className="p-3.5 font-medium text-xs text-amber-600 dark:text-amber-400">
                           {dayItem.idleTime}
@@ -1143,15 +1149,17 @@ export function MonthlyMonitoringView({
               <h3 className="text-xl font-bold mt-1 text-emerald-600 dark:text-emerald-400">
                 {teamMonthlyData.overallSummary.totalActiveHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Monthly Team Total</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Effective: {teamMonthlyData.overallSummary.totalEffectiveActiveHours || teamMonthlyData.overallSummary.totalActiveHours || '0h 0m'}
+              </p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-amber-500/5 to-background border-amber-500/20">
-              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Total Idle Hours</p>
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Idle (After 1h/day)</p>
               <h3 className="text-xl font-bold mt-1 text-amber-600 dark:text-amber-400">
                 {teamMonthlyData.overallSummary.totalIdleHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Monthly Team Total</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Counted Team Idle</p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
@@ -1293,7 +1301,8 @@ export function MonthlyMonitoringView({
                       <th className="p-4">Department</th>
                       <th className="p-4">Status</th>
                       <th className="p-4">Total Active Hours</th>
-                      <th className="p-4">Total Idle Hours</th>
+                      <th className="p-4">Effective Active Time</th>
+                      <th className="p-4">Idle (After 1h/day)</th>
                       <th className="p-4">Avg Productivity</th>
                       <th className="p-4">Total Keystrokes</th>
                       <th className="p-4">Mouse Score</th>
@@ -1326,6 +1335,9 @@ export function MonthlyMonitoringView({
                         </td>
                         <td className="p-4 font-semibold text-emerald-600 dark:text-emerald-400">
                           {emp.totalActiveHours}
+                        </td>
+                        <td className="p-4 font-semibold text-teal-600 dark:text-teal-400">
+                          {emp.totalEffectiveActiveHours || emp.totalActiveHours}
                         </td>
                         <td className="p-4 font-semibold text-amber-600 dark:text-amber-400">
                           {emp.totalIdleHours}

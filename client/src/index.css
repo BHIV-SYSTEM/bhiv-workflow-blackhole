@@ -866,3 +866,14 @@ html, body {
 .Toastify__progress-bar--default {
   background: hsl(var(--primary)) !important;
 }
+
+/* Keep browser-autofilled inputs cohesive with light/dark theme */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px hsl(var(--background)) inset !important;
+  -webkit-text-fill-color: hsl(var(--foreground)) !important;
+  caret-color: hsl(var(--foreground));
+  transition: background-color 9999s ease-in-out 0s;
+}

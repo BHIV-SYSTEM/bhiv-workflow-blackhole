@@ -181,16 +181,17 @@ function enrichAndRankTeamMembers(rawMembers = []) {
     const hasLoggedMetrics = (m.totalActivities || 0) > 0 || (m.activeSeconds || 0) > 0 || (m.idleSeconds || 0) > 0;
     if (!hasLoggedMetrics && goals.allMissing) continue;
 
+    const effActiveSec = m.effectiveActiveSeconds ?? m.activeSeconds ?? 0;
     const rating = computeQualitativeRating({
       ...goals,
-      activeSeconds: m.activeSeconds || 0,
+      activeSeconds: effActiveSec,
       avgProductivity: m.avgProductivity || 0
     });
     const perf = getPerformanceGroup(m.avgProductivity || 0);
     const combinedScore = computeCombinedScore({
       rating,
       avgProductivity: m.avgProductivity || 0,
-      activeSeconds: m.activeSeconds || 0
+      activeSeconds: effActiveSec
     });
 
     enriched.push({
@@ -200,6 +201,7 @@ function enrichAndRankTeamMembers(rawMembers = []) {
       blocker: goals.blocker,
       achievement: goals.achievement,
       allLogsMissing: goals.allMissing,
+      effectiveActiveSeconds: effActiveSec,
       rating,
       combinedScore,
       performanceGroup: perf.label,
@@ -212,7 +214,7 @@ function enrichAndRankTeamMembers(rawMembers = []) {
     if (a._tierOrder !== b._tierOrder) return a._tierOrder - b._tierOrder;
     if (b.combinedScore !== a.combinedScore) return b.combinedScore - a.combinedScore;
     if (b.avgProductivity !== a.avgProductivity) return b.avgProductivity - a.avgProductivity;
-    return b.activeSeconds - a.activeSeconds;
+    return (b.effectiveActiveSeconds ?? b.activeSeconds ?? 0) - (a.effectiveActiveSeconds ?? a.activeSeconds ?? 0);
   });
 
   return enriched.map((m, idx) => {
@@ -293,7 +295,8 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
     'Activities',
     'Productivity (%)',
     'Rating',
-    'Active Hour',
+    'Total Active Hour',
+    'Effective Active Time',
     'Idle Time',
     'Key Strokes',
     'Mouse Score',
@@ -306,7 +309,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
   ];
 
   // Row 1: Title Banner
-  sheet.mergeCells('A1:Q1');
+  sheet.mergeCells('A1:R1');
   const titleCell = sheet.getCell('A1');
   titleCell.value = 'EMPLOYEE PRODUCTIVITY & PERFORMANCE REPORT';
   applySolidCellStyle(titleCell, 'FF0F172A', 'FFFFFFFF', true);
@@ -315,9 +318,9 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
   sheet.getRow(1).height = 28;
 
   // Row 2: Subtitle
-  sheet.mergeCells('A2:Q2');
+  sheet.mergeCells('A2:R2');
   const subCell = sheet.getCell('A2');
-  subCell.value = `Date: ${dateDisplay.full} | Active Logged Employees: ${rankedMembers.length} | Includes Emp ID, Idle Time, Rating & Full Work Logs`;
+  subCell.value = `Date: ${dateDisplay.full} | Active Logged Employees: ${rankedMembers.length} | Includes Total Active Hour, Effective Active Time & 1h/Day Idle Grace`;
   applySolidCellStyle(subCell, 'FF1E293B', 'FFE2E8F0', true);
   subCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFE2E8F0' } };
   subCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
@@ -327,21 +330,21 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
   sheet.getRow(3).height = 8;
 
   // Row 4-6: Legend
-  sheet.mergeCells('A4:Q4');
+  sheet.mergeCells('A4:R4');
   const legendTitle = sheet.getCell('A4');
   legendTitle.value = 'REPORT LEGEND & COLOR RULES:';
   legendTitle.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
 
   sheet.getCell('A5').value = 'Row Performance Colors:';
   sheet.getCell('A5').font = { name: 'Calibri', size: 9.5, bold: true };
-  sheet.mergeCells('B5:Q5');
+  sheet.mergeCells('B5:R5');
   sheet.getCell('B5').value = 'GREEN: Productivity >= 80% | YELLOW/ORANGE: Productivity 65% - 79% | DARK RED: Productivity < 65%';
   sheet.getCell('B5').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
 
-  sheet.getCell('A6').value = 'Cell Highlight & Rating Rules:';
+  sheet.getCell('A6').value = 'Cell Highlight & Idle Rules:';
   sheet.getCell('A6').font = { name: 'Calibri', size: 9.5, bold: true };
-  sheet.mergeCells('B6:Q6');
-  sheet.getCell('B6').value = "• Key Strokes (Blue): Missing Key Strokes (-) | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all three missing; 'None'/'NOT Mention' if one or more missing | Rating: Assessed on Aim, Execution, Achievements, Quality, Consistency, Blockers & Evidence.";
+  sheet.mergeCells('B6:R6');
+  sheet.getCell('B6').value = "• Idle Time: First 1h/day is waived (grace); only excess idle is counted | Effective Active Time = Total Active Hour - Counted Idle Time | Key Strokes (Blue): Missing (-) | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all three missing.";
   sheet.getCell('B6').font = { name: 'Calibri', size: 9, color: { argb: 'FF475569' } };
   sheet.getCell('B6').alignment = { wrapText: true };
   sheet.getRow(6).height = 28;
@@ -356,7 +359,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
     applySolidCellStyle(cell, 'FF1E293B', 'FFFFFFFF', true);
     cell.alignment = {
       vertical: 'middle',
-      horizontal: idx >= 12 && idx <= 14 ? 'left' : 'center',
+      horizontal: idx >= 13 && idx <= 15 ? 'left' : 'center',
       wrapText: true
     };
     cell.border = {
@@ -391,6 +394,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
 
     const hasHours = (m.totalActivities || 0) > 0 || (m.activeSeconds || 0) > 0;
     const activeHourText = hasHours ? (m.activeHoursFormatted || '0h 0m') : '-';
+    const effectiveActiveHourText = hasHours ? (m.effectiveActiveHoursFormatted || m.activeHoursFormatted || '0h 0m') : '-';
     const idleTimeText = (m.idleSeconds || 0) > 0 || hasHours ? (m.idleTimeFormatted || '0h 0m') : '-';
     const keystrokesMissing = !m.totalKeystrokes || m.totalKeystrokes <= 0;
     if (keystrokesMissing) missingKeystrokesCount++;
@@ -410,6 +414,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
       Number(((m.avgProductivity || 0) / 100).toFixed(4)),
       Number((m.rating || 0).toFixed(1)),
       activeHourText,
+      effectiveActiveHourText,
       idleTimeText,
       keystrokesMissing ? '-' : m.totalKeystrokes,
       Number(((m.avgMouse || 0) / 100).toFixed(4)),
@@ -424,11 +429,11 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
     values.forEach((val, colIdx) => {
       const cell = row.getCell(colIdx + 1);
       cell.value = val;
-      applySolidCellStyle(cell, tierStyle.fill, tierStyle.font, colIdx === 0 || colIdx === 2 || colIdx === 6);
+      applySolidCellStyle(cell, tierStyle.fill, tierStyle.font, colIdx === 0 || colIdx === 2 || colIdx === 6 || colIdx === 8);
       cell.alignment = {
         vertical: 'top',
-        horizontal: colIdx === 2 || colIdx === 12 || colIdx === 13 || colIdx === 14 || colIdx === 16 ? 'left' : 'center',
-        wrapText: colIdx >= 12 && colIdx <= 14
+        horizontal: colIdx === 2 || colIdx === 13 || colIdx === 14 || colIdx === 15 || colIdx === 17 ? 'left' : 'center',
+        wrapText: colIdx >= 13 && colIdx <= 15
       };
       cell.border = {
         top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -441,12 +446,12 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
     // Number formats
     row.getCell(6).numFmt = '0%';
     row.getCell(7).numFmt = '0.0';
-    row.getCell(11).numFmt = '0%';
-    row.getCell(16).numFmt = '0.000';
+    row.getCell(12).numFmt = '0%';
+    row.getCell(17).numFmt = '0.000';
 
     // Specific cell highlight overrides
     if (keystrokesMissing) {
-      applySolidCellStyle(row.getCell(10), CELL_HIGHLIGHT_STYLES.missingKeystrokes.fill, CELL_HIGHLIGHT_STYLES.missingKeystrokes.font, true);
+      applySolidCellStyle(row.getCell(11), CELL_HIGHLIGHT_STYLES.missingKeystrokes.fill, CELL_HIGHLIGHT_STYLES.missingKeystrokes.font, true);
     }
     if (isOverEight) {
       applySolidCellStyle(row.getCell(8), CELL_HIGHLIGHT_STYLES.overEightHours.fill, CELL_HIGHLIGHT_STYLES.overEightHours.font, true);
@@ -454,23 +459,23 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
       applySolidCellStyle(row.getCell(8), CELL_HIGHLIGHT_STYLES.underOneHour.fill, CELL_HIGHLIGHT_STYLES.underOneHour.font, true);
     }
     if (m.allLogsMissing) {
-      applySolidCellStyle(row.getCell(13), CELL_HIGHLIGHT_STYLES.missingGoals.fill, CELL_HIGHLIGHT_STYLES.missingGoals.font, true);
       applySolidCellStyle(row.getCell(14), CELL_HIGHLIGHT_STYLES.missingGoals.fill, CELL_HIGHLIGHT_STYLES.missingGoals.font, true);
       applySolidCellStyle(row.getCell(15), CELL_HIGHLIGHT_STYLES.missingGoals.fill, CELL_HIGHLIGHT_STYLES.missingGoals.font, true);
+      applySolidCellStyle(row.getCell(16), CELL_HIGHLIGHT_STYLES.missingGoals.fill, CELL_HIGHLIGHT_STYLES.missingGoals.font, true);
     }
 
     const maxGoalLen = Math.max(String(m.aim || '').length, String(m.blocker || '').length, String(m.achievement || '').length);
     row.height = Math.min(96, Math.max(22, Math.ceil(maxGoalLen / 46) * 14 + 8));
   });
 
-  const colWidths = [7, 12, 22, 11, 11, 15, 9, 12, 12, 13, 13, 18, 42, 34, 42, 15, 28];
+  const colWidths = [7, 12, 22, 11, 11, 15, 9, 15, 17, 12, 13, 13, 18, 42, 34, 42, 15, 28];
   colWidths.forEach((w, idx) => {
     sheet.getColumn(idx + 1).width = w;
   });
 
   const lastDataRow = Math.max(dataStartRow, dataStartRow + rankedMembers.length - 1);
   if (rankedMembers.length > 0) {
-    sheet.autoFilter = { from: 'A8', to: `Q${lastDataRow}` };
+    sheet.autoFilter = { from: 'A8', to: `R${lastDataRow}` };
   }
 
   // ==================== SHEET 2: EXECUTIVE SUMMARY ====================
@@ -532,7 +537,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
     },
     {
       label: 'Employees with Missing Keystrokes (Blue Highlight)',
-      value: totalEmp > 0 ? { formula: `COUNTIF('Team Report'!J${dataStartRow}:J${lastDataRow},"-")`, result: missingKeystrokesCount } : 0,
+      value: totalEmp > 0 ? { formula: `COUNTIF('Team Report'!K${dataStartRow}:K${lastDataRow},"-")`, result: missingKeystrokesCount } : 0,
       numFmt: '0',
       style: CELL_HIGHLIGHT_STYLES.missingKeystrokes
     },

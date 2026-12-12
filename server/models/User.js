@@ -1,5 +1,6 @@
 const mongoose = require("mongoose")
 const { formatEmployeeId, formatCanonicalEmployeeId } = require("../utils/employeeId")
+const { ALL_ROLES, ROLES } = require("../utils/roles")
 
 const UserSchema = new mongoose.Schema({
   name: {
@@ -20,8 +21,8 @@ const UserSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ["Admin", "Manager", "User", "Procurement Agent", "Tester"],
-    default: "User",
+    enum: ALL_ROLES,
+    default: ROLES.USER,
   },
   department: {
     type: mongoose.Schema.Types.ObjectId,

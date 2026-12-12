@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const uniguruAIService = require('../services/uniguruAIService');
 const auth = require('../middleware/auth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const User = require('../models/User');
 const Task = require('../models/Task');
 const Department = require('../models/Department');
@@ -312,7 +313,7 @@ router.get('/user-summary/:userId', auth, async (req, res) => {
 router.get('/status', auth, async (req, res) => {
   try {
     const user = await User.findById(req.user.id);
-    if (!user || (user.role !== 'Admin' && user.role !== 'Manager')) {
+    if (!user || !isFloorManagerOrAbove(user)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 

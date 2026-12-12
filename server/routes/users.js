@@ -7,6 +7,15 @@ const Notification = require("../models/Notification")
 const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
 const auditLogService = require('../services/auditLogService');
+const {
+  ROLES,
+  normalizeRole,
+  isAdminOrAbove,
+  isManagerOrAbove,
+  isFloorManagerOrAbove,
+  canManageTargetUser,
+  canDeleteTargetUser,
+} = require("../utils/roles");
 const { computeUserTaskCounts } = require("../utils/taskStats");
 const {
   computeDayProductivity,
@@ -159,8 +168,8 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
   try {
     const userId = req.params.id;
 
-    // Security: Only user or Admin/Manager can view
-    if (req.user.id !== userId && !['Admin', 'Manager', 'Lead', 'Governor'].includes(req.user.role)) {
+    // Security: Only user or management roles can view
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user) && !['Lead', 'Governor'].includes(req.user.role)) {
       return res.status(403).json({ error: "Not authorized to view another user's daily summary" });
     }
 
@@ -289,12 +298,18 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     }
 
     const totalKeystrokes = unified.totalKeystrokes;
-    const totalIdleSeconds = unified.totalIdleSeconds;
-    const effectiveActiveSeconds = unified.activeSeconds;
-    const totalHours = Math.round((effectiveActiveSeconds / 3600) * 10) / 10;
-    const h = Math.floor(effectiveActiveSeconds / 3600);
-    const m = Math.floor((effectiveActiveSeconds % 3600) / 60);
+    const rawIdleSeconds = unified.totalIdleSeconds;
+    const countedIdleSeconds = unified.countedIdleSeconds ?? unified.totalIdleSeconds;
+    const totalActiveSeconds = unified.activeSeconds;
+    const effectiveActiveSeconds = unified.effectiveActiveSeconds ?? unified.activeSeconds;
+    const totalHours = Math.round((totalActiveSeconds / 3600) * 10) / 10;
+    const h = Math.floor(totalActiveSeconds / 3600);
+    const m = Math.floor((totalActiveSeconds % 3600) / 60);
     const activeHoursFormatted = `${h}h ${m}m`;
+    const effHours = Math.round((effectiveActiveSeconds / 3600) * 10) / 10;
+    const effH = Math.floor(effectiveActiveSeconds / 3600);
+    const effM = Math.floor((effectiveActiveSeconds % 3600) / 60);
+    const effectiveActiveHoursFormatted = unified.effectiveActiveHoursFormatted || `${effH}h ${effM}m`;
 
     const resolvedSessionSec = sessionMapEntry?.sessionSeconds || sessionSeconds;
     const sessionH = Math.floor(resolvedSessionSec / 3600);
@@ -374,9 +389,12 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         updatesCount: todayProgresses.length
       },
       metrics: {
-        activeSeconds: effectiveActiveSeconds,
+        activeSeconds: totalActiveSeconds,
         activeHours: totalHours,
         activeHoursFormatted,
+        effectiveActiveSeconds,
+        effectiveActiveHours: effHours,
+        effectiveActiveHoursFormatted,
         sessionHoursFormatted,
         productivityScore: dayProductivity.score,
         legacyProductivityScore: avgProductivity,
@@ -387,7 +405,9 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         keystrokes: totalKeystrokes,
         mouseScore: avgMouse,
         mouseEvents: totalMouseEvents,
-        idleDurationMinutes: Math.round(totalIdleSeconds / 60),
+        idleSeconds: countedIdleSeconds,
+        rawIdleSeconds,
+        idleDurationMinutes: Math.round(countedIdleSeconds / 60),
         activitiesCount: scopedActivities.length
       },
       taskCounts,
@@ -411,7 +431,24 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
 router.put("/:id", auth, async (req, res) => {
   try {
     const { id } = req.params
-    const updates = req.body
+    const updates = { ...req.body }
+
+    const targetUser = await User.findById(id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    const isSelf = req.user.id === id
+    const normalizedNextRole = updates.role !== undefined ? normalizeRole(updates.role) : null
+
+    if (updates.role !== undefined || updates.stillExist !== undefined || updates.department !== undefined) {
+      if (!isManagerOrAbove(req.user) || !canManageTargetUser(req.user, targetUser.role, normalizedNextRole)) {
+        return res.status(403).json({ error: "Not authorized to modify role, department, or status for this user" })
+      }
+      if (normalizedNextRole) updates.role = normalizedNextRole
+    } else if (!isSelf && (!isManagerOrAbove(req.user) || !canManageTargetUser(req.user, targetUser.role))) {
+      return res.status(403).json({ error: "Not authorized to update this user" })
+    }
 
     // Remove password from updates (use separate endpoint for password changes)
     if (updates.password) {
@@ -419,10 +456,6 @@ router.put("/:id", auth, async (req, res) => {
     }
 
     const user = await User.findByIdAndUpdate(id, { $set: updates }, { new: true }).select("-password")
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found" })
-    }
 
     await auditLogService.log(req.user.id, 'UPDATE_USER', 'USER', user._id);
 
@@ -433,7 +466,7 @@ router.put("/:id", auth, async (req, res) => {
   }
 })
 
-// Update user status (admin only) - for setting stillExist
+// Update user status (SuperAdmin/Admin/Manager within scope) - for setting stillExist
 router.put("/:id/status", auth, adminAuth, async (req, res) => {
   try {
     const { id } = req.params
@@ -441,6 +474,15 @@ router.put("/:id/status", auth, adminAuth, async (req, res) => {
 
     if (stillExist !== 0 && stillExist !== 1) {
       return res.status(400).json({ error: "stillExist must be 0 or 1" })
+    }
+
+    const targetUser = await User.findById(id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canManageTargetUser(req.user, targetUser.role)) {
+      return res.status(403).json({ error: "Not authorized to change status for this user role" })
     }
 
     const user = await User.findByIdAndUpdate(
@@ -556,10 +598,14 @@ router.put("/bulk/work-mode", auth, adminAuth, async (req, res) => {
   }
 })
 
-// Get all users including exited ones (admin only) - SHOW ALL USERS
+// Get all users including exited ones - SCOPED BY ROLE
 router.get("/admin/all", auth, adminAuth, async (req, res) => {
   try {
-    const users = await User.find({}).select("-password").populate("department", "name")
+    const filter = {};
+    if (normalizeRole(req.user?.role) === ROLES.MANAGER) {
+      filter.role = { $in: [ROLES.FLOOR_MANAGER, ROLES.USER, "user", "floor manager"] };
+    }
+    const users = await User.find(filter).select("-password").populate("department", "name")
 
     // Add active indicator to each user
     const usersWithIndicators = users.map(user => ({
@@ -574,9 +620,20 @@ router.get("/admin/all", auth, adminAuth, async (req, res) => {
   }
 })
 
-// Delete user (admin only)
+// Delete user (role-hierarchy enforced)
 router.delete("/:id", auth, adminAuth, async (req, res) => {
   try {
+    const targetUser = await User.findById(req.params.id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canDeleteTargetUser(req.user, targetUser.role)) {
+      return res.status(403).json({
+        error: `Not authorized to delete a ${normalizeRole(targetUser.role)} account. Only SuperAdmin can delete any account.`,
+      })
+    }
+
     // Check if there are tasks assigned to this user
     const tasksCount = await Task.countDocuments({ assignee: req.params.id })
 
@@ -604,9 +661,9 @@ router.get("/:id/tasks", auth, async (req, res) => {
   try {
     const { status } = req.query
 
-    // Check authorization: user can only view their own tasks unless Admin
+    // Check authorization: user can only view their own tasks unless managerial role
     const authUserId = req.user ? (req.user.id || req.user._id) : null;
-    if (!req.user || (req.user.role !== "Admin" && (!authUserId || authUserId.toString() !== req.params.id))) {
+    if (!req.user || (!isFloorManagerOrAbove(req.user) && (!authUserId || authUserId.toString() !== req.params.id))) {
       return res.status(403).json({ error: "Not authorized to access these tasks" });
     }
 
@@ -703,8 +760,8 @@ router.get("/:id/submissions", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own submissions or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own submissions or if requester is managerial
+    if (req.user.id !== req.params.id && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these submissions" })
     }
 
@@ -742,8 +799,8 @@ router.get("/:id/notifications", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own notifications or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own notifications or if requester is admin/superadmin
+    if (req.user.id !== req.params.id && !isAdminOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these notifications" })
     }
 
@@ -786,8 +843,8 @@ router.put("/:id/notifications/read-all", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own notifications or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own notifications or if requester is admin/superadmin
+    if (req.user.id !== req.params.id && !isAdminOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these notifications" })
     }
 

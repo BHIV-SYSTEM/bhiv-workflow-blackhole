@@ -134,8 +134,8 @@ function isGovernorCaller(user) {
         return false;
     }
 
-    // 3. Governor or Admin role (case-insensitive)
-    if (role === 'governor' || role === 'admin') {
+    // 3. Governor, SuperAdmin, or Admin role (case-insensitive)
+    if (role === 'governor' || role === 'admin' || role === 'superadmin') {
         return true;
     }
 
@@ -150,7 +150,7 @@ function isAdminCaller(user) {
     if (isGovernorCaller(user)) return true;
     if (!user) return false;
     const role = (user.role || '').trim().toLowerCase();
-    return role === 'admin' || role === 'manager' || role === 'governor';
+    return role === 'admin' || role === 'superadmin' || role === 'manager' || role === 'governor';
 }
 
 /**

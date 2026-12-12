@@ -1,5 +1,6 @@
 const ExecutionSession = require("../models/ExecutionSession");
 const { logRejection } = require("../services/executionRejectionLogger");
+const { isAdminOrAbove } = require("../utils/roles");
 
 /**
  * Resolves the authoritative tenant ID for the request actor.
@@ -13,7 +14,7 @@ function resolveActorTenant(req) {
   const headerTenant = req.headers ? (req.headers["x-tenant-id"] || req.headers["x-branch"]) : null;
   const user = req.user;
   const isAuthority = Boolean(req.executionAuthority);
-  const isAdmin = Boolean(user && (user.role === "Admin" || user.isAdmin === true));
+  const isAdmin = Boolean(user && (isAdminOrAbove(user) || user.isAdmin === true));
 
   if (user) {
     const userTenant = user.tenantId || user.tenant_id || user.branch || null;

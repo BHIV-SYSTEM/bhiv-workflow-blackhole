@@ -13,6 +13,7 @@ const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const excelProcessor = require('../services/excelProcessor');
 const EmployeeActivity = require('../models/EmployeeActivity');
 const { computeDayProductivity } = require('../utils/dayProductivity');
@@ -77,7 +78,7 @@ router.get('/today/:userId', auth, async (req, res) => {
     const { userId } = req.params;
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -352,7 +353,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     const { latitude, longitude, address, accuracy } = req.body;
 
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -503,7 +504,7 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     const { latitude, longitude, address, accuracy, notes } = req.body;
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
     
@@ -783,7 +784,7 @@ router.get('/user/:userId', auth, async (req, res) => {
     const { startDate, endDate, page = 1, limit = 30 } = req.query;
 
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 

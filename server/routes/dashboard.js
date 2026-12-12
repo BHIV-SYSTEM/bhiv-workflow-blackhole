@@ -9,6 +9,7 @@ const Progress = require("../models/Progress")
 const DailyAttendance = require("../models/DailyAttendance")
 const TaskEvaluation = require("../models/TaskEvaluation")
 const auth = require("../middleware/auth")
+const { isFloorManagerOrAbove } = require("../utils/roles")
 const { branchFilter } = require("../middleware/branchMiddleware")
 const { formatEmployeeId } = require("../utils/employeeId")
 const {
@@ -465,12 +466,12 @@ router.get("/progress-stats", auth, async (req, res) => {
 
 // @route   GET api/dashboard/admin-report
 // @desc    Get comprehensive admin report with date filtering - FILTERED BY BRANCH
-// @access  Admin or Manager
+// @access  SuperAdmin, Admin, Manager, or Floor Manager
 router.get("/admin-report", auth, async (req, res) => {
   try {
-    // Check if user is Admin or Manager
-    if (req.user.role !== "Admin" && req.user.role !== "Manager") {
-      return res.status(403).json({ error: "Access denied. Admin or Manager only." });
+    // Check if user has managerial/supervisory role
+    if (!isFloorManagerOrAbove(req.user)) {
+      return res.status(403).json({ error: "Access denied. Management privileges required." });
     }
 
     const { date, filter } = req.query;

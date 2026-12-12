@@ -7,6 +7,7 @@ const DailyAttendance = require('../models/DailyAttendance');
 const User = require('../models/User');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 
 // Helper to get branch filter from request headers
 const getBranchQuery = (req) => {
@@ -31,7 +32,7 @@ router.get('/with-progress', auth, async (req, res) => {
     const aimFilter = {};
     
     // 🔒 SECURITY: Non-admin users can only see their own aims
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       aimFilter.user = req.user.id;
       console.log('🔒 Non-admin user - filtering by user ID:', req.user.id);
     } else {
@@ -231,7 +232,7 @@ router.post('/sync-progress-to-aim', auth, async (req, res) => {
     const { userId, progressPercentage, notes, achievements, blockers } = req.body;
     
     // 🔒 SECURITY: Ensure user can only sync their own progress
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized to sync progress for this user' });
     }
     
@@ -298,7 +299,7 @@ router.post('/sync-attendance-to-aim', auth, async (req, res) => {
     const { userId, startDayTime, endDayTime, workLocation, totalHoursWorked } = req.body;
     
     // 🔒 SECURITY: Ensure user can only sync their own attendance
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized to sync attendance for this user' });
     }
     
@@ -389,7 +390,7 @@ router.get('/enhanced', auth, async (req, res) => {
     };
 
     // Non-admin users can only see their own aims
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       aimFilter.user = req.user.id;
     } else if (branchQuery.branch) {
       // Admin: Filter by branch
@@ -425,7 +426,7 @@ router.get('/enhanced', auth, async (req, res) => {
       }
     };
     
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       progressFilter.user = req.user.id;
     }
 
@@ -439,7 +440,7 @@ router.get('/enhanced', auth, async (req, res) => {
       }
     };
     
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       attendanceFilter.user = req.user.id;
     }
 

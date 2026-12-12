@@ -13,6 +13,7 @@ const DailyAttendance = require('../models/DailyAttendance');
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const IDLE_GRACE_SECONDS = 3600; // 1 hour daily grace allowance before idle counts
 
 /**
  * Format any Date / ISO value as YYYY-MM-DD in IST (UTC+05:30),
@@ -327,16 +328,33 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
   const idleTime = `${Math.floor(totalIdleSeconds / 60)}m`;
   const idleTimeFormatted = formatDurationHM(totalIdleSeconds);
 
+  // Daily 1-hour idle grace allowance: only idle time beyond 1h counts;
+  // Effective Active Time = Total Active Hour - Counted Idle Time.
+  const countedIdleSeconds = Math.max(0, totalIdleSeconds - IDLE_GRACE_SECONDS);
+  const countedIdleTime = `${Math.floor(countedIdleSeconds / 60)}m`;
+  const countedIdleTimeFormatted = formatDurationHM(countedIdleSeconds);
+  const effectiveActiveSeconds = sessionSec > 0
+    ? Math.max(0, sessionSec - countedIdleSeconds)
+    : activeSeconds;
+  const effectiveActiveHours = formatDurationHM(effectiveActiveSeconds);
+
   return {
     logCount: logs.length,
     totalKeystrokes,
     avgMouseActivity,
     mouseActivity: avgMouseActivity,
     totalIdleSeconds,
+    rawIdleSeconds: totalIdleSeconds,
     idleTime,
     idleTimeFormatted,
+    countedIdleSeconds,
+    countedIdleTime,
+    countedIdleTimeFormatted,
     activeSeconds,
     activeHours,
+    effectiveActiveSeconds,
+    effectiveActiveHours,
+    effectiveActiveHoursFormatted: effectiveActiveHours,
     telemetryActiveSeconds,
     sessionSeconds: sessionSec,
     legacyAvgProductivityScore: avgProductivityScore,

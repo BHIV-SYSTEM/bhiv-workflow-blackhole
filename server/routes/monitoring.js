@@ -3,6 +3,8 @@ const router = express.Router();
 const path = require('path');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const User = require('../models/User');
 const Department = require('../models/Department');
 const EmployeeActivity = require('../models/EmployeeActivity');
@@ -218,12 +220,12 @@ const generateFallbackActivityLogs = () => {
 // route in this router so an anonymous caller can never read activity data.
 router.use(auth);
 
-// Team-wide views are for Admin/Manager only. Employees must not be able to
+// Team-wide views are for SuperAdmin/Admin/Manager/Floor Manager. Employees must not be able to
 // query peer activity, status, reports or summaries through the API.
-router.use('/team-summary', adminAuth);
-router.use('/status/all', adminAuth);
-router.use('/reports/team/summary', adminAuth);
-router.use('/daily-summary', adminAuth);
+router.use('/team-summary', floorManagerOrAboveAuth);
+router.use('/status/all', floorManagerOrAboveAuth);
+router.use('/reports/team/summary', floorManagerOrAboveAuth);
+router.use('/daily-summary', floorManagerOrAboveAuth);
 
 // Start monitoring session for an employee
 router.post('/start/:employeeId', async (req, res) => {
@@ -511,8 +513,8 @@ router.get('/screenshots/:employeeId', async (req, res) => {
       return res.status(400).json({ error: 'Invalid employee id' });
     }
 
-    // RBAC: Admin/Manager may inspect anyone; employees only their own captures.
-    const isManagerRole = req.user && (req.user.role === 'Admin' || req.user.role === 'Manager');
+    // RBAC: SuperAdmin/Admin/Manager/Floor Manager may inspect anyone; employees only their own captures.
+    const isManagerRole = isFloorManagerOrAbove(req.user);
     if (!isManagerRole && String(req.user.id) !== String(employeeId)) {
       return res.status(403).json({ error: 'Not authorized to view these screenshots' });
     }
@@ -973,6 +975,10 @@ router.get('/reports/:employeeId', async (req, res) => {
       const dayProductivity = dayProductivityFor(dayLogs);
       const hNum = Math.floor(metrics.activeSeconds / 3600);
       const mNum = Math.floor((metrics.activeSeconds % 3600) / 60);
+      const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
+      const effH = Math.floor(effSec / 3600);
+      const effM = Math.floor((effSec % 3600) / 60);
+      const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
       dailyMetricsMap[dateKey] = {
         date: dateKey,
         aim: aimMap.get(dateKey) || '-',
@@ -985,8 +991,12 @@ router.get('/reports/:employeeId', async (req, res) => {
         activeHours: Math.round((metrics.activeSeconds / 3600) * 10) / 10,
         activeHoursFormatted: `${hNum}h ${mNum}m`,
         activeSeconds: metrics.activeSeconds,
-        idleSeconds: metrics.totalIdleSeconds,
-        idleTimeFormatted: metrics.idleTimeFormatted,
+        effectiveActiveHours: Math.round((effSec / 3600) * 10) / 10,
+        effectiveActiveHoursFormatted: metrics.effectiveActiveHoursFormatted || `${effH}h ${effM}m`,
+        effectiveActiveSeconds: effSec,
+        idleSeconds: countedIdleSec,
+        rawIdleSeconds: metrics.totalIdleSeconds,
+        idleTimeFormatted: metrics.countedIdleTimeFormatted || metrics.idleTimeFormatted,
         totalKeystroke: metrics.totalKeystrokes,
         avgMouseActivity: metrics.avgMouseActivity
       };
@@ -1868,7 +1878,10 @@ router.get('/team-summary', async (req, res) => {
       }
 
       const activeHoursFormatted = `${Math.floor(metrics.activeSeconds / 3600)}h ${Math.floor((metrics.activeSeconds % 3600) / 60)}m`;
-      const idleTimeFormatted = `${Math.floor(metrics.totalIdleSeconds / 60)}m`;
+      const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
+      const effectiveActiveHoursFormatted = `${Math.floor(effSec / 3600)}h ${Math.floor((effSec % 3600) / 60)}m`;
+      const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
+      const idleTimeFormatted = `${Math.floor(countedIdleSec / 60)}m`;
       const historicalLastLog = latestHistoricalLogByEmp.get(empIdStr);
       const dayProductivity = dayProductivityFor(activities, {
         alreadySorted: true,
@@ -1890,8 +1903,11 @@ router.get('/team-summary', async (req, res) => {
         dayProductivity,
         activeHours: activeHoursFormatted,
         activeSeconds: metrics.activeSeconds,
+        effectiveActiveHours: effectiveActiveHoursFormatted,
+        effectiveActiveSeconds: effSec,
         idleTime: idleTimeFormatted,
-        idleSeconds: metrics.totalIdleSeconds,
+        idleSeconds: countedIdleSec,
+        rawIdleSeconds: metrics.totalIdleSeconds,
         keystrokesToday: metrics.totalKeystrokes,
         mouseActivity: metrics.avgMouseActivity,
         currentActivity: {
@@ -2031,6 +2047,7 @@ router.get('/daily-summary', async (req, res) => {
 
     let totalTeamKeystrokes = 0;
     let totalTeamActiveSeconds = 0;
+    let totalTeamEffectiveSeconds = 0;
     let totalTeamIdleSeconds = 0;
     let teamProductivitySum = 0;
     let dayProductivitySum = 0;
@@ -2048,6 +2065,8 @@ router.get('/daily-summary', async (req, res) => {
           stillExist: 0,
           totalActiveHours: '0h 0m',
           activeSeconds: 0,
+          totalEffectiveActiveHours: '0h 0m',
+          effectiveActiveSeconds: 0,
           totalIdleTime: '0m',
           idleSeconds: 0,
           productivityScore: 0,
@@ -2070,10 +2089,14 @@ router.get('/daily-summary', async (req, res) => {
         details: false
       });
 
+      const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
+      const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
+
       if (metrics.hasActivity) {
         totalTeamKeystrokes += metrics.totalKeystrokes;
         totalTeamActiveSeconds += metrics.activeSeconds;
-        totalTeamIdleSeconds += metrics.totalIdleSeconds;
+        totalTeamEffectiveSeconds += effSec;
+        totalTeamIdleSeconds += countedIdleSec;
         teamProductivitySum += dayProductivity.score;
         dayProductivitySum += dayProductivity.score;
         activeEmployeeCount++;
@@ -2089,8 +2112,11 @@ router.get('/daily-summary', async (req, res) => {
         startDayTime: metrics.startDayTime,
         totalActiveHours: `${Math.floor(metrics.activeSeconds / 3600)}h ${Math.floor((metrics.activeSeconds % 3600) / 60)}m`,
         activeSeconds: metrics.activeSeconds,
-        totalIdleTime: `${Math.floor(metrics.totalIdleSeconds / 60)}m`,
-        idleSeconds: metrics.totalIdleSeconds,
+        totalEffectiveActiveHours: `${Math.floor(effSec / 3600)}h ${Math.floor((effSec % 3600) / 60)}m`,
+        effectiveActiveSeconds: effSec,
+        totalIdleTime: `${Math.floor(countedIdleSec / 60)}m`,
+        idleSeconds: countedIdleSec,
+        rawIdleSeconds: metrics.totalIdleSeconds,
         productivityScore: dayProductivity.score,
         legacyProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
@@ -2135,6 +2161,7 @@ router.get('/daily-summary', async (req, res) => {
       date: responseDateStr,
       teamMetrics: {
         totalActiveHours: `${Math.floor(totalTeamActiveSeconds / 3600)}h ${Math.floor((totalTeamActiveSeconds % 3600) / 60)}m`,
+        totalEffectiveActiveHours: `${Math.floor(totalTeamEffectiveSeconds / 3600)}h ${Math.floor((totalTeamEffectiveSeconds % 3600) / 60)}m`,
         totalIdleTime: `${Math.floor(totalTeamIdleSeconds / 3600)}h ${Math.floor((totalTeamIdleSeconds % 3600) / 60)}m`,
         avgProductivityScore: avgTeamProductivity,
         avgDayProductivity,
@@ -2258,6 +2285,7 @@ router.get('/monthly-summary', async (req, res) => {
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       let dayActiveSec = 0;
+      let dayEffectiveActiveSec = 0;
       let dayIdleSec = 0;
       let dayKeystrokes = 0;
       let dayProdSum = 0;
@@ -2271,7 +2299,8 @@ router.get('/monthly-summary', async (req, res) => {
         if (evaluation && evaluation.metrics.hasActivity) {
           const { metrics, dayScore } = evaluation;
           dayActiveSec += metrics.activeSeconds;
-          dayIdleSec += metrics.totalIdleSeconds;
+          dayEffectiveActiveSec += (metrics.effectiveActiveSeconds ?? metrics.activeSeconds);
+          dayIdleSec += (metrics.countedIdleSeconds ?? metrics.totalIdleSeconds);
           dayKeystrokes += metrics.totalKeystrokes;
           dayProdSum += metrics.legacyAvgProductivityScore;
           dayProdDayScoreSum += dayScore;
@@ -2284,6 +2313,7 @@ router.get('/monthly-summary', async (req, res) => {
         date: dateStr,
         day: d,
         activeHours: Math.round((dayActiveSec / 3600) * 10) / 10,
+        effectiveActiveHours: Math.round((dayEffectiveActiveSec / 3600) * 10) / 10,
         idleHours: Math.round((dayIdleSec / 3600) * 10) / 10,
         avgProductivityScore: avgDayScore,
         legacyAvgProductivityScore: dayActiveEmpCount > 0 ? Math.round(dayProdSum / dayActiveEmpCount) : 0,
@@ -2294,6 +2324,7 @@ router.get('/monthly-summary', async (req, res) => {
 
     // Process Employee performance array using exact per-day worked aggregation
     let totalTeamActiveSec = 0;
+    let totalTeamEffectiveActiveSec = 0;
     let totalTeamIdleSec = 0;
     let totalTeamKeystrokes = 0;
     let totalTeamMouseScore = 0;
@@ -2314,6 +2345,8 @@ router.get('/monthly-summary', async (req, res) => {
           stillExist: 0,
           totalActiveHours: '0h 0m',
           activeSeconds: 0,
+          totalEffectiveActiveHours: '0h 0m',
+          effectiveActiveSeconds: 0,
           totalIdleHours: '0h 0m',
           idleSeconds: 0,
           avgProductivityScore: 0,
@@ -2326,6 +2359,7 @@ router.get('/monthly-summary', async (req, res) => {
       }
 
       let empActiveSec = 0;
+      let empEffectiveActiveSec = 0;
       let empIdleSec = 0;
       let empKeystrokes = 0;
       let empMouseSum = 0;
@@ -2340,7 +2374,8 @@ router.get('/monthly-summary', async (req, res) => {
         if (evaluation && evaluation.metrics.hasActivity) {
           const { metrics, dayScore } = evaluation;
           empActiveSec += metrics.activeSeconds;
-          empIdleSec += metrics.totalIdleSeconds;
+          empEffectiveActiveSec += (metrics.effectiveActiveSeconds ?? metrics.activeSeconds);
+          empIdleSec += (metrics.countedIdleSeconds ?? metrics.totalIdleSeconds);
           empKeystrokes += metrics.totalKeystrokes;
           empProdSum += metrics.legacyAvgProductivityScore;
           empDayProdSum += dayScore;
@@ -2358,6 +2393,7 @@ router.get('/monthly-summary', async (req, res) => {
 
       if (empWorkedDays > 0) {
         totalTeamActiveSec += empActiveSec;
+        totalTeamEffectiveActiveSec += empEffectiveActiveSec;
         totalTeamIdleSec += empIdleSec;
         totalTeamKeystrokes += empKeystrokes;
         totalTeamMouseScore += avgMouse;
@@ -2377,6 +2413,8 @@ router.get('/monthly-summary', async (req, res) => {
         stillExist: 1,
         totalActiveHours: `${Math.floor(empActiveSec / 3600)}h ${Math.floor((empActiveSec % 3600) / 60)}m`,
         activeSeconds: empActiveSec,
+        totalEffectiveActiveHours: `${Math.floor(empEffectiveActiveSec / 3600)}h ${Math.floor((empEffectiveActiveSec % 3600) / 60)}m`,
+        effectiveActiveSeconds: empEffectiveActiveSec,
         totalIdleHours: `${Math.floor(empIdleSec / 3600)}h ${Math.floor((empIdleSec % 3600) / 60)}m`,
         idleSeconds: empIdleSec,
         avgProductivityScore: avgDayProd,
@@ -2411,6 +2449,7 @@ router.get('/monthly-summary', async (req, res) => {
       month: `${year}-${String(monthIdx + 1).padStart(2, '0')}`,
       overallSummary: {
         totalActiveHours: `${Math.floor(totalTeamActiveSec / 3600)}h ${Math.floor((totalTeamActiveSec % 3600) / 60)}m`,
+        totalEffectiveActiveHours: `${Math.floor(totalTeamEffectiveActiveSec / 3600)}h ${Math.floor((totalTeamEffectiveActiveSec % 3600) / 60)}m`,
         totalIdleHours: `${Math.floor(totalTeamIdleSec / 3600)}h ${Math.floor((totalTeamIdleSec % 3600) / 60)}m`,
         avgProductivityScore: overallAvgDayProductivity,
         legacyAvgProductivityScore: overallAvgProductivity,
@@ -2489,6 +2528,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
 
     const isExited = employee.stillExist === 0;
     let totalMonthlyActiveSec = 0;
+    let totalMonthlyEffectiveActiveSec = 0;
     let totalMonthlyIdleSec = 0;
     let totalMonthlyKeystrokes = 0;
     let totalMonthlyMouseSum = 0;
@@ -2585,7 +2625,8 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         status = 'Worked';
         topApp = metrics.appDetails.length > 0 ? metrics.appDetails[0].name : 'Work Hours Session';
         totalMonthlyActiveSec += metrics.activeSeconds;
-        totalMonthlyIdleSec += metrics.totalIdleSeconds;
+        totalMonthlyEffectiveActiveSec += (metrics.effectiveActiveSeconds ?? metrics.activeSeconds);
+        totalMonthlyIdleSec += (metrics.countedIdleSeconds ?? metrics.totalIdleSeconds);
         totalMonthlyKeystrokes += metrics.totalKeystrokes;
         totalMonthlyProdSum += metrics.legacyAvgProductivityScore;
         totalMonthlyDayProdSum += dayProductivity.score;
@@ -2596,6 +2637,8 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         }
       }
 
+      const dayEffSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
+      const dayCountedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
       dailyBreakdown.push({
         date: dateStr,
         day: d,
@@ -2604,8 +2647,11 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         status,
         activeHours: `${Math.floor(metrics.activeSeconds / 3600)}h ${Math.floor((metrics.activeSeconds % 3600) / 60)}m`,
         activeSeconds: metrics.activeSeconds,
-        idleTime: `${Math.floor(metrics.totalIdleSeconds / 60)}m`,
-        idleSeconds: metrics.totalIdleSeconds,
+        effectiveActiveHours: `${Math.floor(dayEffSec / 3600)}h ${Math.floor((dayEffSec % 3600) / 60)}m`,
+        effectiveActiveSeconds: dayEffSec,
+        idleTime: `${Math.floor(dayCountedIdleSec / 60)}m`,
+        idleSeconds: dayCountedIdleSec,
+        rawIdleSeconds: metrics.totalIdleSeconds,
         productivityScore: dayProductivity.score,
         legacyProductivityScore: metrics.legacyAvgProductivityScore,
         dayProductivity,
@@ -2640,6 +2686,8 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
         branch: employee.branch || 'blackhole_mumbai',
         totalActiveHours: `${Math.floor(totalMonthlyActiveSec / 3600)}h ${Math.floor((totalMonthlyActiveSec % 3600) / 60)}m`,
         totalActiveSeconds: totalMonthlyActiveSec,
+        totalEffectiveActiveHours: `${Math.floor(totalMonthlyEffectiveActiveSec / 3600)}h ${Math.floor((totalMonthlyEffectiveActiveSec % 3600) / 60)}m`,
+        totalEffectiveActiveSeconds: totalMonthlyEffectiveActiveSec,
         totalIdleHours: `${Math.floor(totalMonthlyIdleSec / 3600)}h ${Math.floor((totalMonthlyIdleSec % 3600) / 60)}m`,
         totalIdleSeconds: totalMonthlyIdleSec,
         avgProductivityScore: isExited ? 0 : avgMonthlyDayProd,

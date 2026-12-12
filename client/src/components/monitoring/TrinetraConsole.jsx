@@ -33,6 +33,7 @@ import { Switch } from '@/components/ui/switch';
 import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
+import { isFloorManagerOrAbove } from '@/lib/roles';
 import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
 import ScreenshotGallery from './ScreenshotGallery';
 
@@ -149,8 +150,8 @@ export function TrinetraConsole({
 } = {}) {
   const { toast } = useToast();
   const { user: currentUser } = useAuth();
-  // Admins and Managers are allowed by the server to manage the shared policy.
-  const canManage = ['Admin', 'Manager'].includes(currentUser?.role);
+  // SuperAdmin, Admin, Manager, and Floor Manager are allowed to manage monitoring policy.
+  const canManage = isFloorManagerOrAbove(currentUser);
 
   const [range, setRange] = useState('daily');
   const [date, setDate] = useState(todayString);
@@ -1097,7 +1098,7 @@ const liveTimer = useRef(null);
                 <p className="text-[11px] text-muted-foreground">Changes apply when the desktop agent next refreshes its policy.</p>
                 <Button size="sm" className="h-9 text-xs font-semibold" onClick={handleSaveConfig} disabled={savingConfig || !canManage}>
                   {savingConfig ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
-                  {canManage ? 'Save policy' : 'Admin or Manager only'}
+                  {canManage ? 'Save policy' : 'Management role required'}
                 </Button>
               </div>
             </>

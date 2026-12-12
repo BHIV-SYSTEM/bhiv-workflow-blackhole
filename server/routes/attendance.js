@@ -10,6 +10,8 @@ const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const DailyAttendance = require('../models/DailyAttendance');
 const DeviceSession = require('../models/DeviceSession');
 const { reverseGeocode } = require('../utils/reverseGeocode');
@@ -190,8 +192,7 @@ const getClassifiedLocationDetails = async (reading, result, resolvedStart = nul
 
 const canAccessEmployeeAttendance = async (req, userId) => {
   if (String(req.user.id) === String(userId)) return true;
-  const actorRole = String(req.user.role || '').toLowerCase();
-  if (!['admin', 'manager'].includes(actorRole)) return false;
+  if (!isFloorManagerOrAbove(req.user)) return false;
 
   const [actor, employee] = await Promise.all([
     User.findById(req.user.id).select('tenantId').lean(),
@@ -206,10 +207,9 @@ const canAccessEmployeeAttendance = async (req, userId) => {
 const requireLiveLocationAccess = async (req, res, next) => {
   try {
     const actor = await User.findById(req.user?.id).select('role isActive stillExist').lean();
-    const role = String(actor?.role || '').trim().toLowerCase();
     const active = actor?.isActive !== false && actor?.stillExist !== 0;
-    if (!active || !['admin', 'manager'].includes(role)) {
-      return res.status(403).json({ success: false, error: 'Access denied. Admin or Manager only.' });
+    if (!active || !isFloorManagerOrAbove(actor)) {
+      return res.status(403).json({ success: false, error: 'Access denied. Management privileges required.' });
     }
     req.liveLocationActor = actor;
     return next();
@@ -878,7 +878,7 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
   }
 });
 
-router.get('/location-verification/pending', auth, adminAuth, async (req, res) => {
+router.get('/location-verification/pending', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const actor = await User.findById(req.user.id).select('tenantId').lean();
     if (!actor?.tenantId) {
@@ -938,7 +938,7 @@ router.get('/location-verification/pending', auth, adminAuth, async (req, res) =
   }
 });
 
-router.patch('/:recordId/location-classification', auth, adminAuth, async (req, res) => {
+router.patch('/:recordId/location-classification', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { classification, reason, locationType = 'StartDay' } = req.body;
@@ -1357,7 +1357,7 @@ router.post('/auto-end-day-midnight', auth, async (req, res) => {
  * Admin validates spam hours - SIMPLE RULE: User gets EXACTLY 8 hours (not more, not less)
  * These 8 hours add to cumulative hours
  */
-router.post('/validate-spam-hours/:recordId', auth, adminAuth, async (req, res) => {
+router.post('/validate-spam-hours/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { reason } = req.body;
@@ -2351,7 +2351,7 @@ router.post('/confirm-upload', auth, async (req, res) => {
  * GET /api/attendance/missed-progress-reasons
  * Admin endpoint to list all explanations submitted on Start Day when previous day's progress was missed.
  */
-router.get('/missed-progress-reasons', auth, adminAuth, async (req, res) => {
+router.get('/missed-progress-reasons', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const {
       startDate,

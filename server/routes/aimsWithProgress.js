@@ -5,10 +5,10 @@ const Progress = require('../models/Progress');
 const User = require('../models/User');
 const DailyAttendance = require('../models/DailyAttendance');
 const auth = require('../middleware/auth');
-const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 
-// Get all aims with progress data for admin view
-router.get('/all-with-progress', adminAuth, async (req, res) => {
+// Get all aims with progress data for management view
+router.get('/all-with-progress', floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date } = req.query;
     const targetDate = date ? new Date(date) : new Date();

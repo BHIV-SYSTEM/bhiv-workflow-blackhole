@@ -31,6 +31,13 @@ import { Label } from "@/components/ui/label"
 import { useToast } from "../hooks/use-toast"
 import { API_URL } from "@/lib/api"
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts"
+import {
+  isManagerOrAbove,
+  isFloorManagerOrAbove,
+  getRoleMeta,
+  getCreatableRoleOptions,
+  normalizeRole,
+} from "@/lib/roles"
 
 // Configure axios with base URL
 const api = axios.create({
@@ -50,13 +57,6 @@ const colorOptions = [
   { value: "bg-emerald-500", label: "Emerald" },
 ]
 
-const roleOptions = [
-  { value: "Admin", label: "Admin" },
-  { value: "Manager", label: "Manager" },
-  { value: "User", label: "User" },
-  { value: "Tester", label: "Tester" },
-]
-
 const AdminDashboard = () => {
   // NOTE: auth-context does not expose a `token` field — use getToken(),
   // otherwise `token` is undefined, no auth header is ever set, and every
@@ -72,10 +72,9 @@ const AdminDashboard = () => {
   // Radix <Tabs onValueChange>, crashing the page ("_a.call is not a function").
   const [activeTab, setActiveTab] = useState("departments")
   
-  // Check if user is Admin or Manager (case-insensitive: the seeded admin
-  // user has role "admin", while registration creates "Admin").
-  const adminRoleLabel = String(currentUser?.role || "").trim().toLowerCase()
-  const isAdminOrManager = Boolean(currentUser) && (adminRoleLabel === "admin" || adminRoleLabel === "manager")
+  // Check if user is SuperAdmin, Admin, or Manager
+  const isAdminOrManager = isManagerOrAbove(currentUser)
+  const roleOptions = useMemo(() => getCreatableRoleOptions(currentUser), [currentUser])
   
   // Debug: Log user role
   useEffect(() => {
@@ -455,28 +454,13 @@ const AdminDashboard = () => {
   )
 
   const getRoleBadge = (role) => {
-    switch (role) {
-      case "Admin":
-        return (
-          <Badge className="bg-purple-100 text-purple-800 hover:bg-purple-200 dark:bg-purple-900 dark:text-purple-300">
-            Admin
-          </Badge>
-        )
-      case "Manager":
-        return (
-          <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300">
-            Manager
-          </Badge>
-        )
-      case "User":
-        return (
-          <Badge className="bg-green-100 text-green-800 hover:bg-green-200 dark:bg-green-900 dark:text-green-300">
-            User
-          </Badge>
-        )
-      default:
-        return <Badge>{role}</Badge>
-    }
+    const meta = getRoleMeta(role)
+    return (
+      <Badge variant="outline" className={`inline-flex items-center gap-1.5 font-semibold border ${meta.badgeClass}`}>
+        <span className={`w-1.5 h-1.5 rounded-full ${meta.dotColor}`} />
+        {meta.label}
+      </Badge>
+    )
   }
 
   const getInitials = (name) => {
@@ -819,7 +803,7 @@ const AdminDashboard = () => {
                     </SelectTrigger>
                     <SelectContent>
                       {users
-                        .filter((user) => user.role === "Manager" || user.role === "Admin")
+                        .filter((user) => isFloorManagerOrAbove(user))
                         .map((user) => (
                           <SelectItem key={user._id} value={user._id}>
                             {user.name}
@@ -1668,7 +1652,7 @@ const AdminDashboard = () => {
               <div className="space-y-2">
                 <Label htmlFor="edit-user-role">Role</Label>
                 <Select
-                  value={editingUser.role}
+                  value={normalizeRole(editingUser.role)}
                   onValueChange={(value) => setEditingUser({ ...editingUser, role: value })}
                 >
                   <SelectTrigger id="edit-user-role">

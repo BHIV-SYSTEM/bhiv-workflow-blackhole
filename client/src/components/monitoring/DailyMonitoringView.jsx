@@ -217,7 +217,7 @@ export function DailyMonitoringView({
       </Card>
 
       {/* Team Daily Overview KPI Banner */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <Card className="p-4 bg-gradient-to-br from-emerald-500/5 to-background border-emerald-500/20">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Active Hours</p>
           <h3 className="text-2xl font-bold mt-1 text-emerald-600 dark:text-emerald-400">
@@ -226,12 +226,20 @@ export function DailyMonitoringView({
           <p className="text-xs text-muted-foreground mt-0.5">Aggregated Working</p>
         </Card>
 
+        <Card className="p-4 bg-gradient-to-br from-teal-500/5 to-background border-teal-500/20">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Effective Active</p>
+          <h3 className="text-2xl font-bold mt-1 text-teal-600 dark:text-teal-400">
+            {dailyData.teamMetrics.totalEffectiveActiveHours || dailyData.teamMetrics.totalActiveHours || '0h 0m'}
+          </h3>
+          <p className="text-xs text-muted-foreground mt-0.5">After Counted Idle</p>
+        </Card>
+
         <Card className="p-4 bg-gradient-to-br from-amber-500/5 to-background border-amber-500/20">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Idle Time</p>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Idle (After 1h Grace)</p>
           <h3 className="text-2xl font-bold mt-1 text-amber-600 dark:text-amber-400">
             {dailyData.teamMetrics.totalIdleTime || '0m'}
           </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Aggregated Idle</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Counted Idle</p>
         </Card>
 
         <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
@@ -294,8 +302,9 @@ export function DailyMonitoringView({
               <thead className="bg-muted/50 text-xs font-semibold uppercase text-muted-foreground border-b border-border">
                 <tr>
                   <th className="p-4">Employee</th>
-                  <th className="p-4">Active Hours</th>
-                  <th className="p-4">Idle Time</th>
+                  <th className="p-4">Total Active Hours</th>
+                  <th className="p-4">Effective Active Time</th>
+                  <th className="p-4">Idle (After 1h)</th>
                   <th className="p-4">Daily Progress</th>
                   <th className="p-4">Keystrokes</th>
                   <th className="p-4">Mouse Score</th>
@@ -321,6 +330,7 @@ export function DailyMonitoringView({
                       </div>
                     </td>
                     <td className="p-4 font-semibold text-emerald-600 dark:text-emerald-400">{emp.totalActiveHours}</td>
+                    <td className="p-4 font-semibold text-teal-600 dark:text-teal-400">{emp.totalEffectiveActiveHours || emp.totalActiveHours}</td>
                     <td className="p-4 font-semibold text-amber-600 dark:text-amber-400">{emp.totalIdleTime}</td>
                     <td className="p-4 font-bold">
                       <div className="flex items-center gap-2">

@@ -25,6 +25,7 @@ import { useBranch } from "../context/branch-context"
 import { useAuth } from "../context/auth-context"
 import { api } from "../lib/api"
 import { useToast } from "../hooks/use-toast"
+import { isAdminOrAbove } from "../lib/roles"
 
 export function BranchSwitcher() {
   const { user } = useAuth()
@@ -39,8 +40,8 @@ export function BranchSwitcher() {
   const [isVerifying, setIsVerifying] = useState(false)
   const [error, setError] = useState("")
 
-  // Only show for admin users
-  if (user?.role !== "Admin") {
+  // Only show for Admin / SuperAdmin users
+  if (!isAdminOrAbove(user)) {
     return null
   }
 

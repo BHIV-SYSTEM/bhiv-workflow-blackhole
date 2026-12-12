@@ -9,6 +9,7 @@ import { getSignalCapture } from "../lib/prana-core/signals";
 import { getStateEngine } from "../lib/prana-core/prana_state_engine";
 import monitoringService from "../services/monitoring-service";
 import { getAuthToken } from "../lib/api";
+import { normalizeRole, ROLES } from "../lib/roles";
 
 // Determine API URL with fallback logic
 const getApiUrl = () => {
@@ -217,10 +218,7 @@ export const AuthProvider = ({ children }) => {
   const register = async (userData) => {
     setActionLoading(true);
   
-    const filteredUserData = { ...userData };
-    if (filteredUserData.role === "Admin" || filteredUserData.role === "Manager") {
-      delete filteredUserData.department;
-    }
+    const filteredUserData = { ...userData, role: ROLES.USER };
   
     try {
       console.log("userData while register", filteredUserData);
@@ -238,9 +236,11 @@ export const AuthProvider = ({ children }) => {
         variant: "success",
       });
   
+      const roleNorm = normalizeRole(user.role);
       navigate(
-        user.role === "User" ? "/userdashboard" :
-        user.role === "Tester" ? "/tester-dashboard" :
+        roleNorm === ROLES.USER ? "/userdashboard" :
+        roleNorm === ROLES.TESTER ? "/tester-dashboard" :
+        roleNorm === ROLES.PROCUREMENT_AGENT ? "/procurement-dashboard" :
         "/dashboard"
       );
     } catch (error) {
@@ -275,9 +275,11 @@ export const AuthProvider = ({ children }) => {
         variant: "success",
       });
 
+      const roleNorm = normalizeRole(user.role);
       navigate(
-        user.role === "User" ? "/userdashboard" :
-        user.role === "Tester" ? "/tester-dashboard" :
+        roleNorm === ROLES.USER ? "/userdashboard" :
+        roleNorm === ROLES.TESTER ? "/tester-dashboard" :
+        roleNorm === ROLES.PROCUREMENT_AGENT ? "/procurement-dashboard" :
         "/dashboard"
       );
     } catch (error) {

@@ -348,7 +348,7 @@ import { Input } from "../components/ui/input"
 import { Label } from "../components/ui/label"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../components/ui/card"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select"
-import { Loader2, Mail, UserPlus, Eye, EyeOff, Sparkles, Lock, User, Briefcase, Building2, AlertCircle, CheckCircle2, ArrowRight } from "lucide-react"
+import { Loader2, Mail, UserPlus, Eye, EyeOff, Sparkles, Lock, User, Briefcase, Building2, AlertCircle, CheckCircle2, ArrowRight, ShieldCheck } from "lucide-react"
 import { api } from "../lib/api"
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert"
 import { useAuth } from "@/context/auth-context"
@@ -434,17 +434,6 @@ export default function Register() {
     if (errors.branch) setErrors((prev) => ({ ...prev, branch: "" }))
   }
 
-  const handleRoleChange = (value) => {
-    setFormData((prev) => ({
-      ...prev,
-      role: value,
-      department: value !== "User" ? "" : (departments[0]?._id || prev.department),
-    }))
-    if (errors.role || errors.department) {
-      setErrors((prev) => ({ ...prev, role: "", department: "" }))
-    }
-  }
-
   const validateForm = () => {
     const newErrors = {}
 
@@ -468,11 +457,10 @@ export default function Register() {
       newErrors.confirmPassword = "Passwords do not match"
     }
 
-    if (formData.role === "User" && !formData.department) {
+    if (!formData.department) {
       newErrors.department = "Please select a department"
     }
 
-    if (!formData.role) newErrors.role = "Please select a role"
     if (!formData.branch) newErrors.branch = "Please select a branch"
 
     setErrors(newErrors)
@@ -487,7 +475,7 @@ export default function Register() {
       // eslint-disable-next-line no-unused-vars
       const { confirmPassword, ...registerData } = formData
       try {
-        await register(registerData)
+        await register({ ...registerData, role: "User" })
         setSuccess(true)
       } catch (error) {
         const message =
@@ -497,19 +485,6 @@ export default function Register() {
           "Registration failed. Please check your details and try again."
         setAuthError(message)
       }
-    }
-  }
-
-  const getRoleDescription = (role) => {
-    switch (role) {
-      case "Manager":
-        return "Manage department tasks, review team progress, and generate department reports."
-      case "Tester":
-        return "Verify completed tasks, run quality checks, and report evaluation feedback."
-      case "User":
-        return "Receive tasks from admins and update your progress on a daily basis."
-      default:
-        return ""
     }
   }
 
@@ -710,41 +685,26 @@ export default function Register() {
               </div>
             </div>
 
-            {/* Role and Department Row */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-              <div className="space-y-2">
-                <Label htmlFor="role" className="text-sm font-medium text-foreground flex items-center gap-1.5">
-                  <Briefcase className="w-3.5 h-3.5 text-primary" />
-                  <span>Role</span>
-                </Label>
-                <Select value={formData.role} onValueChange={handleRoleChange} disabled={loading || success}>
-                  <SelectTrigger
-                    id="role"
-                    className={`h-11 rounded-xl bg-background/70 border-border/90 hover:border-primary/50 focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 ${
-                      errors.role ? "border-destructive" : ""
-                    }`}
-                  >
-                    <SelectValue placeholder="Select a role" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="User">User</SelectItem>
-                    <SelectItem value="Manager">Manager</SelectItem>
-                    <SelectItem value="Tester">Tester</SelectItem>
-                  </SelectContent>
-                </Select>
-                {errors.role && (
-                  <p className="text-xs text-destructive flex items-center gap-1.5 font-medium">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{errors.role}</span>
-                  </p>
-                )}
-                {formData.role && (
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {getRoleDescription(formData.role)}
-                  </p>
-                )}
+            {/* Locked Role Notice + Department & Branch Row */}
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                <ShieldCheck className="w-4 h-4" />
               </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-foreground">Account Role: User (Team Member)</span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    Standard Access
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  Public sign-up creates a User account to receive tasks and log daily progress. Elevated roles (Floor Manager, Manager, Admin) are assigned internally by administrators.
+                </p>
+              </div>
+            </div>
 
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
               <div className="space-y-2">
                 <Label htmlFor="department" className="text-sm font-medium text-foreground flex items-center gap-1.5">
                   <Briefcase className="w-3.5 h-3.5 text-primary" />
@@ -753,7 +713,7 @@ export default function Register() {
                 <Select
                   value={formData.department}
                   onValueChange={handleDepartmentChange}
-                  disabled={loading || success || formData.role !== "User"}
+                  disabled={loading || success}
                 >
                   <SelectTrigger
                     id="department"
@@ -761,13 +721,7 @@ export default function Register() {
                       errors.department ? "border-destructive" : ""
                     }`}
                   >
-                    <SelectValue
-                      placeholder={
-                        formData.role !== "User"
-                          ? `Not required for ${formData.role}`
-                          : "Select a department"
-                      }
-                    />
+                    <SelectValue placeholder="Select a department" />
                   </SelectTrigger>
                   <SelectContent>
                     {departments.length === 0 ? (
@@ -790,52 +744,50 @@ export default function Register() {
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  {formData.role === "User"
-                    ? "You'll receive tasks from this department's manager."
-                    : `Department assignment is only required for the User role.`}
+                  You&apos;ll receive tasks from this department&apos;s manager.
                 </p>
               </div>
-            </div>
 
-            {/* Branch Selection */}
-            <div className="space-y-2">
-              <Label htmlFor="branch" className="text-sm font-medium text-foreground flex items-center gap-1.5">
-                <Building2 className="w-3.5 h-3.5 text-primary" />
-                <span>Office Branch</span>
-              </Label>
-              <Select
-                value={formData.branch}
-                onValueChange={handleBranchChange}
-                disabled={loading || success}
-              >
-                <SelectTrigger
-                  id="branch"
-                  className={`h-11 rounded-xl bg-background/70 border-border/90 hover:border-primary/50 focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 ${
-                    errors.branch ? "border-destructive" : ""
-                  }`}
+              {/* Branch Selection */}
+              <div className="space-y-2">
+                <Label htmlFor="branch" className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-primary" />
+                  <span>Office Branch</span>
+                </Label>
+                <Select
+                  value={formData.branch}
+                  onValueChange={handleBranchChange}
+                  disabled={loading || success}
                 >
-                  <SelectValue placeholder="Select your branch" />
-                </SelectTrigger>
-                <SelectContent>
-                  {branches.map((branch) => (
-                    <SelectItem
-                      key={branch._id || branch.code}
-                      value={branch.code}
-                    >
-                      {branch.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {errors.branch && (
-                <p className="text-xs text-destructive flex items-center gap-1.5 font-medium">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{errors.branch}</span>
+                  <SelectTrigger
+                    id="branch"
+                    className={`h-11 rounded-xl bg-background/70 border-border/90 hover:border-primary/50 focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all duration-200 ${
+                      errors.branch ? "border-destructive" : ""
+                    }`}
+                  >
+                    <SelectValue placeholder="Select your branch" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {branches.map((branch) => (
+                      <SelectItem
+                        key={branch._id || branch.code}
+                        value={branch.code}
+                      >
+                        {branch.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {errors.branch && (
+                  <p className="text-xs text-destructive flex items-center gap-1.5 font-medium">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{errors.branch}</span>
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Select the office location where you work.
                 </p>
-              )}
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                Select the office location where you work.
-              </p>
+              </div>
             </div>
           </CardContent>
 

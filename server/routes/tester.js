@@ -2,6 +2,7 @@ const express = require("express")
 const router = express.Router()
 const auth = require("../middleware/auth")
 const testerAuth = require("../middleware/testerAuth")
+const { isFloorManagerOrAbove } = require("../utils/roles")
 const Task = require("../models/Task")
 const TaskSubmission = require("../models/TaskSubmission")
 const TaskEvaluation = require("../models/TaskEvaluation")
@@ -149,7 +150,7 @@ router.get("/tested-tasks-feed", auth, testerAuth, async (req, res) => {
       return { submission, evaluation }
     })
 
-    if (req.user.role === "Admin" || req.user.role === "Manager") {
+    if (isFloorManagerOrAbove(req.user)) {
       rows = rows.filter((r) => r.evaluation?.finalVerdict === "APPROVED")
     }
 

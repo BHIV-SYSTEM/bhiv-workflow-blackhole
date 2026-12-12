@@ -11,6 +11,7 @@ const { getIstDayBounds } = require('../utils/telemetryMetrics');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 const { forceSyncAttendanceRange } = require('../services/attendanceCronJobs');
 const { formatEmployeeId } = require('../utils/employeeId');
 const {
@@ -91,7 +92,7 @@ function getDayRange(dateParam) {
   endOfDay.setHours(23,59,59,999);
   return { startOfDay, endOfDay, targetDate };
 }
-router.get('/locations', auth, adminAuth, async (req, res) => {
+router.get('/locations', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department } = req.query;
     const { startOfDay, endOfDay, targetDate } = getDayRange(date);
@@ -303,7 +304,7 @@ router.get('/locations', auth, adminAuth, async (req, res) => {
 // ========================================
 // 2. GET START-TIME SUMMARY WITH AIMS
 // ========================================
-router.get('/start-time-summary', auth, adminAuth, async (req, res) => {
+router.get('/start-time-summary', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department } = req.query;
     const { startOfDay, endOfDay, targetDate } = getDayRange(date);
@@ -470,7 +471,7 @@ router.get('/start-time-summary', auth, adminAuth, async (req, res) => {
 // ========================================
 // 3. GET ATTENDANCE TRACKING (PRESENT/ABSENT)
 // ========================================
-router.get('/attendance-tracking', auth, adminAuth, async (req, res) => {
+router.get('/attendance-tracking', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department, status } = req.query;
     const { startOfDay, endOfDay, targetDate } = getDayRange(date);
@@ -662,7 +663,7 @@ router.get('/departments', auth, async (req, res) => {
 // ========================================
 // 5. GET COMPREHENSIVE DASHBOARD DATA WITH AIMS
 // ========================================
-router.get('/dashboard-data', auth, adminAuth, async (req, res) => {
+router.get('/dashboard-data', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department } = req.query;
     const { startOfDay, endOfDay, targetDate } = getDayRange(date);
@@ -849,7 +850,7 @@ router.get('/dashboard-data', auth, adminAuth, async (req, res) => {
 // ========================================
 // 6. EXPORT START-TIME DATA AS CSV
 // ========================================
-router.get('/export/start-times', auth, adminAuth, async (req, res) => {
+router.get('/export/start-times', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department } = req.query;
     const targetDate = date ? new Date(date) : new Date();
@@ -926,7 +927,7 @@ router.get('/export/start-times', auth, adminAuth, async (req, res) => {
 // ========================================
 // 7. GET AVERAGE WORKING HOURS FOR A USER OVER RANGE
 // ========================================
-router.get('/user-average', auth, adminAuth, async (req, res) => {
+router.get('/user-average', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId, from, to } = req.query;
     if (!userId) {
@@ -973,7 +974,7 @@ router.get('/user-average', auth, adminAuth, async (req, res) => {
 // ========================================
 // 8. GET EMPLOYEE ATTENDANCE HISTORY (DAY-WISE)
 // ========================================
-router.get('/employee-history/:userId', auth, adminAuth, async (req, res) => {
+router.get('/employee-history/:userId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId } = req.params;
     const { from, to, limit = 30 } = req.query;
@@ -1165,7 +1166,7 @@ router.get('/employee-history/:userId', auth, adminAuth, async (req, res) => {
  * @access  Admin only
  * @query   startDate, endDate (YYYY-MM-DD format)
  */
-router.post('/admin/sync-attendance', auth, adminAuth, async (req, res) => {
+router.post('/admin/sync-attendance', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
     
@@ -1213,7 +1214,7 @@ router.post('/admin/sync-attendance', auth, adminAuth, async (req, res) => {
  * @desc    Get sync status and statistics
  * @access  Admin only
  */
-router.get('/admin/sync-status', auth, adminAuth, async (req, res) => {
+router.get('/admin/sync-status', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const now = new Date();
     
@@ -1281,7 +1282,7 @@ router.get('/admin/sync-status', auth, adminAuth, async (req, res) => {
  * @access  Admin only
  * @query   date (YYYY-MM-DD format)
  */
-router.get('/admin/check-date-data', auth, adminAuth, async (req, res) => {
+router.get('/admin/check-date-data', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date } = req.query;
     
@@ -1357,7 +1358,7 @@ router.get('/admin/check-date-data', auth, adminAuth, async (req, res) => {
  * @access  Admin only
  * @query   date (YYYY-MM-DD format)
  */
-router.post('/admin/sync-and-fetch', auth, adminAuth, async (req, res) => {
+router.post('/admin/sync-and-fetch', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date } = req.query;
     

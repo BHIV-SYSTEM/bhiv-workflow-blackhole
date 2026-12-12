@@ -273,6 +273,7 @@ const authMiddleware = require("../middleware/auth")
 const mongoose = require("mongoose")
 const nodemailer = require("nodemailer")
 const { isValidOrgEmail, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
+const { ROLES, normalizeRole, isAdminOrAbove } = require("../utils/roles")
 const { signalUserLogin, signalUserLogout, signalSessionResume, signalTaskCreated } = require("../services/karmaClient")
 const emsSignals = require("../services/ems_signals")
 require('dotenv').config()
@@ -427,10 +428,16 @@ router.post("/register", async (req, res) => {
       return res.status(400).json({ error: "User already exists" })
     }
 
-    // Validate role
-    const validRoles = ["Admin", "Manager", "User", "Tester"]
-    if (!validRoles.includes(role)) {
-      return res.status(400).json({ error: "Invalid role" })
+    // Public registration strictly permits only the standard "User" role.
+    // Admin, Manager, Floor Manager, Tester, and SuperAdmin accounts must be
+    // provisioned by authorized administrators via User Management.
+    const requestedRole = role !== undefined && role !== null && String(role).trim() !== ""
+      ? normalizeRole(role)
+      : ROLES.USER;
+    if (requestedRole !== ROLES.USER) {
+      return res.status(403).json({
+        error: "Public account creation is restricted to the User role only. Contact an Admin or SuperAdmin for elevated access.",
+      })
     }
 
     // Validate and convert department if provided
@@ -448,7 +455,7 @@ router.post("/register", async (req, res) => {
       name,
       email: normalizedEmail,
       password: password,
-      role,
+      role: ROLES.USER,
       branch: branch || 'blackhole_mumbai', // Default to blackhole_mumbai if not provided
       ...(departmentId && { department: departmentId }),
     })
@@ -616,9 +623,9 @@ router.post("/verify-password", authMiddleware, async (req, res) => {
   const { password } = req.body
 
   try {
-    // Only allow admin users
-    if (req.user.role !== "Admin") {
-      return res.status(403).json({ error: "Access denied. Admin only." })
+    // Only allow admin or superadmin users
+    if (!isAdminOrAbove(req.user)) {
+      return res.status(403).json({ error: "Access denied. Admin or SuperAdmin only." })
     }
 
     if (!password) {

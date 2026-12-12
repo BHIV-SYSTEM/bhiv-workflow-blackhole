@@ -13,6 +13,7 @@ import { DashboardProvider } from "./context/DashboardContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import axios from "axios";
 import { API_URL, getAuthToken } from "./lib/api";
+import { isFloorManagerOrAbove, normalizeRole, ROLES } from "./lib/roles";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { Toaster as HotToaster } from "react-hot-toast";
@@ -24,6 +25,7 @@ const Dependencies = lazy(() => import("./pages/Dependencies"));
 const Departments = lazy(() => import("./pages/Departments"));
 const Optimization = lazy(() => import("./pages/Optimization"));
 const Settings = lazy(() => import("./pages/Settings"));
+const LandingPage = lazy(() => import("./pages/LandingPage"));
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
 const AuthCallback = lazy(() => import("./pages/AuthCallback"));
@@ -87,10 +89,10 @@ function PageLoader() {
 
 function AppContent() {
   const { user, loading } = useAuth();
-  // Case-insensitive: DBs seeded with lowercase "admin" are the same role.
-  const isAdmin = String(user?.role || "").trim().toLowerCase() === "admin";
-  const isProcurementAgent = user?.role === "Procurement Agent";
-  const isTester = user?.role === "Tester";
+  const normalizedRole = normalizeRole(user?.role);
+  const isAdmin = isFloorManagerOrAbove(user);
+  const isProcurementAgent = normalizedRole === ROLES.PROCUREMENT_AGENT;
+  const isTester = normalizedRole === ROLES.TESTER;
 
   const [recentReviews, setRecentReviews] = useState([]);
   const [hasNewReviews, setHasNewReviews] = useState(false);
@@ -191,6 +193,7 @@ function AppContent() {
             <Suspense fallback={<PageLoader />}>
               <Routes>
               {/* Public Routes */}
+              <Route path="/landing" element={<LandingPage />} />
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -198,20 +201,22 @@ function AppContent() {
               <Route path="/auth/callback" element={<AuthCallback />} />
               <Route path="/account-not-supported" element={<AccountNotSupported />} />
 
-              {/* Protected Routes */}
+              {/* Root Entry: Public Landing Page when logged out, Role Dashboard when signed in */}
               <Route
                 path="/"
                 element={
-                  isAdmin ? (
+                  loading ? (
+                    <PageLoader />
+                  ) : !user ? (
+                    <LandingPage />
+                  ) : isAdmin ? (
                     <Navigate to="/dashboard" replace />
                   ) : isProcurementAgent ? (
                     <Navigate to="/procurement-dashboard" replace />
                   ) : isTester ? (
                     <Navigate to="/tester-dashboard" replace />
                   ) : (
-                    <ProtectedRoute>
-                      <Navigate to="/userdashboard" replace />
-                    </ProtectedRoute>
+                    <Navigate to="/userdashboard" replace />
                   )
                 }
               />
@@ -267,7 +272,7 @@ function AppContent() {
                 <Route
                   path="/admindashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <AdminDashboard />
                     </ProtectedRoute>
                   }
@@ -349,7 +354,7 @@ function AppContent() {
                 <Route
                   path="/dependencies"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <Dependencies />
                     </ProtectedRoute>
                   }
@@ -357,7 +362,7 @@ function AppContent() {
                 <Route
                   path="/departments"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <Departments />
                     </ProtectedRoute>
                   }
@@ -365,7 +370,7 @@ function AppContent() {
                 <Route
                   path="/optimization"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <Optimization />
                     </ProtectedRoute>
                   }
@@ -401,7 +406,7 @@ function AppContent() {
                 <Route
                   path="/monitoring"
                   element={
-                    <ProtectedRoute allowedRoles={["Admin", "Manager"]}>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <EmployeeMonitoring />
                     </ProtectedRoute>
                   }
@@ -409,7 +414,7 @@ function AppContent() {
                 <Route
                   path="/admin-aims"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <AdminAimsView />
                     </ProtectedRoute>
                   }
@@ -417,7 +422,7 @@ function AppContent() {
                 <Route
                   path="/user-management"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <UserManagement />
                     </ProtectedRoute>
                   }
@@ -425,7 +430,7 @@ function AppContent() {
                 <Route
                   path="/admin/users"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <UserManagement />
                     </ProtectedRoute>
                   }
@@ -441,7 +446,7 @@ function AppContent() {
                 <Route
                   path="/admin/all-members-directory"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <AllMembersDirectory />
                     </ProtectedRoute>
                   }
@@ -450,7 +455,7 @@ function AppContent() {
                 <Route
                   path="/ems-dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin"]}>
                       <EMSDashboard />
                     </ProtectedRoute>
                   }
@@ -458,7 +463,7 @@ function AppContent() {
                 <Route
                   path="/procurement-dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Procurement Agent"]}>
                       <ProcurementDashboard />
                     </ProtectedRoute>
                   }
@@ -466,7 +471,7 @@ function AppContent() {
                 <Route
                   path="/attendance-dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <AttendanceDashboard />
                     </ProtectedRoute>
                   }
@@ -483,7 +488,7 @@ function AppContent() {
                 <Route
                   path="/biometric-salary-management"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <BiometricAttendanceDashboard />
                     </ProtectedRoute>
                   }
@@ -491,7 +496,7 @@ function AppContent() {
                 <Route
                   path="/enhanced-salary-dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <EnhancedSalaryDashboard />
                     </ProtectedRoute>
                   }
@@ -499,7 +504,7 @@ function AppContent() {
                 <Route
                   path="/biometric-attendance-dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <BiometricAttendanceDashboard />
                     </ProtectedRoute>
                   }
@@ -507,7 +512,7 @@ function AppContent() {
                 <Route
                   path="/new-salary-management/:userId?"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager", "Floor Manager"]}>
                       <NewSalaryManagement />
                     </ProtectedRoute>
                   }
@@ -515,7 +520,7 @@ function AppContent() {
                 <Route
                   path="/branch-management"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin"]}>
                       <BranchManagement />
                     </ProtectedRoute>
                   }
@@ -523,7 +528,7 @@ function AppContent() {
                 <Route
                   path="/projects"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <ProjectManagement />
                     </ProtectedRoute>
                   }
@@ -531,7 +536,7 @@ function AppContent() {
                 <Route
                   path="/projects/:id"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
                       <ProjectDetails />
                     </ProtectedRoute>
                   }

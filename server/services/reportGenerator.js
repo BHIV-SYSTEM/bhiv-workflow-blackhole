@@ -372,9 +372,9 @@ class ReportGenerator {
        .text('EXECUTIVE KPI SUMMARY', 35, doc.y);
 
     const boxY = doc.y + 6;
-    const boxWidth = 142;
+    const boxWidth = 116;
     const boxHeight = 54;
-    const gap = 15.5;
+    const gap = 15.2;
     const startX = 35;
 
     const summaryItems = [
@@ -384,12 +384,17 @@ class ReportGenerator {
         color: summary.productivityScore >= 80 ? '#10b981' : (summary.productivityScore >= 70 ? '#f59e0b' : '#ef4444')
       },
       {
-        label: 'Active Work Hours',
+        label: 'Total Active Hours',
         value: summary.activeHoursFormatted || `${summary.activeHours}h`,
         color: '#0284c7'
       },
       {
-        label: 'Idle Time',
+        label: 'Effective Active Time',
+        value: summary.effectiveActiveHoursFormatted || summary.activeHoursFormatted || `${summary.activeHours}h`,
+        color: '#0d9488'
+      },
+      {
+        label: 'Idle (After 1h Grace)',
         value: summary.idleTimeFormatted || '0h 0m',
         color: '#6366f1'
       },
@@ -414,13 +419,13 @@ class ReportGenerator {
 
       // Value
       doc.fillColor(item.color)
-         .fontSize(18)
+         .fontSize(15)
          .font('Helvetica-Bold')
-         .text(item.value, currentX, boxY + 10, { width: boxWidth, align: 'center' });
+         .text(item.value, currentX, boxY + 11, { width: boxWidth, align: 'center' });
 
       // Label
       doc.fillColor('#64748b')
-         .fontSize(8.5)
+         .fontSize(7.8)
          .font('Helvetica')
          .text(item.label, currentX, boxY + 34, { width: boxWidth, align: 'center' });
     });
@@ -493,10 +498,13 @@ class ReportGenerator {
         blockerMap.get(dStr),
         achievementMap.get(dStr)
       );
+      const effActiveSeconds = summary.effectiveActiveSeconds ?? summary.activeSeconds;
+      const countedIdleSeconds = summary.countedIdleSeconds ?? summary.totalIdleSeconds;
+
       const rating = summary.hasActivity
         ? computeQualitativeRating({
             ...goals,
-            activeSeconds: summary.activeSeconds,
+            activeSeconds: effActiveSeconds,
             avgProductivity: dayProductivity.score
           })
         : 0;
@@ -517,8 +525,11 @@ class ReportGenerator {
         performanceGroup: summary.hasActivity ? perf.label : 'No Activity',
         activeSeconds: summary.activeSeconds,
         activeHoursFormatted: summary.hasActivity ? formatActiveTime(summary.activeSeconds) : '-',
-        idleSeconds: summary.totalIdleSeconds,
-        idleTimeFormatted: summary.hasActivity ? formatActiveTime(summary.totalIdleSeconds) : '-',
+        effectiveActiveSeconds: effActiveSeconds,
+        effectiveActiveHoursFormatted: summary.hasActivity ? (summary.effectiveActiveHoursFormatted || formatActiveTime(effActiveSeconds)) : '-',
+        idleSeconds: countedIdleSeconds,
+        rawIdleSeconds: summary.totalIdleSeconds,
+        idleTimeFormatted: summary.hasActivity ? (summary.countedIdleTimeFormatted || formatActiveTime(countedIdleSeconds)) : '-',
         keystrokes: summary.totalKeystrokes,
         avgMouse: summary.avgMouseActivity,
         hasActivity: summary.hasActivity,
@@ -550,19 +561,20 @@ class ReportGenerator {
 
     const printTableHeader = (yPos) => {
       doc.rect(tableX, yPos, tableWidth, 22).fill('#1e293b');
-      doc.fillColor('#ffffff').fontSize(7.5).font('Helvetica-Bold');
-      doc.text('Date', tableX + 4, yPos + 7, { width: 52 });
-      doc.text('AIM', tableX + 58, yPos + 7, { width: 112 });
-      doc.text('Blocker', tableX + 172, yPos + 7, { width: 90 });
-      doc.text('Achievements', tableX + 264, yPos + 7, { width: 112 });
-      doc.text('Acts', tableX + 378, yPos + 7, { width: 32, align: 'center' });
-      doc.text('Prod', tableX + 412, yPos + 7, { width: 38, align: 'center' });
-      doc.text('Rating', tableX + 452, yPos + 7, { width: 36, align: 'center' });
-      doc.text('Active Hr', tableX + 490, yPos + 7, { width: 46, align: 'center' });
-      doc.text('Idle Time', tableX + 538, yPos + 7, { width: 46, align: 'center' });
-      doc.text('Keys', tableX + 586, yPos + 7, { width: 46, align: 'center' });
-      doc.text('Mouse', tableX + 634, yPos + 7, { width: 38, align: 'center' });
-      doc.text('Tier / Efficiency', tableX + 674, yPos + 7, { width: 94, align: 'right' });
+      doc.fillColor('#ffffff').fontSize(7.2).font('Helvetica-Bold');
+      doc.text('Date', tableX + 4, yPos + 7, { width: 48 });
+      doc.text('AIM', tableX + 54, yPos + 7, { width: 102 });
+      doc.text('Blocker', tableX + 158, yPos + 7, { width: 78 });
+      doc.text('Achievements', tableX + 238, yPos + 7, { width: 98 });
+      doc.text('Acts', tableX + 338, yPos + 7, { width: 28, align: 'center' });
+      doc.text('Prod', tableX + 368, yPos + 7, { width: 32, align: 'center' });
+      doc.text('Rating', tableX + 402, yPos + 7, { width: 32, align: 'center' });
+      doc.text('Total Act', tableX + 436, yPos + 7, { width: 44, align: 'center' });
+      doc.text('Effective', tableX + 482, yPos + 7, { width: 44, align: 'center' });
+      doc.text('Idle', tableX + 528, yPos + 7, { width: 40, align: 'center' });
+      doc.text('Keys', tableX + 570, yPos + 7, { width: 44, align: 'center' });
+      doc.text('Mouse', tableX + 616, yPos + 7, { width: 34, align: 'center' });
+      doc.text('Tier / Efficiency', tableX + 652, yPos + 7, { width: 116, align: 'right' });
       return yPos + 22;
     };
 
@@ -570,9 +582,9 @@ class ReportGenerator {
 
     dailyRows.forEach((row, idx) => {
       doc.fontSize(7).font('Helvetica');
-      const aimH = doc.heightOfString(row.aim, { width: 112 });
-      const blkH = doc.heightOfString(row.blocker, { width: 90 });
-      const achH = doc.heightOfString(row.achievement, { width: 112 });
+      const aimH = doc.heightOfString(row.aim, { width: 102 });
+      const blkH = doc.heightOfString(row.blocker, { width: 78 });
+      const achH = doc.heightOfString(row.achievement, { width: 98 });
       const rowHeight = Math.max(20, Math.ceil(Math.max(aimH, blkH, achH)) + 10);
 
       if (currentY + rowHeight > pageHeight - 35) {
@@ -597,50 +609,53 @@ class ReportGenerator {
       doc.rect(tableX, currentY + rowHeight - 1, tableWidth, 1).fill('#e2e8f0');
 
       doc.fontSize(7).font('Helvetica');
-      doc.fillColor('#0f172a').text(row.date, tableX + 4, currentY + 5, { width: 52 });
+      doc.fillColor('#0f172a').text(row.date, tableX + 4, currentY + 5, { width: 48 });
 
       if (row.allLogsMissing) {
         doc.fillColor('#991b1b').font('Helvetica-Bold');
       } else {
         doc.fillColor('#1e293b').font('Helvetica');
       }
-      doc.text(row.aim, tableX + 58, currentY + 5, { width: 112 });
-      doc.fillColor(row.allLogsMissing ? '#991b1b' : '#475569').text(row.blocker, tableX + 172, currentY + 5, { width: 90 });
-      doc.fillColor(row.allLogsMissing ? '#991b1b' : '#1e293b').text(row.achievement, tableX + 264, currentY + 5, { width: 112 });
+      doc.text(row.aim, tableX + 54, currentY + 5, { width: 102 });
+      doc.fillColor(row.allLogsMissing ? '#991b1b' : '#475569').text(row.blocker, tableX + 158, currentY + 5, { width: 78 });
+      doc.fillColor(row.allLogsMissing ? '#991b1b' : '#1e293b').text(row.achievement, tableX + 238, currentY + 5, { width: 98 });
 
-      doc.font('Helvetica').fillColor('#475569').text(count > 0 ? count.toString() : '-', tableX + 378, currentY + 5, { width: 32, align: 'center' });
+      doc.font('Helvetica').fillColor('#475569').text(count > 0 ? count.toString() : '-', tableX + 338, currentY + 5, { width: 28, align: 'center' });
       doc.fillColor(activeMetric ? row.effColor : '#94a3b8')
          .font(activeMetric ? 'Helvetica-Bold' : 'Helvetica')
-         .text(activeMetric ? `${row.avgProd}%` : '-', tableX + 412, currentY + 5, { width: 38, align: 'center' });
+         .text(activeMetric ? `${row.avgProd}%` : '-', tableX + 368, currentY + 5, { width: 32, align: 'center' });
 
       doc.fillColor('#0f172a').font('Helvetica-Bold')
-         .text(activeMetric ? `${Number(row.rating || 0).toFixed(1)}` : '-', tableX + 452, currentY + 5, { width: 36, align: 'center' });
+         .text(activeMetric ? `${Number(row.rating || 0).toFixed(1)}` : '-', tableX + 402, currentY + 5, { width: 32, align: 'center' });
 
       if (activeMetric && row.activeSeconds > 8 * 3600) {
-        doc.roundedRect(tableX + 492, currentY + 3, 42, 13, 3).fill('#6b21a8');
-        doc.fillColor('#ffffff').font('Helvetica-Bold').text(row.activeHoursFormatted, tableX + 490, currentY + 6, { width: 46, align: 'center' });
+        doc.roundedRect(tableX + 437, currentY + 3, 42, 13, 3).fill('#6b21a8');
+        doc.fillColor('#ffffff').font('Helvetica-Bold').text(row.activeHoursFormatted, tableX + 436, currentY + 6, { width: 44, align: 'center' });
       } else if (activeMetric && row.activeSeconds < 3600) {
-        doc.roundedRect(tableX + 492, currentY + 3, 42, 13, 3).fill('#7f1d1d');
-        doc.fillColor('#ffffff').font('Helvetica-Bold').text(row.activeHoursFormatted, tableX + 490, currentY + 6, { width: 46, align: 'center' });
+        doc.roundedRect(tableX + 437, currentY + 3, 42, 13, 3).fill('#7f1d1d');
+        doc.fillColor('#ffffff').font('Helvetica-Bold').text(row.activeHoursFormatted, tableX + 436, currentY + 6, { width: 44, align: 'center' });
       } else {
-        doc.fillColor('#0f172a').font('Helvetica').text(row.activeHoursFormatted, tableX + 490, currentY + 5, { width: 46, align: 'center' });
+        doc.fillColor('#0f172a').font('Helvetica').text(row.activeHoursFormatted, tableX + 436, currentY + 5, { width: 44, align: 'center' });
       }
 
+      doc.fillColor('#0f766e').font('Helvetica-Bold')
+         .text(row.effectiveActiveHoursFormatted || row.activeHoursFormatted || '-', tableX + 482, currentY + 5, { width: 44, align: 'center' });
+
       doc.fillColor('#475569').font('Helvetica')
-         .text(row.idleTimeFormatted || '-', tableX + 538, currentY + 5, { width: 46, align: 'center' });
+         .text(row.idleTimeFormatted || '-', tableX + 528, currentY + 5, { width: 40, align: 'center' });
 
       if (activeMetric && (!row.keystrokes || row.keystrokes <= 0)) {
-        doc.roundedRect(tableX + 590, currentY + 3, 38, 13, 3).fill('#1d4ed8');
-        doc.fillColor('#ffffff').font('Helvetica-Bold').text('-', tableX + 586, currentY + 6, { width: 46, align: 'center' });
+        doc.roundedRect(tableX + 573, currentY + 3, 38, 13, 3).fill('#1d4ed8');
+        doc.fillColor('#ffffff').font('Helvetica-Bold').text('-', tableX + 570, currentY + 6, { width: 44, align: 'center' });
       } else {
         doc.fillColor('#475569').font('Helvetica')
-           .text(row.keystrokes > 0 ? row.keystrokes.toLocaleString() : '-', tableX + 586, currentY + 5, { width: 46, align: 'center' });
+           .text(row.keystrokes > 0 ? row.keystrokes.toLocaleString() : '-', tableX + 570, currentY + 5, { width: 44, align: 'center' });
       }
 
       doc.fillColor('#475569')
-         .text(count > 0 ? `${row.avgMouse}%` : '-', tableX + 634, currentY + 5, { width: 38, align: 'center' });
+         .text(count > 0 ? `${row.avgMouse}%` : '-', tableX + 616, currentY + 5, { width: 34, align: 'center' });
       doc.fillColor(row.effColor).font('Helvetica-Bold')
-         .text(activeMetric ? `${row.eff}` : '-', tableX + 674, currentY + 5, { width: 94, align: 'right' });
+         .text(activeMetric ? `${row.eff}` : '-', tableX + 652, currentY + 5, { width: 116, align: 'right' });
 
       currentY += rowHeight;
     });
@@ -962,7 +977,9 @@ class ReportGenerator {
     const allDays = new Set([...activitiesByDay.keys(), ...sessionByDay.keys()]);
     let totalKeys = 0;
     let totalActiveSec = 0;
-    let totalIdleSec = 0;
+    let totalEffectiveActiveSec = 0;
+    let totalCountedIdleSec = 0;
+    let totalRawIdleSec = 0;
     let prodDaySum = 0;
     let legacyProdDaySum = 0;
     let prodDayCount = 0;
@@ -973,7 +990,9 @@ class ReportGenerator {
       const summary = summarizeActivitiesWithSession(dayLogs, daySession);
       totalKeys += summary.totalKeystrokes;
       totalActiveSec += summary.activeSeconds;
-      totalIdleSec += summary.totalIdleSeconds;
+      totalEffectiveActiveSec += summary.effectiveActiveSeconds ?? summary.activeSeconds;
+      totalCountedIdleSec += summary.countedIdleSeconds ?? summary.totalIdleSeconds;
+      totalRawIdleSec += summary.totalIdleSeconds;
       if (summary.hasActivity) {
         prodDaySum += dayProductivityFor(dayLogs).score;
         legacyProdDaySum += summary.legacyAvgProductivityScore;
@@ -986,7 +1005,9 @@ class ReportGenerator {
     const zone = classifyZone(avgProd, prodDayCount > 0);
     const activeHours = Math.round((totalActiveSec / 3600) * 10) / 10;
     const activeHoursFormatted = formatActiveTime(totalActiveSec);
-    const idleTimeFormatted = formatActiveTime(totalIdleSec);
+    const effectiveActiveHours = Math.round((totalEffectiveActiveSec / 3600) * 10) / 10;
+    const effectiveActiveHoursFormatted = formatActiveTime(totalEffectiveActiveSec);
+    const idleTimeFormatted = formatActiveTime(totalCountedIdleSec);
     const avgMouse = overallSummary.avgMouseActivity;
 
     return {
@@ -997,7 +1018,11 @@ class ReportGenerator {
       activeHours,
       activeHoursFormatted,
       activeSeconds: totalActiveSec,
-      idleSeconds: totalIdleSec,
+      effectiveActiveHours,
+      effectiveActiveHoursFormatted,
+      effectiveActiveSeconds: totalEffectiveActiveSec,
+      idleSeconds: totalCountedIdleSec,
+      rawIdleSeconds: totalRawIdleSec,
       idleTimeFormatted,
       totalKeystrokes: totalKeys,
       avgMouseActivity: avgMouse,
@@ -1159,8 +1184,8 @@ class ReportGenerator {
       const empIdFormatted = employee.employeeId || formatEmployeeId(employee.email) || 'N/A';
 
       csv += 'EXECUTIVE KPI SUMMARY\n';
-      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Active Hours,Total Keystrokes,Total Alerts\n';
-      csv += `"${empIdFormatted}","${employee.name}",${reportData.activities.length},${summary.productivityScore}%,${summary.activeHoursFormatted || `${summary.activeHours}h`},${summary.totalKeystrokes},${summary.violations}\n\n`;
+      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time (After 1h Grace),Total Keystrokes,Total Alerts\n';
+      csv += `"${empIdFormatted}","${employee.name}",${reportData.activities.length},${summary.productivityScore}%,${summary.activeHoursFormatted || `${summary.activeHours}h`},${summary.effectiveActiveHoursFormatted || summary.activeHoursFormatted || `${summary.activeHours}h`},${summary.idleTimeFormatted || '0h 0m'},${summary.totalKeystrokes},${summary.violations}\n\n`;
 
       const cleanField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -1168,7 +1193,7 @@ class ReportGenerator {
       };
 
       csv += 'DAILY PERFORMANCE BREAKDOWN\n';
-      csv += 'Employee ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Active Hours,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
+      csv += 'Employee ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
 
       const dailyRows = this.buildIndividualDailyRows(reportData);
       dailyRows.forEach(day => {
@@ -1177,7 +1202,7 @@ class ReportGenerator {
         const achievement = cleanField(day.achievement);
         const hasMetrics = day.activitiesCount > 0 || day.hasActivity;
 
-        csv += `"${empIdFormatted}","${day.date}","${aim}","${blocker}","${achievement}",${day.activitiesCount > 0 ? day.activitiesCount : '-'},"${hasMetrics ? `${day.avgProd}%` : '-'}","${day.activeHoursFormatted}",${day.keystrokes > 0 ? day.keystrokes : '-'},"${day.activitiesCount > 0 ? `${day.avgMouse}%` : '-'}","${hasMetrics ? day.eff : '-'}"\n`;
+        csv += `"${empIdFormatted}","${day.date}","${aim}","${blocker}","${achievement}",${day.activitiesCount > 0 ? day.activitiesCount : '-'},"${hasMetrics ? `${day.avgProd}%` : '-'}","${day.activeHoursFormatted}","${day.effectiveActiveHoursFormatted || day.activeHoursFormatted}","${day.idleTimeFormatted || '-'}",${day.keystrokes > 0 ? day.keystrokes : '-'},"${day.activitiesCount > 0 ? `${day.avgMouse}%` : '-'}","${hasMetrics ? day.eff : '-'}"\n`;
       });
       csv += '\n';
 
@@ -1382,7 +1407,9 @@ class ReportGenerator {
 
       let totalActivities = 0;
       let keystrokes = 0;
-      let totalIdleSec = 0;
+      let totalCountedIdleSec = 0;
+      let totalRawIdleSec = 0;
+      let totalActiveSec = 0;
       let effectiveActiveSec = 0;
       let prodDaySum = 0;
       let legacyProdDaySum = 0;
@@ -1400,8 +1427,10 @@ class ReportGenerator {
         workedDays++;
         totalActivities += dayMetrics.logCount;
         keystrokes += dayMetrics.totalKeystrokes;
-        totalIdleSec += dayMetrics.totalIdleSeconds;
-        effectiveActiveSec += dayMetrics.activeSeconds;
+        totalRawIdleSec += dayMetrics.totalIdleSeconds;
+        totalCountedIdleSec += dayMetrics.countedIdleSeconds ?? dayMetrics.totalIdleSeconds;
+        totalActiveSec += dayMetrics.activeSeconds;
+        effectiveActiveSec += dayMetrics.effectiveActiveSeconds ?? dayMetrics.activeSeconds;
         prodDaySum += dayProductivity.score;
         legacyProdDaySum += dayMetrics.legacyAvgProductivityScore;
         if (dayMetrics.avgMouseActivity > 0) {
@@ -1419,12 +1448,14 @@ class ReportGenerator {
       const alertsCount = empAlertsMap.get(idStr) || 0;
 
       const avgProd = workedDays > 0 ? Math.round(prodDaySum / workedDays) : 0;
-      const activeHoursDecimal = Math.round((effectiveActiveSec / 3600) * 10) / 10;
-      const activeHoursFormatted = formatActiveTime(effectiveActiveSec);
-      const idleTimeFormatted = formatActiveTime(totalIdleSec);
-      const idleTime = `${Math.floor(totalIdleSec / 60)}m`;
+      const activeHoursDecimal = Math.round((totalActiveSec / 3600) * 10) / 10;
+      const activeHoursFormatted = formatActiveTime(totalActiveSec);
+      const effectiveActiveHoursDecimal = Math.round((effectiveActiveSec / 3600) * 10) / 10;
+      const effectiveActiveHoursFormatted = formatActiveTime(effectiveActiveSec);
+      const idleTimeFormatted = formatActiveTime(totalCountedIdleSec);
+      const idleTime = `${Math.floor(totalCountedIdleSec / 60)}m`;
       const avgMouse = mouseDayCount > 0 ? Math.round(mouseDaySum / mouseDayCount) : 0;
-      const hasActivity = workedDays > 0 || effectiveActiveSec > 0;
+      const hasActivity = workedDays > 0 || totalActiveSec > 0;
 
       const avgZone = classifyZone(avgProd, hasActivity);
       const efficiency = efficiencyLabelForDay(avgProd, hasActivity);
@@ -1461,8 +1492,12 @@ class ReportGenerator {
         legacyAvgProductivity: workedDays > 0 ? Math.round(legacyProdDaySum / workedDays) : 0,
         activeHours: activeHoursDecimal,
         activeHoursFormatted,
-        activeSeconds: effectiveActiveSec,
-        idleSeconds: totalIdleSec,
+        activeSeconds: totalActiveSec,
+        effectiveActiveHours: effectiveActiveHoursDecimal,
+        effectiveActiveHoursFormatted,
+        effectiveActiveSeconds: effectiveActiveSec,
+        idleSeconds: totalCountedIdleSec,
+        rawIdleSeconds: totalRawIdleSec,
         idleTime,
         idleTimeFormatted,
         totalKeystrokes: keystrokes,
@@ -1496,6 +1531,7 @@ class ReportGenerator {
       ? Math.round((activeMembers.reduce((sum, m) => sum + (m.rating || 0), 0) / activeMembers.length) * 100) / 100
       : 0;
     const teamTotalHours = Math.round(members.reduce((sum, m) => sum + (m.activeSeconds / 3600), 0) * 10) / 10;
+    const teamTotalEffectiveHours = Math.round(members.reduce((sum, m) => sum + ((m.effectiveActiveSeconds ?? m.activeSeconds) / 3600), 0) * 10) / 10;
     const teamTotalKeystrokes = members.reduce((sum, m) => sum + m.totalKeystrokes, 0);
     const teamTotalIdleSeconds = members.reduce((sum, m) => sum + (m.idleSeconds || 0), 0);
 
@@ -1513,6 +1549,8 @@ class ReportGenerator {
         teamAvgRating,
         teamTotalHours,
         teamTotalHoursFormatted: formatActiveTime(members.reduce((sum, m) => sum + m.activeSeconds, 0)),
+        teamTotalEffectiveHours,
+        teamTotalEffectiveHoursFormatted: formatActiveTime(members.reduce((sum, m) => sum + (m.effectiveActiveSeconds ?? m.activeSeconds), 0)),
         teamTotalIdleHoursFormatted: formatActiveTime(teamTotalIdleSeconds),
         teamTotalKeystrokes,
         teamTotalAlerts,
@@ -1576,6 +1614,7 @@ class ReportGenerator {
         ? (rankedMembers.reduce((s, m) => s + Number(m.rating || 0), 0) / rankedMembers.length).toFixed(2)
         : '0.00';
       const totalActiveSecSum = rankedMembers.reduce((s, m) => s + Number(m.activeSeconds || 0), 0);
+      const totalEffectiveActiveSecSum = rankedMembers.reduce((s, m) => s + Number(m.effectiveActiveSeconds ?? m.activeSeconds ?? 0), 0);
       const totalIdleSecSum = rankedMembers.reduce((s, m) => s + Number(m.idleSeconds || 0), 0);
       const totalKeystrokesSum = rankedMembers.reduce((s, m) => s + Number(m.totalKeystrokes || 0), 0);
 
@@ -1596,13 +1635,13 @@ class ReportGenerator {
 
       doc.y = 100;
 
-      // Executive KPI Cards (5 aligned across 772pt)
+      // Executive KPI Cards (6 aligned across 772pt)
       doc.fontSize(11).font('Helvetica-Bold').fillColor('#0f172a').text('TEAM EXECUTIVE KPI SUMMARY', 35, doc.y);
 
       const boxY = doc.y + 6;
-      const boxWidth = 142;
+      const boxWidth = 116;
       const boxHeight = 52;
-      const gap = 15.5;
+      const gap = 15.2;
       const startX = 35;
 
       const kpiItems = [
@@ -1622,7 +1661,12 @@ class ReportGenerator {
           color: '#0284c7'
         },
         {
-          label: 'Total Idle Time',
+          label: 'Effective Active Time',
+          value: formatActiveTime(totalEffectiveActiveSecSum),
+          color: '#0d9488'
+        },
+        {
+          label: 'Idle (After 1h Grace)',
           value: formatActiveTime(totalIdleSecSum),
           color: '#6366f1'
         },
@@ -1636,8 +1680,8 @@ class ReportGenerator {
       kpiItems.forEach((item, index) => {
         const currentX = startX + index * (boxWidth + gap);
         doc.roundedRect(currentX, boxY, boxWidth, boxHeight, 6).fillAndStroke('#f8fafc', '#e2e8f0');
-        doc.fillColor(item.color).fontSize(16).font('Helvetica-Bold').text(item.value, currentX, boxY + 10, { width: boxWidth, align: 'center' });
-        doc.fillColor('#64748b').fontSize(8).font('Helvetica').text(item.label, currentX, boxY + 33, { width: boxWidth, align: 'center' });
+        doc.fillColor(item.color).fontSize(15).font('Helvetica-Bold').text(item.value, currentX, boxY + 10, { width: boxWidth, align: 'center' });
+        doc.fillColor('#64748b').fontSize(7.6).font('Helvetica').text(item.label, currentX, boxY + 33, { width: boxWidth, align: 'center' });
       });
 
       // Executive Tier & Highlight Breakdown Strip
@@ -1662,21 +1706,22 @@ class ReportGenerator {
 
       const printTableHeader = (yPos) => {
         doc.rect(tableX, yPos, tableWidth, 22).fill('#1e293b');
-        doc.fillColor('#ffffff').fontSize(7).font('Helvetica-Bold');
-        doc.text('#', tableX + 2, yPos + 7, { width: 20, align: 'center' });
-        doc.text('Emp ID', tableX + 24, yPos + 7, { width: 42 });
-        doc.text('Name', tableX + 68, yPos + 7, { width: 68 });
-        doc.text('AIMS', tableX + 138, yPos + 7, { width: 96 });
-        doc.text('Blockers', tableX + 236, yPos + 7, { width: 76 });
-        doc.text('Achievements', tableX + 314, yPos + 7, { width: 96 });
-        doc.text('Acts', tableX + 412, yPos + 7, { width: 28, align: 'center' });
-        doc.text('Prod', tableX + 442, yPos + 7, { width: 32, align: 'center' });
-        doc.text('Rating', tableX + 476, yPos + 7, { width: 32, align: 'center' });
-        doc.text('Active Hr', tableX + 510, yPos + 7, { width: 40, align: 'center' });
-        doc.text('Idle Time', tableX + 552, yPos + 7, { width: 38, align: 'center' });
-        doc.text('Keys', tableX + 592, yPos + 7, { width: 38, align: 'center' });
-        doc.text('Mouse', tableX + 632, yPos + 7, { width: 32, align: 'center' });
-        doc.text('Tier / Efficiency', tableX + 666, yPos + 7, { width: 102, align: 'right' });
+        doc.fillColor('#ffffff').fontSize(6.6).font('Helvetica-Bold');
+        doc.text('#', tableX + 2, yPos + 7, { width: 18, align: 'center' });
+        doc.text('Emp ID', tableX + 22, yPos + 7, { width: 40 });
+        doc.text('Name', tableX + 64, yPos + 7, { width: 62 });
+        doc.text('AIMS', tableX + 128, yPos + 7, { width: 86 });
+        doc.text('Blockers', tableX + 216, yPos + 7, { width: 66 });
+        doc.text('Achievements', tableX + 284, yPos + 7, { width: 86 });
+        doc.text('Acts', tableX + 372, yPos + 7, { width: 26, align: 'center' });
+        doc.text('Prod', tableX + 400, yPos + 7, { width: 30, align: 'center' });
+        doc.text('Rating', tableX + 432, yPos + 7, { width: 28, align: 'center' });
+        doc.text('Total Act', tableX + 462, yPos + 7, { width: 40, align: 'center' });
+        doc.text('Eff. Act', tableX + 504, yPos + 7, { width: 40, align: 'center' });
+        doc.text('Idle', tableX + 546, yPos + 7, { width: 36, align: 'center' });
+        doc.text('Keys', tableX + 584, yPos + 7, { width: 38, align: 'center' });
+        doc.text('Mouse', tableX + 624, yPos + 7, { width: 30, align: 'center' });
+        doc.text('Tier / Efficiency', tableX + 656, yPos + 7, { width: 112, align: 'right' });
         return yPos + 22;
       };
 
@@ -1687,10 +1732,10 @@ class ReportGenerator {
         const blockerText = m.blocker || 'NOT Mention';
         const achievementText = m.achievement || 'NOT Mention';
 
-        doc.fontSize(6.8).font('Helvetica');
-        const aimH = doc.heightOfString(aimText, { width: 96 });
-        const blkH = doc.heightOfString(blockerText, { width: 76 });
-        const achH = doc.heightOfString(achievementText, { width: 96 });
+        doc.fontSize(6.6).font('Helvetica');
+        const aimH = doc.heightOfString(aimText, { width: 86 });
+        const blkH = doc.heightOfString(blockerText, { width: 66 });
+        const achH = doc.heightOfString(achievementText, { width: 86 });
         const rowHeight = Math.max(20, Math.ceil(Math.max(aimH, blkH, achH)) + 9);
 
         if (currentY + rowHeight > pageHeight - 35) {
@@ -1715,72 +1760,76 @@ class ReportGenerator {
         doc.rect(tableX, currentY, tableWidth, rowHeight).fill(tierBg);
         doc.rect(tableX, currentY + rowHeight - 1, tableWidth, 1).fill('#cbd5e1');
 
-        doc.fontSize(6.8).font('Helvetica');
+        doc.fontSize(6.6).font('Helvetica');
 
         // 0. Rank
-        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(String(m.rank), tableX + 2, currentY + 5, { width: 20, align: 'center' });
+        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(String(m.rank), tableX + 2, currentY + 5, { width: 18, align: 'center' });
 
         // 1. Emp ID
-        doc.fillColor(isLowTier ? '#e2e8f0' : '#4338ca').font('Helvetica-Bold').text(m.employeeId || 'N/A', tableX + 24, currentY + 5, { width: 42, ellipsis: true });
+        doc.fillColor(isLowTier ? '#e2e8f0' : '#4338ca').font('Helvetica-Bold').text(m.employeeId || 'N/A', tableX + 22, currentY + 5, { width: 40, ellipsis: true });
 
         // 2. Name
-        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(m.name, tableX + 68, currentY + 5, { width: 68, ellipsis: true });
+        doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold').text(m.name, tableX + 64, currentY + 5, { width: 62, ellipsis: true });
 
         // 3. AIMS / Blockers / Achievements
         if (m.allLogsMissing) {
-          doc.rect(tableX + 136, currentY + 1, 276, rowHeight - 2).fill('#7f1d1d');
+          doc.rect(tableX + 126, currentY + 1, 246, rowHeight - 2).fill('#7f1d1d');
           doc.fillColor('#ffffff').font('Helvetica-Bold');
-          doc.text(aimText, tableX + 138, currentY + 5, { width: 96 });
-          doc.text(blockerText, tableX + 236, currentY + 5, { width: 76 });
-          doc.text(achievementText, tableX + 314, currentY + 5, { width: 96 });
+          doc.text(aimText, tableX + 128, currentY + 5, { width: 86 });
+          doc.text(blockerText, tableX + 216, currentY + 5, { width: 66 });
+          doc.text(achievementText, tableX + 284, currentY + 5, { width: 86 });
         } else {
-          doc.fillColor(isLowTier ? '#ffffff' : '#1e293b').font('Helvetica').text(aimText, tableX + 138, currentY + 5, { width: 96 });
-          doc.fillColor(isLowTier ? '#fde68a' : '#92400e').text(blockerText, tableX + 236, currentY + 5, { width: 76 });
-          doc.fillColor(isLowTier ? '#bbf7d0' : '#065f46').text(achievementText, tableX + 314, currentY + 5, { width: 96 });
+          doc.fillColor(isLowTier ? '#ffffff' : '#1e293b').font('Helvetica').text(aimText, tableX + 128, currentY + 5, { width: 86 });
+          doc.fillColor(isLowTier ? '#fde68a' : '#92400e').text(blockerText, tableX + 216, currentY + 5, { width: 66 });
+          doc.fillColor(isLowTier ? '#bbf7d0' : '#065f46').text(achievementText, tableX + 284, currentY + 5, { width: 86 });
         }
 
         // 4. Activities
-        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalActivities > 0 ? m.totalActivities.toString() : '0', tableX + 412, currentY + 5, { width: 28, align: 'center' });
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalActivities > 0 ? m.totalActivities.toString() : '0', tableX + 372, currentY + 5, { width: 26, align: 'center' });
 
         // 5. Productivity
         const hasMetrics = m.totalActivities > 0 || m.activeSeconds > 0;
         doc.fillColor(tierFont).font('Helvetica-Bold')
-           .text(hasMetrics ? `${m.avgProductivity}%` : '-', tableX + 442, currentY + 5, { width: 32, align: 'center' });
+           .text(hasMetrics ? `${m.avgProductivity}%` : '-', tableX + 400, currentY + 5, { width: 30, align: 'center' });
 
         // 6. Rating
         doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica-Bold')
-           .text(Number(m.rating || 0).toFixed(1), tableX + 476, currentY + 5, { width: 32, align: 'center' });
+           .text(Number(m.rating || 0).toFixed(1), tableX + 432, currentY + 5, { width: 28, align: 'center' });
 
-        // 7. Active Hour (>8h Purple, <1h Dark Red)
+        // 7. Total Active Hour (>8h Purple, <1h Dark Red)
         const activeText = hasMetrics ? (m.activeHoursFormatted || `${m.activeHours}h`) : '-';
         if (hasMetrics && m.activeSeconds > 8 * 3600) {
-          doc.roundedRect(tableX + 511, currentY + 3, 38, 13, 3).fill('#6b21a8');
-          doc.fillColor('#ffffff').font('Helvetica-Bold').text(activeText, tableX + 510, currentY + 6, { width: 40, align: 'center' });
+          doc.roundedRect(tableX + 463, currentY + 3, 38, 13, 3).fill('#6b21a8');
+          doc.fillColor('#ffffff').font('Helvetica-Bold').text(activeText, tableX + 462, currentY + 6, { width: 40, align: 'center' });
         } else if (hasMetrics && m.activeSeconds < 3600) {
-          doc.roundedRect(tableX + 511, currentY + 3, 38, 13, 3).fill('#7f1d1d');
-          doc.fillColor('#ffffff').font('Helvetica-Bold').text(activeText, tableX + 510, currentY + 6, { width: 40, align: 'center' });
+          doc.roundedRect(tableX + 463, currentY + 3, 38, 13, 3).fill('#7f1d1d');
+          doc.fillColor('#ffffff').font('Helvetica-Bold').text(activeText, tableX + 462, currentY + 6, { width: 40, align: 'center' });
         } else {
-          doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica').text(activeText, tableX + 510, currentY + 5, { width: 40, align: 'center' });
+          doc.fillColor(isLowTier ? '#ffffff' : '#0f172a').font('Helvetica').text(activeText, tableX + 462, currentY + 5, { width: 40, align: 'center' });
         }
 
-        // 8. Idle Time
+        // 8. Effective Active Time
+        const effectiveActiveText = hasMetrics ? (m.effectiveActiveHoursFormatted || activeText) : '-';
+        doc.fillColor(isLowTier ? '#bbf7d0' : '#0f766e').font('Helvetica-Bold').text(effectiveActiveText, tableX + 504, currentY + 5, { width: 40, align: 'center' });
+
+        // 9. Idle Time (after 1h daily grace)
         const idleText = (m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-';
-        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(idleText, tableX + 552, currentY + 5, { width: 38, align: 'center' });
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(idleText, tableX + 546, currentY + 5, { width: 36, align: 'center' });
 
-        // 9. Key Strokes (Blue highlight if missing)
+        // 10. Key Strokes (Blue highlight if missing)
         if (!m.totalKeystrokes || m.totalKeystrokes <= 0) {
-          doc.roundedRect(tableX + 594, currentY + 3, 34, 13, 3).fill('#1d4ed8');
-          doc.fillColor('#ffffff').font('Helvetica-Bold').text('-', tableX + 592, currentY + 6, { width: 38, align: 'center' });
+          doc.roundedRect(tableX + 586, currentY + 3, 34, 13, 3).fill('#1d4ed8');
+          doc.fillColor('#ffffff').font('Helvetica-Bold').text('-', tableX + 584, currentY + 6, { width: 38, align: 'center' });
         } else {
-          doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalKeystrokes.toLocaleString(), tableX + 592, currentY + 5, { width: 38, align: 'center' });
+          doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(m.totalKeystrokes.toLocaleString(), tableX + 584, currentY + 5, { width: 38, align: 'center' });
         }
 
-        // 10. Mouse Score
-        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').text(`${m.avgMouse || 0}%`, tableX + 632, currentY + 5, { width: 32, align: 'center' });
+        // 11. Mouse Score
+        doc.fillColor(isLowTier ? '#f8fafc' : '#334155').text(`${m.avgMouse || 0}%`, tableX + 624, currentY + 5, { width: 30, align: 'center' });
 
-        // 11. Performance Group / Efficiency
+        // 12. Performance Group / Efficiency
         doc.fillColor(tierFont).font('Helvetica-Bold')
-           .text(`${m.performanceGroup} (${dateDisplay})`, tableX + 666, currentY + 5, { width: 102, align: 'right', ellipsis: true });
+           .text(`${m.performanceGroup} (${dateDisplay})`, tableX + 656, currentY + 5, { width: 112, align: 'right', ellipsis: true });
 
         currentY += rowHeight;
       });
@@ -1942,7 +1991,7 @@ class ReportGenerator {
       const eMonth = String(eDate.getMonth() + 1).padStart(2, '0');
       const dateDisplay = isSameDay ? `${sDay}/${sMonth}` : `${sDay}/${sMonth} - ${eDay}/${eMonth}`;
 
-      let csv = 'Rank,Emp ID,Name,Date,Activities,Productivity (%),Rating,Active Hour,Idle Time,Key Strokes,Mouse Score,Efficiency,AIMS,BLOCKERS/ERRORS,ACHIEVEMENTS,Combined Score,Performance Group\n';
+      let csv = 'Rank,Emp ID,Name,Date,Activities,Productivity (%),Rating,Total Active Hour,Effective Active Time,Idle Time,Key Strokes,Mouse Score,Efficiency,AIMS,BLOCKERS/ERRORS,ACHIEVEMENTS,Combined Score,Performance Group\n';
 
       const cleanField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -1959,13 +2008,14 @@ class ReportGenerator {
         const prod = `${m.avgProductivity || 0}%`;
         const rating = Number(m.rating || 0).toFixed(1);
         const hours = (m.totalActivities > 0 || m.activeSeconds > 0) ? (m.activeHoursFormatted || `${m.activeHours}h`) : '-';
+        const effHours = (m.totalActivities > 0 || m.activeSeconds > 0) ? (m.effectiveActiveHoursFormatted || hours) : '-';
         const idle = (m.idleSeconds > 0 || m.totalActivities > 0 || m.activeSeconds > 0) ? (m.idleTimeFormatted || '0h 0m') : '-';
         const keys = m.totalKeystrokes > 0 ? m.totalKeystrokes : '-';
         const mouse = `${m.avgMouse || 0}%`;
         const eff = m.efficiency === 'No Activity' ? '-' : m.efficiency;
         const combined = Number(m.combinedScore || 0).toFixed(4);
         const group = cleanField(m.performanceGroup);
-        csv += `${m.rank},"${empId}","${name}","${dateDisplay}",${acts},"${prod}",${rating},"${hours}","${idle}","${keys}","${mouse}","${eff}","${aim}","${blocker}","${achievement}",${combined},"${group}"\n`;
+        csv += `${m.rank},"${empId}","${name}","${dateDisplay}",${acts},"${prod}",${rating},"${hours}","${effHours}","${idle}","${keys}","${mouse}","${eff}","${aim}","${blocker}","${achievement}",${combined},"${group}"\n`;
       });
 
       const filename = `team_export_${Date.now()}.csv`;
