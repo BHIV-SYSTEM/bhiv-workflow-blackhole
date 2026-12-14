@@ -70,6 +70,14 @@ const DEFAULT_APP_RULES = [
   { pattern: 'mysql', field: 'app', category: 'FOCUS', label: 'MySQL' },
   { pattern: 'pgadmin', field: 'app', category: 'FOCUS', label: 'pgAdmin' },
   { pattern: 'jupyter', field: 'app', category: 'FOCUS', label: 'Jupyter' },
+  // Additional tools the user wants shown as FOCUS (green) in the workday timeline.
+  { pattern: 'anti gravity', field: 'app', category: 'FOCUS', label: 'Anti Gravity' },
+  { pattern: 'cairo', field: 'app', category: 'FOCUS', label: 'Cairo' },
+  { pattern: 'kiro', field: 'app', category: 'FOCUS', label: 'Kiro' },
+  { pattern: 'premiere pro', field: 'app', category: 'FOCUS', label: 'Premiere Pro' },
+  { pattern: 'after effects', field: 'app', category: 'FOCUS', label: 'After Effects' },
+  { pattern: 'blender', field: 'app', category: 'FOCUS', label: 'Blender' },
+  { pattern: 'adobe pdf', field: 'app', category: 'FOCUS', label: 'Adobe PDF' },
 
   // Documentation / planning.
   { pattern: 'notion', field: 'app', category: 'DOCUMENTATION', label: 'Notion' },
