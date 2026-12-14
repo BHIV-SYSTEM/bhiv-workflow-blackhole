@@ -18,7 +18,6 @@ const HoursManagement = ({ selectedUserId }) => {
   const isAdmin = user?.role === 'Admin';
   
   const [allUsersHours, setAllUsersHours] = useState([]);
-  const [cumulativeTotal, setCumulativeTotal] = useState(0);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [statusTab, setStatusTab] = useState('active');
@@ -79,7 +78,6 @@ const HoursManagement = ({ selectedUserId }) => {
         
         const sortedUsers = sortBySurname(users);
         setAllUsersHours(sortedUsers);
-        setCumulativeTotal(totalHours);
         
         if (users.length === 0) {
           toast({
@@ -100,7 +98,6 @@ const HoursManagement = ({ selectedUserId }) => {
         variant: 'destructive'
       });
       setAllUsersHours([]);
-      setCumulativeTotal(0);
     } finally {
       setLoading(false);
     }
@@ -210,12 +207,12 @@ const HoursManagement = ({ selectedUserId }) => {
                   Total Cumulative Hours ({statusTab === 'active' ? 'Active Users' : statusTab === 'exited' ? 'Exited Users' : 'All Users'})
                 </p>
                 <p className="text-3xl font-bold text-foreground mt-1">
-                  {filteredUsersHours.reduce((sum, u) => sum + (u.cumulativeHours || 0), 0).toFixed(2)} hrs
+                  {filteredUsersHours.reduce((sum, u) => sum + (Number(u.cumulativeHours) || 0), 0).toFixed(2)} hrs
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
                   Payable after 1h idle free/day:{' '}
                   <span className="font-semibold text-teal-600 dark:text-teal-400">
-                    {filteredUsersHours.reduce((sum, u) => sum + (u.actualHours ?? u.cumulativeHours ?? 0), 0).toFixed(2)} hrs
+                    {filteredUsersHours.reduce((sum, u) => sum + (Number(u.actualHours) || 0), 0).toFixed(2)} hrs
                   </span>
                 </p>
               </div>
@@ -293,10 +290,10 @@ const HoursManagement = ({ selectedUserId }) => {
                       {user.totalDays}
                     </TableCell>
                     <TableCell className="text-right font-semibold text-primary">
-                      {user.cumulativeHours.toFixed(2)} hrs
+                      {(Number(user.cumulativeHours) || 0).toFixed(2)} hrs
                     </TableCell>
                     <TableCell className="text-right font-semibold text-teal-600 dark:text-teal-400">
-                      {(user.actualHours ?? user.cumulativeHours ?? 0).toFixed(2)} hrs
+                      {(Number(user.actualHours) || 0).toFixed(2)} hrs
                       {(user.idleDeductionHours || 0) > 0 && (
                         <div className="text-[11px] font-normal text-rose-600 dark:text-rose-400">
                           −{user.idleDeductionHours.toFixed(2)}h idle
