@@ -1,17 +1,34 @@
 import axios from 'axios';
-import { API_URL } from './api';
+import { API_URL, getAuthToken } from './api';
 
 /**
  * User Search and Details API Functions
  */
 
+// Send the same credentials as fetchAPI so protected routes
+// (GET /api/users/:id requires auth) stop answering 401 to the search modal.
+const authHeaders = () => {
+  const token = getAuthToken();
+  let branch = null;
+  try {
+    branch = localStorage.getItem('selectedBranch');
+  } catch (e) {
+    branch = null;
+  }
+  return {
+    ...(token && { 'x-auth-token': token, Authorization: `Bearer ${token}` }),
+    ...(branch && branch !== 'all' && { 'x-branch': branch }),
+  };
+};
+
 // Search users with query
 export const searchUsers = async (query) => {
   try {
     const response = await axios.get(`${API_URL}/users/search`, {
-      params: { q: query }
+      params: { q: query },
+      headers: authHeaders(),
     });
-    return response.data;
+    return Array.isArray(response.data) ? response.data : [];
   } catch (error) {
     console.error('Error searching users:', error);
     return [];
@@ -21,8 +38,10 @@ export const searchUsers = async (query) => {
 // Get detailed user information
 export const getUserDetails = async (userId) => {
   try {
-    const response = await axios.get(`${API_URL}/users/${userId}`);
-    return response.data;
+    const response = await axios.get(`${API_URL}/users/${userId}`, {
+      headers: authHeaders(),
+    });
+    return response.data || null;
   } catch (error) {
     console.error('Error fetching user details:', error);
     return null;
@@ -32,62 +51,14 @@ export const getUserDetails = async (userId) => {
 // Get user's tasks
 export const getUserTasks = async (userId) => {
   try {
-    const response = await axios.get(`${API_URL}/users/${userId}/tasks`);
-    return response.data;
+    const response = await axios.get(`${API_URL}/users/${userId}/tasks`, {
+      headers: authHeaders(),
+    });
+    return Array.isArray(response.data) ? response.data : [];
   } catch (error) {
     console.error('Error fetching user tasks:', error);
-    
-    // Mock task data
-    return [
-      {
-        _id: '1',
-        title: 'API Integration for User Management',
-        status: 'Completed',
-        priority: 'High',
-        dueDate: '2024-01-15',
-        completedDate: '2024-01-15',
-        department: { name: 'Engineering' },
-        progress: 100
-      },
-      {
-        _id: '2',
-        title: 'Database Schema Optimization',
-        status: 'In Progress',
-        priority: 'Medium',
-        dueDate: '2024-01-20',
-        department: { name: 'Engineering' },
-        progress: 65
-      },
-      {
-        _id: '3',
-        title: 'Code Review for Authentication Module',
-        status: 'Pending',
-        priority: 'Low',
-        dueDate: '2024-01-25',
-        department: { name: 'Engineering' },
-        progress: 0
-      },
-      {
-        _id: '4',
-        title: 'Frontend Component Library',
-        status: 'Completed',
-        priority: 'Medium',
-        dueDate: '2024-01-10',
-        completedDate: '2024-01-10',
-        department: { name: 'Engineering' },
-        progress: 100
-      },
-      {
-        _id: '5',
-        title: 'Performance Optimization',
-        status: 'Completed',
-        priority: 'High',
-        dueDate: '2024-01-05',
-        completedDate: '2024-01-05',
-        department: { name: 'Engineering' },
-        progress: 100
-      }
-    ];
+    // No mock tasks: an empty list is shown instead of invented data.
+    return [];
   }
 };
 

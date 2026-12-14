@@ -40,6 +40,10 @@ const Aim = require('../models/Aim');
 const AuditLog = require('../models/AuditLog');
 const TrinetraConfig = require('../models/TrinetraConfig');
 const engine = require('../services/trinetraEngine');
+const {
+  checkScreenshotPolicy,
+  screenshotExclusionPatterns
+} = require('../utils/screenshotPolicy');
 // Loaded as a model, not just a side-effect import: department names are joined
 // by hand below (see attachDepartments).
 const Department = require('../models/Department');
@@ -106,6 +110,25 @@ function requireAdmin(req, res, next) {
 
 function isValidObjectId(value) {
   return !!value && mongoose.Types.ObjectId.isValid(String(value));
+}
+
+/**
+ * Merge the static/admin blocked-title patterns with the ranked whitelist
+ * exclusion needles (WhatsApp, Gmail, Google Photos, Google Drive, …).
+ * Deduped case-insensitively; empty/short needles are dropped.
+ */
+function mergeBlockedPatterns(...groups) {
+  const seen = new Set();
+  const merged = [];
+  for (const group of groups) {
+    for (const pattern of group || []) {
+      const needle = String(pattern || '').trim().toLowerCase();
+      if (needle.length < 3 || seen.has(needle)) continue;
+      seen.add(needle);
+      merged.push(needle);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -415,7 +438,14 @@ router.get('/agent/config', auth, async (req, res) => {
         max_windows_per_capture: screenshot.max_windows_per_capture || 5,
         jpeg_quality: screenshot.jpeg_quality,
         max_upload_bytes: screenshot.max_upload_bytes,
-        blocked_title_patterns: screenshot.blocked_title_patterns || []
+        // Union of the static privacy patterns, the admin-configured title
+        // patterns, and the ranked whitelist exclusions (WhatsApp, Gmail,
+        // Google Photos, Google Drive, …) so the agent refuses to photograph
+        // them on the device as well as on ingest.
+        blocked_title_patterns: mergeBlockedPatterns(
+          screenshot.blocked_title_patterns || [],
+          await screenshotExclusionPatterns()
+        )
       }
     });
   } catch (error) {
@@ -539,6 +569,21 @@ router.post('/agent/screenshot', auth, async (req, res) => {
         stored: false,
         skipped: 'privacy_blocked',
         message: 'Window matched a blocked/privacy title pattern; capture discarded'
+      });
+    }
+
+    // Ranked whitelist exclusion — admin-configurable "Screenshot policy:
+    // Never" entries (priority 1 = highest). Checked after the static privacy
+    // patterns so the two layers compose: a matching entry discards the
+    // capture no matter which layer found it first.
+    const whitelistDecision = await checkScreenshotPolicy(activeApp, windowTitle);
+    if (whitelistDecision.blocked) {
+      return res.status(202).json({
+        success: true,
+        stored: false,
+        skipped: 'whitelist_blocked',
+        matched_entry: whitelistDecision.rule ? whitelistDecision.rule.label : null,
+        message: 'Window matched a never-capture whitelist entry; capture discarded'
       });
     }
 

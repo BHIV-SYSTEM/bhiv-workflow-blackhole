@@ -20,7 +20,9 @@ import {
   Download,
   Upload,
   Brain,
-  Clock
+  Clock,
+  Camera,
+  ArrowUpDown
 } from 'lucide-react';
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
@@ -45,6 +47,8 @@ export function WhitelistManager() {
     category: 'work_related',
     description: '',
     trustLevel: 'high',
+    screenshotPolicy: 'auto',
+    priority: 100,
     intelligentMonitoring: {
       enabled: true,
       screenshotOnViolation: false,
@@ -111,6 +115,16 @@ export function WhitelistManager() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (!formData.domain.trim() && !formData.applicationName.trim() && !formData.applicationExecutable.trim()) {
+      toast({
+        title: 'Missing target',
+        description: 'Provide a domain or an application name / executable.',
+        type: 'destructive'
+      });
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -121,6 +135,8 @@ export function WhitelistManager() {
         category: formData.category,
         description: formData.description,
         trustLevel: formData.trustLevel,
+        screenshotPolicy: formData.screenshotPolicy,
+        priority: Number(formData.priority),
         intelligentMonitoring: formData.intelligentMonitoring,
         timeRestrictions: formData.timeRestrictions.allowedHours.start ? formData.timeRestrictions : undefined,
         usageLimits: formData.usageLimits.maxDailyMinutes ? formData.usageLimits : undefined
@@ -170,6 +186,8 @@ export function WhitelistManager() {
       category: 'work_related',
       description: '',
       trustLevel: 'high',
+      screenshotPolicy: 'auto',
+      priority: 100,
       intelligentMonitoring: {
         enabled: true,
         screenshotOnViolation: false,
@@ -192,12 +210,14 @@ export function WhitelistManager() {
   const handleEdit = (entry) => {
     setEditingEntry(entry);
     setFormData({
-      domain: entry.domain,
+      domain: entry.domain || '',
       applicationName: entry.application_name || '',
       applicationExecutable: entry.application_executable || '',
-      category: entry.category,
-      description: entry.description,
-      trustLevel: entry.trust_level || 'high',
+      category: entry.category || 'other',
+      description: entry.description || '',
+      trustLevel: entry.trust_level || 'medium',
+      screenshotPolicy: entry.screenshot_policy || 'auto',
+      priority: Number.isFinite(Number(entry.priority)) ? Number(entry.priority) : 100,
       intelligentMonitoring: entry.intelligent_monitoring || {
         enabled: true,
         screenshotOnViolation: false,
@@ -241,10 +261,15 @@ export function WhitelistManager() {
   };
 
   const filteredWhitelist = whitelist.filter(entry => {
-    const matchesSearch = entry.domain.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         entry.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         (entry.application_name && entry.application_name.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesSearch;
+    const haystack = [
+      entry.domain,
+      entry.description,
+      entry.application_name,
+      entry.application_executable
+    ]
+      .map((value) => String(value || '').toLowerCase())
+      .join(' ');
+    return haystack.includes(searchQuery.toLowerCase());
   });
 
   const getTrustLevelColor = (level) => {
@@ -265,6 +290,11 @@ export function WhitelistManager() {
             <Shield className="h-5 w-5 text-primary" />
             Website & Application Whitelist
           </CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Entries with <span className="font-medium text-rose-500">Screenshot policy: Never</span> are
+            never captured — web tab or desktop app. Priority 1 is evaluated first when entries overlap.
+            WhatsApp, Gmail, Google Photos and Google Drive are seeded as protected by default.
+          </p>
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Search and Filters */}
@@ -323,14 +353,16 @@ export function WhitelistManager() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="text-sm font-medium text-foreground mb-2 block">
-                        Domain/Website URL *
+                        Domain/Website URL
                       </label>
                       <Input
                         placeholder="example.com or https://example.com"
                         value={formData.domain}
                         onChange={(e) => setFormData({...formData, domain: e.target.value})}
-                        required
                       />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Optional — provide a domain or an application name (or both).
+                      </p>
                     </div>
                     
                     <div>
@@ -392,6 +424,51 @@ export function WhitelistManager() {
                       required
                       rows={3}
                     />
+                  </div>
+
+                  {/* Screenshot policy + priority rank */}
+                  <div className="space-y-3 p-4 border rounded-lg">
+                    <h4 className="font-medium text-foreground flex items-center gap-2">
+                      <Camera className="h-4 w-4" />
+                      Screenshot Policy
+                    </h4>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-sm font-medium text-foreground mb-2 block">
+                          Screenshot policy
+                        </label>
+                        <Select value={formData.screenshotPolicy} onValueChange={(value) => setFormData({...formData, screenshotPolicy: value})}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select policy" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="never">Never — never captured</SelectItem>
+                            <SelectItem value="auto">Auto — AI/heuristic decides</SelectItem>
+                            <SelectItem value="always">Always — always eligible</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          &quot;Never&quot; applies to the web version and the desktop app, on every monitor.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="text-sm font-medium text-foreground mb-2 block">
+                          Priority rank
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={formData.priority}
+                          onChange={(e) => setFormData({...formData, priority: e.target.value})}
+                        />
+                        <p className="text-xs text-muted-foreground mt-1">
+                          1 = highest. When several entries match one window, the lowest rank wins.
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Intelligent Monitoring Settings */}
@@ -486,18 +563,32 @@ export function WhitelistManager() {
                 <div key={entry._id} className="p-4 border rounded-lg neo-card">
                   <div className="flex items-start justify-between">
                     <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-2">
-                        <h4 className="font-semibold text-foreground">{entry.domain}</h4>
-                        <Badge variant="outline">{entry.category.replace('_', ' ')}</Badge>
+                      <div className="flex items-center gap-2 mb-2 flex-wrap">
+                        <h4 className="font-semibold text-foreground">
+                          {entry.domain || entry.application_name || 'Untitled entry'}
+                        </h4>
+                        <Badge variant="outline">{String(entry.category || 'general').replace('_', ' ')}</Badge>
                         <Badge className={getTrustLevelColor(entry.trust_level)}>
-                          {entry.trust_level} trust
+                          {entry.trust_level || 'medium'} trust
                         </Badge>
+                        {entry.screenshot_policy === 'never' && (
+                          <Badge className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/40">
+                            <Camera className="h-3 w-3 mr-1" />
+                            Screenshot: Never
+                          </Badge>
+                        )}
+                        {Number.isFinite(Number(entry.priority)) && (
+                          <Badge variant="outline" className="gap-1">
+                            <ArrowUpDown className="h-3 w-3" />
+                            Priority {Number(entry.priority)}
+                          </Badge>
+                        )}
                         {entry.intelligent_monitoring?.aiAnalysisEnabled && (
                           <Brain className="h-4 w-4 text-primary" />
                         )}
                       </div>
                       
-                      <p className="text-sm text-muted-foreground mb-2">{entry.description}</p>
+                      <p className="text-sm text-muted-foreground mb-2">{entry.description || '—'}</p>
                       
                       {entry.application_name && (
                         <div className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -533,7 +624,8 @@ export function WhitelistManager() {
               <Shield className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
               <h3 className="text-lg font-semibold text-foreground mb-2">No Whitelist Entries</h3>
               <p className="text-muted-foreground">
-                Add websites and applications to the whitelist to allow employee access without monitoring.
+                Add applications or websites with a &quot;Never&quot; screenshot policy to stop them
+                being captured — WhatsApp, Gmail, Google Photos and Google Drive are protected by default.
               </p>
             </div>
           )}

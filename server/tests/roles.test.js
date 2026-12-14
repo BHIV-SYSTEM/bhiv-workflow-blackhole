@@ -1,6 +1,7 @@
 "use strict";
 
-const test = require("node:test");
+// Jest provides the global `test`; requiring node:test here would register
+// the cases outside Jest and they would never run (or fail silently).
 const assert = require("node:assert/strict");
 
 const {

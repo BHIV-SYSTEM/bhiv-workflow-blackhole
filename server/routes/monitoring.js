@@ -5,6 +5,11 @@ const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 const { isFloorManagerOrAbove } = require('../utils/roles');
+const WebsiteWhitelist = require('../models/WebsiteWhitelist');
+const {
+  invalidateScreenshotPolicyCache,
+  ensureDefaultScreenshotExclusions
+} = require('../utils/screenshotPolicy');
 const User = require('../models/User');
 const Department = require('../models/Department');
 const EmployeeActivity = require('../models/EmployeeActivity');
@@ -18,6 +23,7 @@ const intelligentScreenCapture = require('../services/intelligentScreenCapture')
 const groqAIService = require('../services/groqAIService');
 const reportGenerator = require('../services/reportGenerator');
 const { formatEmployeeId } = require('../utils/employeeId');
+const escapeRegex = require('../utils/escapeRegex');
 const {
   getDailyProgressWindow,
   findDailyProgressStatus,
@@ -226,6 +232,120 @@ router.use('/team-summary', floorManagerOrAboveAuth);
 router.use('/status/all', floorManagerOrAboveAuth);
 router.use('/reports/team/summary', floorManagerOrAboveAuth);
 router.use('/daily-summary', floorManagerOrAboveAuth);
+
+// ============================================================================
+// Whitelist / screenshot-exclusion policy
+//
+// Restored under Monitoring V2: the old URL-whitelist endpoints were excised
+// because browsing history is no longer tracked. What this CRUD manages is the
+// *application* whitelist that decides which foreground windows are never
+// screenshotted (WhatsApp, Gmail, Google Photos, Google Drive, …), with a
+// priority rank so overlapping entries resolve deterministically (1 = highest).
+//
+// Reads: any authenticated user of the monitoring console.
+// Writes: Floor Manager and above.
+// ============================================================================
+const { whitelistFieldsFromBody } = require('../utils/whitelistFields');
+
+// GET /api/monitoring/whitelist — list entries ranked by priority.
+router.get('/whitelist', async (req, res) => {
+  try {
+    // Guarantee the protected defaults exist on a fresh deployment (no-op after
+    // the first successful run of this process).
+    try {
+      await ensureDefaultScreenshotExclusions();
+    } catch (seedError) {
+      console.warn('[whitelist] default screenshot exclusions not ensured:', seedError.message);
+    }
+
+    const { status, category } = req.query;
+    const filter = {};
+    if (status && status !== 'all') filter.approval_status = status;
+    if (category && category !== 'all') filter.category = category;
+
+    const whitelist = await WebsiteWhitelist.find(filter)
+      .sort({ priority: 1, createdAt: 1 })
+      .lean();
+
+    res.json({ success: true, whitelist });
+  } catch (error) {
+    console.error('Error fetching whitelist:', error);
+    res.status(500).json({ success: false, error: 'Failed to fetch whitelist' });
+  }
+});
+
+// POST /api/monitoring/whitelist — create an entry (Floor Manager and above).
+router.post('/whitelist', floorManagerOrAboveAuth, async (req, res) => {
+  try {
+    const fields = whitelistFieldsFromBody(req.body || {});
+
+    if (!fields.domain && !fields.application_name && !fields.application_executable) {
+      return res.status(400).json({
+        success: false,
+        error: 'Provide a domain or an application name / executable to whitelist'
+      });
+    }
+
+    const entry = await WebsiteWhitelist.create({
+      ...fields,
+      approval_status: 'approved',
+      added_by: req.user.id,
+      approved_by: req.user.id
+    });
+
+    invalidateScreenshotPolicyCache();
+
+    res.status(201).json({ success: true, entry });
+  } catch (error) {
+    console.error('Error creating whitelist entry:', error);
+    res.status(500).json({ success: false, error: 'Failed to create whitelist entry' });
+  }
+});
+
+// PUT /api/monitoring/whitelist/:id — partial update (Floor Manager and above).
+router.put('/whitelist/:id', floorManagerOrAboveAuth, async (req, res) => {
+  try {
+    if (!require('mongoose').Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(404).json({ success: false, error: 'Whitelist entry not found' });
+    }
+    const entry = await WebsiteWhitelist.findById(req.params.id);
+    if (!entry) {
+      return res.status(404).json({ success: false, error: 'Whitelist entry not found' });
+    }
+
+    const fields = whitelistFieldsFromBody(req.body || {}, { partial: true });
+    Object.assign(entry, fields);
+
+    await entry.save();
+
+    invalidateScreenshotPolicyCache();
+    res.json({ success: true, entry });
+  } catch (error) {
+    console.error('Error updating whitelist entry:', error);
+    res.status(500).json({ success: false, error: 'Failed to update whitelist entry' });
+  }
+});
+
+// DELETE /api/monitoring/whitelist/:id (Floor Manager and above).
+router.delete('/whitelist/:id', floorManagerOrAboveAuth, async (req, res) => {
+  try {
+    if (!require('mongoose').Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(404).json({ success: false, error: 'Whitelist entry not found' });
+    }
+    const entry = await WebsiteWhitelist.findByIdAndDelete(req.params.id);
+    if (!entry) {
+      return res.status(404).json({ success: false, error: 'Whitelist entry not found' });
+    }
+
+    invalidateScreenshotPolicyCache();
+
+    res.json({ success: true, message: 'Whitelist entry deleted' });
+  } catch (error) {
+    console.error('Error deleting whitelist entry:', error);
+    res.status(500).json({ success: false, error: 'Failed to delete whitelist entry' });
+  }
+});
+
 
 // Start monitoring session for an employee
 router.post('/start/:employeeId', async (req, res) => {
@@ -1750,9 +1870,10 @@ router.get('/team-summary', async (req, res) => {
     }
 
     if (search) {
+      const safeSearch = escapeRegex(search);
       userQuery.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } }
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 

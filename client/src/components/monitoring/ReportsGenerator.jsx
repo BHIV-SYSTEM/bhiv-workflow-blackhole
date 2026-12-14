@@ -399,11 +399,11 @@ export function ReportsGenerator({
       const empIdFormatted = activeEmployee.employeeId || formatEmployeeId(activeEmployee.email) || 'N/A';
 
       csv += 'EXECUTIVE KPI SUMMARY\n';
-      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time (After 1h Grace),Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
+      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time (After 1h Grace),Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
       csv += `"${empIdFormatted}","${empName}",${totalActivities},${avgScore}%,"${fmtSec(totalActiveSec)}","${fmtSec(totalEffActiveSec)}","${fmtSec(totalCountedIdleSec)}",${totalScreenshots},${flaggedScreenshots},${totalAlerts}\n\n`;
 
       csv += 'DAILY PERFORMANCE BREAKDOWN\n';
-      csv += 'Emp ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
+      csv += 'Emp ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
 
       const cleanIndividualField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -718,7 +718,7 @@ export function ReportsGenerator({
       }
 
       const members = teamReportData?.members || [];
-      let csv = 'Emp ID,Name,Date,AIM,Blocker,Achievement,Activities,Productivity,Rating,Total Active Hour,Effective Active Time,Idle Time,Key Strokes,Mouse Score,Efficiency,Performance Group\n';
+      let csv = 'Emp ID,Name,Date,AIM,Blocker,Achievement,Activities,Productivity,Rating,Total Active Hour,Actual Working Hours (1h idle free),Idle Time,Key Strokes,Mouse Score,Efficiency,Performance Group\n';
 
       const cleanTeamField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -1331,6 +1331,10 @@ export function ReportsGenerator({
                     <CalendarIcon className="h-5 w-5 text-primary" />
                     Daily Performance Breakdown
                   </CardTitle>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Actual Working Hours = Total Active − idle. The first idle hour of each day is free
+                    (never deducted); idle beyond that reduces the payable figure.
+                  </p>
                 </CardHeader>
                 <CardContent className="p-0 overflow-x-auto">
                   <table className="w-full text-xs text-left">
@@ -1340,7 +1344,12 @@ export function ReportsGenerator({
                         <th className="p-3.5 text-center">Activities</th>
                         <th className="p-3.5 text-center">Productivity %</th>
                         <th className="p-3.5 text-center">Total Active</th>
-                        <th className="p-3.5 text-center">Effective Active</th>
+                        <th className="p-3.5 text-center">
+                          Actual Working Hours
+                          <span className="block font-normal normal-case tracking-normal text-muted-foreground">
+                            (1h idle free)
+                          </span>
+                        </th>
                         <th className="p-3.5 text-center">Idle Time (After 1h)</th>
                         <th className="p-3.5 text-center">Keystrokes</th>
                         <th className="p-3.5 text-center">Mouse Activity</th>
@@ -1454,7 +1463,7 @@ export function ReportsGenerator({
                       {teamReportData.teamSummary?.teamTotalEffectiveHoursFormatted || teamReportData.teamSummary?.teamTotalHoursFormatted || `${teamReportData.teamSummary?.teamTotalHours || 0}h`}
                     </p>
                     <p className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">
-                      Effective Active Time
+                      Actual Working Hours (1h idle free)
                     </p>
                   </div>
 
@@ -1538,6 +1547,10 @@ export function ReportsGenerator({
                     Active Hour &lt; 1h / All Work Logs Missing
                   </span>
                 </div>
+                <p className="px-3.5 pb-2 text-[11px] text-muted-foreground">
+                  Actual Working Hours = Total Active − idle. The first idle hour of each day is free
+                  (never deducted); idle beyond that reduces the payable figure.
+                </p>
                 <table className="w-full text-xs text-left">
                   <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase font-bold text-[11px]">
                     <tr>
@@ -1551,7 +1564,12 @@ export function ReportsGenerator({
                       <th className="p-3.5 text-center">Productivity</th>
                       <th className="p-3.5 text-center">Rating</th>
                       <th className="p-3.5 text-center">Total Active Hour</th>
-                      <th className="p-3.5 text-center">Effective Active Time</th>
+                      <th className="p-3.5 text-center">
+                        Actual Working Hours
+                        <span className="block font-normal normal-case tracking-normal text-muted-foreground">
+                          (1h idle free)
+                        </span>
+                      </th>
                       <th className="p-3.5 text-center">Idle Time (After 1h)</th>
                       <th className="p-3.5 text-center">Key Strokes</th>
                       <th className="p-3.5 text-center">Mouse Score</th>
@@ -1692,7 +1710,7 @@ export function ReportsGenerator({
                               )}
                             </td>
 
-                            {/* 5a. Effective Active Time (Total Active - Idle after 1h grace) */}
+                            {/* 5a. Actual Working Hours (Total Active - Idle after 1h grace) */}
                             <td className={`p-3.5 text-center font-bold whitespace-nowrap ${isLowTier ? 'text-emerald-200' : 'text-teal-600 dark:text-teal-400'}`}>
                               {hasMetrics ? (m.effectiveActiveHoursFormatted || m.activeHoursFormatted || `${m.activeHours}h`) : '-'}
                             </td>

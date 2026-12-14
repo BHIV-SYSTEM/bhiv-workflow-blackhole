@@ -94,7 +94,7 @@ function getDayRange(dateParam) {
 }
 router.get('/locations', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
-    const { date, department } = req.query;
+    const { date, department, status } = req.query;
     const { startOfDay, endOfDay, targetDate } = getDayRange(date);
     const branchQuery = getBranchQuery(req);
 
@@ -266,10 +266,21 @@ router.get('/locations', auth, floorManagerOrAboveAuth, async (req, res) => {
 
     const dayProductivity = await canonicalTeamProgress(allUsers.map((u) => u._id), date);
 
+    // Honor the Status filter from the Data View / Status dropdown.
+    // Stats above stay computed over the full roster so the summary cards
+    // never distort when a filtered list is requested.
+    const statusFilter = typeof status === 'string' ? status.trim().toLowerCase() : '';
+    let employeesForResponse = liveAttendance;
+    if (statusFilter === 'present') {
+      employeesForResponse = liveAttendance.filter(e => e.isPresent);
+    } else if (statusFilter === 'absent') {
+      employeesForResponse = liveAttendance.filter(e => !e.isPresent);
+    }
+
     res.json({
       success: true,
       data: {
-        employees: liveAttendance,
+        employees: employeesForResponse,
         dayProductivity,
         stats: {
           total: totalEmployees,

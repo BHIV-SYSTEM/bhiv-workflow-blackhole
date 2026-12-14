@@ -10,7 +10,7 @@ const NewSalaryRecord = require('../models/NewSalaryRecord');
 const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
-const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance } = require('../utils/salaryHours');
+const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, idleMinutesFromSessions, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
 const WorkSession = require('../models/WorkSession');
 
 // Helper to get branch filter from request
@@ -659,14 +659,10 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     // Convert map to array and sort alphabetically by surname (last name)
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const usersWithHours = Array.from(userHoursMap.values())
-      .map(user => ({
-        ...user,
-        cumulativeHours: round2(user.cumulativeHours),
-        regularHours: round2(user.regularHours),
-        overtimeHours: round2(user.overtimeHours),
+      .map(user => {
         // Day-wise record, chronological, with a running total so the UI can
         // show "worked 8h today, 24h so far" without recomputing anything.
-        days: (user.days || [])
+        const orderedDays = (user.days || [])
           .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
           .reduce((acc, day) => {
             const previous = acc.length ? acc[acc.length - 1].cumulativeHours : 0;
@@ -680,11 +676,36 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
               cumulativeHours: round2(previous + day.hours)
             });
             return acc;
-          }, []),
-        // Whether this employee already has a confirmed salary covering this
-        // exact range. Reported, never filtered — the list shows everyone.
-        confirmedForRange: confirmedUserIds.has(String(user.userId))
-      }))
+          }, []);
+        // Payable hours after the daily 1-hour idle grace: the first idle
+        // hour of a day is free, only the excess is deducted, and a day
+        // never falls below zero. Raw hours / cumulativeHours above stay
+        // untouched, so the gross truth remains visible beside the
+        // payable figure. Days without monitoring data deduct nothing.
+        // The regular/overtime split follows the payable hours — the figure
+        // that gets priced — exactly as /calculate does, so the split shown
+        // in the table and the priced salary can never disagree.
+        const days = applyIdleToDays(orderedDays).map((day) => {
+          const payableSplit = splitHours(day.actualHours);
+          return { ...day, regularHours: payableSplit.regularHours, overtimeHours: payableSplit.overtimeHours };
+        });
+        return {
+          ...user,
+          cumulativeHours: round2(user.cumulativeHours),
+          regularHours: round2(days.reduce((sum, day) => sum + day.regularHours, 0)),
+          overtimeHours: round2(days.reduce((sum, day) => sum + day.overtimeHours, 0)),
+          days,
+          actualHours: round2(days.reduce((sum, day) => sum + day.actualHours, 0)),
+          idleDeductionHours: round2(days.reduce((sum, day) => sum + day.idleDeductionHours, 0)),
+          // Same names the saved salary record carries, so the Calculation
+          // table, its confirm dialog and the Confirm tab all read one
+          // vocabulary: gross = worked, payable = actual.
+          grossWorkingHours: round2(user.cumulativeHours),
+          // Whether this employee already has a confirmed salary covering this
+          // exact range. Reported, never filtered — the list shows everyone.
+          confirmedForRange: confirmedUserIds.has(String(user.userId))
+        };
+      })
       .sort(compareBySurname);
     
     // Log any users with days exceeding the range (indicates data issue)
@@ -1250,10 +1271,37 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
       .select('date totalHoursWorked startDayTime endDayTime biometricTimeIn biometricTimeOut breakTime')
       .lean();
 
-    const aggregated = aggregateDailyAttendance(attendanceRecords);
-    const hoursForUser = aggregated.get(String(userId)) || { totalHours: 0, regularHours: 0, overtimeHours: 0, totalDays: 0 };
+    // Daily idle concession: only idle minutes beyond the first hour of a
+    // day reduce pay — the same rule the monitoring report shows as Actual
+    // Working Hours. A day with no monitoring record has no idle data and
+    // is therefore never deducted.
+    let idleByKey = new Map();
+    try {
+      const idleSessions = await WorkSession.find({
+        employee: userId,
+        date: { $gte: start, $lte: end }
+      }).select('employee date productivity').lean();
+      idleByKey = idleMinutesFromSessions(idleSessions);
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for salary calculation (no deduction applied):', idleErr.message);
+    }
 
-    const workingHours = hoursForUser.totalHours;
+    const aggregated = aggregateDailyAttendance(attendanceRecords, idleByKey);
+    const hoursForUser = aggregated.get(String(userId)) || {
+      totalHours: 0,
+      actualHours: 0,
+      idleDeductionHours: 0,
+      regularHours: 0,
+      overtimeHours: 0,
+      totalDays: 0
+    };
+
+    // grossWorkingHours is the raw total the employee worked and is never
+    // rewritten; workingHours is the payable figure after the idle
+    // concession (workingHours = grossWorkingHours − idleDeductionHours).
+    const grossWorkingHours = hoursForUser.totalHours;
+    const workingHours = hoursForUser.actualHours;
+    const idleDeductionHours = hoursForUser.idleDeductionHours;
     const workedRegularHours = hoursForUser.regularHours;
     const workedOvertimeHours = hoursForUser.overtimeHours;
 
@@ -1289,6 +1337,8 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
           hours: 8
         })),
         workingHours: Math.round(workingHours * 100) / 100,
+        grossWorkingHours: Math.round(grossWorkingHours * 100) / 100,
+        idleDeductionHours: Math.round(idleDeductionHours * 100) / 100,
         holidayHours: holidayHours,
         totalCumulativeHours: Math.round(totalCumulativeHours * 100) / 100,
         regularHours: Math.round(regularHours * 100) / 100,
@@ -1319,6 +1369,9 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
           startDate: salaryRecord.startDate,
           endDate: salaryRecord.endDate,
           workingHours: salaryRecord.workingHours,
+          grossWorkingHours: salaryRecord.grossWorkingHours,
+          idleDeductionHours: salaryRecord.idleDeductionHours,
+          actualWorkingHours: salaryRecord.workingHours,
           holidayCount: holidayDates.length,
           holidayHours: salaryRecord.holidayHours,
           totalCumulativeHours: salaryRecord.totalCumulativeHours,
@@ -1360,7 +1413,10 @@ router.get('/records/:userId', auth, async (req, res) => {
 
     res.json({
       success: true,
-      data: records
+      // Read-time presentation: payable vs gross hours after the idle
+      // concession, plus a recovered regular/overtime split for records
+      // saved before the split existed. Nothing is written back.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching salary records:', error);
@@ -1394,7 +1450,9 @@ router.get('/records', auth, floorManagerOrAboveAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: records
+      // Same read-time presentation as /records/:userId — payable vs gross
+      // hours and the recovered regular/overtime split.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching salary records:', error);
@@ -1469,25 +1527,9 @@ router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res)
     res.json({
       success: true,
       message: 'Salary confirmed successfully',
-      data: {
-        _id: record._id,
-        userId: record.user._id,
-        userName: record.user.name,
-        userEmail: record.user.email,
-        startDate: record.startDate,
-        endDate: record.endDate,
-        workingHours: record.workingHours,
-        holidayHours: record.holidayHours,
-        totalCumulativeHours: record.totalCumulativeHours,
-        perHourRate: record.perHourRate,
-        calculatedSalary: record.calculatedSalary,
-        confirmedSalary: record.confirmedSalary,
-        isConfirmed: record.isConfirmed,
-        confirmedBy: record.confirmedBy,
-        confirmedAt: record.confirmedAt,
-        confirmationNotes: record.confirmationNotes,
-        status: record.status
-      }
+      // Full presented record — the Confirm tab must not lose the regular /
+      // overtime split or the payable-vs-gross hours after confirming.
+      data: presentSalaryRecord(record)
     });
   } catch (error) {
     console.error('Error confirming salary:', error);
@@ -1539,7 +1581,9 @@ router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        records,
+        // Same read-time presentation as /records: payable vs gross hours
+        // and the recovered regular/overtime split.
+        records: records.map(presentSalaryRecord),
         allUsers: sortBySurname(allUsers.map((u) => ({
           _id: u._id,
           name: u.name,
@@ -1581,16 +1625,22 @@ router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, re
     if (perHourRate !== undefined && perHourRate !== null) {
       record.perHourRate = parseFloat(perHourRate);
       
-      // Use the same pricing logic as /calculate: regular hours at rate, OT at 1.5x
-      const regularHours = record.regularHours || 0;
-      const overtimeHours = record.overtimeHours || 0;
-      const holidayHours = record.holidayHours || 0;
+      // Same pricing logic as /calculate: regular hours at rate, OT at 1.5x.
+      // Read the split through presentSalaryRecord so a legacy row whose
+      // regularHours was never stored still reprices from its recovered
+      // split instead of collapsing to 0 on the first edit.
+      const presented = presentSalaryRecord(record);
+      const regularHours = presented.regularHours || 0;
+      const overtimeHours = presented.overtimeHours || 0;
       const rate = parseFloat(perHourRate);
-      
+
       const regularEarnings = regularHours * rate;
       const overtimeEarnings = overtimeHours * rate * 1.5; // 1.5x OT
       const calculatedSalary = regularEarnings + overtimeEarnings;
-      
+
+      // Persist the recovered split so the row stops being a special case.
+      record.regularHours = regularHours;
+      record.overtimeHours = overtimeHours;
       record.regularEarnings = regularEarnings;
       record.overtimeEarnings = overtimeEarnings;
       record.overtimeRate = rate * 1.5;
@@ -1614,7 +1664,9 @@ router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, re
     res.json({
       success: true,
       message: 'Confirmed salary updated successfully',
-      data: record
+      // Same presentation as GET /confirmed, so the row keeps its regular /
+      // overtime split and payable-vs-gross hours after an edit.
+      data: presentSalaryRecord(record)
     });
   } catch (error) {
     console.error('Error updating confirmed salary:', error);
@@ -1771,7 +1823,9 @@ router.get('/history/bucket-details', auth, floorManagerOrAboveAuth, async (req,
 
     res.json({
       success: true,
-      data: records
+      // Same read-time presentation as /confirmed and /records — History must
+      // show exactly the figures the Confirm tab showed before bucketing.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching bucket details:', error);

@@ -156,16 +156,26 @@ export function EnhancedSearch({ onUserSelect }) {
   };
 
   // Highlight matching text
+  // The query is user input: it must be escaped before it becomes a RegExp,
+  // otherwise characters like ( [ * + ? \ throw during render and take the
+  // whole app down through the error boundary.
+  const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
   const highlightMatch = (text, query) => {
-    if (!query.trim()) return text;
-    const parts = text.split(new RegExp(`(${query})`, 'gi'));
-    return parts.map((part, index) => 
-      part.toLowerCase() === query.toLowerCase() ? (
-        <mark key={index} className="bg-primary/20 text-primary font-semibold rounded px-0.5">
-          {part}
-        </mark>
-      ) : part
-    );
+    if (typeof text !== 'string' || !query || !query.trim()) return text;
+    try {
+      const parts = text.split(new RegExp(`(${escapeRegExp(query)})`, 'gi'));
+      return parts.map((part, index) => 
+        part.toLowerCase() === query.toLowerCase() ? (
+          <mark key={index} className="bg-primary/20 text-primary font-semibold rounded px-0.5">
+            {part}
+          </mark>
+        ) : part
+      );
+    } catch (error) {
+      console.error('Highlight failed:', error);
+      return text;
+    }
   };
 
   return (
@@ -269,7 +279,7 @@ export function EnhancedSearch({ onUserSelect }) {
               {/* User List */}
               <div className="p-3.5 space-y-2.5">
                 {suggestions.map((user, index) => {
-                  if (!user || !user.name) return null;
+                  if (!user || typeof user.name !== 'string' || !user.name.trim()) return null;
 
                   const isSelected = index === selectedIndex;
 
@@ -337,7 +347,7 @@ export function EnhancedSearch({ onUserSelect }) {
                                   : "border-primary/40 bg-gradient-to-r from-primary/10 to-primary/5 group-hover/item:border-primary/60 group-hover/item:from-primary/20 group-hover/item:to-primary/10 group-hover/item:shadow-md"
                               )}
                             >
-                              {user.role}
+                              {user.role || 'User'}
                             </Badge>
                           </div>
                           
@@ -364,7 +374,7 @@ export function EnhancedSearch({ onUserSelect }) {
                               <CheckCircle className="h-3.5 w-3.5 flex-shrink-0" />
                               <span className="text-muted-foreground font-medium">Completion:</span>
                               <span className={cn("font-bold", getCompletionRateColor(user.completionRate))}>
-                                {user.completionRate}%
+                                {Number.isFinite(user.completionRate) ? user.completionRate : 0}%
                               </span>
                             </div>
                             
@@ -372,7 +382,7 @@ export function EnhancedSearch({ onUserSelect }) {
                             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-500/15 to-blue-500/5 border border-blue-500/20 backdrop-blur-sm shadow-sm">
                               <Clock className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400 flex-shrink-0" />
                               <span className="font-bold text-blue-600 dark:text-blue-400">
-                                {user.activeTasks} active
+                                {user.activeTasks ?? 0} active
                               </span>
                             </div>
                           </div>
@@ -380,7 +390,7 @@ export function EnhancedSearch({ onUserSelect }) {
                           {/* Join Date */}
                           <div className="flex items-center gap-1.5 text-muted-foreground px-2 py-1 rounded-lg bg-muted/20">
                             <Calendar className="h-3 w-3 flex-shrink-0" />
-                            <span className="font-medium">Joined {formatDate(user.joinDate)}</span>
+                            <span className="font-medium">Joined {formatDate(user.joinDate || user.createdAt)}</span>
                           </div>
                         </div>
                       </div>

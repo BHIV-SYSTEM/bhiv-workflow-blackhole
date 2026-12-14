@@ -214,6 +214,22 @@ const EnhancedStartEndDay = () => {
         } else if (endLocation?.classification === 'Remote') {
           toast.success('Remote location verified.');
         }
+        // End-of-day summary: worked, idle, payable after the 1-hour idle
+        // concession and whether the day met the 8h target — the same
+        // equation the salary calculation and the report use.
+        const workSummary = response.workSummary || response.data?.workSummary;
+        if (workSummary && Number.isFinite(Number(workSummary.actualHours))) {
+          const idleText = workSummary.idleMinutes > 0
+            ? `${Math.floor(workSummary.idleMinutes / 60)}h ${Math.round(workSummary.idleMinutes % 60)}m idle (first 1h free${workSummary.countedIdleMinutes > 0 ? `, −${workSummary.idleDeductionHours}h deducted` : ', no deduction'})`
+            : 'no idle time recorded';
+          const targetText = workSummary.meetsTarget
+            ? `✅ ${workSummary.actualHours}h — at/above the 8h target`
+            : `⚠️ ${workSummary.actualHours}h — below the 8h target`;
+          toast(
+            `Summary: worked ${workSummary.workedHours}h · ${idleText} · payable ${workSummary.actualHours}h · ${targetText}`,
+            { duration: 8000 }
+          );
+        }
         const hasReminder = Boolean(response.data?.progressReminder || response.progressReminder);
         if (hasReminder) {
           toast("⚠️ Reminder: Today's daily progress was not updated. You will be asked for a reason at tomorrow's Start Day.", {

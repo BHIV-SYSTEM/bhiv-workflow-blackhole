@@ -39,6 +39,10 @@ const AttendanceDashboard = () => {
   const [showHistoryDialog, setShowHistoryDialog] = useState(false);
   const [selectedEmployeeForHistory, setSelectedEmployeeForHistory] = useState(null);
 
+  // The Data View dropdown and the Status dropdown must never disagree:
+  // Present/Absent Data View drives the status used for fetching and filtering.
+  const effectiveStatus = viewMode === 'present' || viewMode === 'absent' ? viewMode : statusFilter;
+
   const fetchDepartments = async () => {
     try {
       const response = await api.get('/attendance-dashboard/departments');
@@ -80,8 +84,8 @@ const AttendanceDashboard = () => {
         params.department = departmentFilter;
       }
       // Always honor the Status dropdown; if view mode is present/absent, it will match.
-      if (statusFilter && statusFilter !== 'all') {
-        params.status = statusFilter;
+      if (effectiveStatus && effectiveStatus !== 'all') {
+        params.status = effectiveStatus;
       }
       if (selectedDate) {
         params.date = selectedDate;
@@ -214,7 +218,7 @@ const AttendanceDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [viewMode, departmentFilter, selectedDate, statusFilter]);
+  }, [viewMode, departmentFilter, selectedDate, statusFilter, effectiveStatus]);
 
   const exportStartTimes = async () => {
     try {
@@ -281,13 +285,35 @@ const AttendanceDashboard = () => {
     setShowUpload(false);
   };
 
+  // Keep the Status dropdown in step with the Data View so the two never
+  // produce contradictory results.
+  const handleViewModeChange = (value) => {
+    setViewMode(value);
+    if (value === 'present' || value === 'absent') {
+      setStatusFilter(value);
+    } else if (statusFilter === 'present' || statusFilter === 'absent') {
+      setStatusFilter('all');
+    }
+  };
+
+  const handleStatusFilterChange = (value) => {
+    setStatusFilter(value);
+    if (viewMode === 'real-time' || viewMode === 'present' || viewMode === 'absent') {
+      if (value === 'present' || value === 'absent') {
+        setViewMode(value);
+      } else if (viewMode !== 'real-time') {
+        setViewMode('real-time');
+      }
+    }
+  };
+
   const filteredAttendance = liveAttendance?.filter(record => {
     const userName = record.user?.name || '';
     const userEmail = record.user?.email || '';
     const deptName = typeof record.user?.department === 'string' ? record.user.department : record.user?.department?.name || '';
     const matchesSearch = userName.toLowerCase().includes(searchTerm.toLowerCase()) ||
                          userEmail.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = statusFilter === 'all' || record.status?.toLowerCase() === statusFilter;
+    const matchesStatus = effectiveStatus === 'all' || !effectiveStatus || record.status?.toLowerCase() === effectiveStatus;
     const matchesDepartment = departmentFilter === 'all' || 
                               (typeof record.user?.department === 'object' && record.user?.department?._id === departmentFilter) ||
                               deptName === departmentFilter;
@@ -316,6 +342,192 @@ const AttendanceDashboard = () => {
   const handleShowEmployeeHistory = (employee) => {
     setSelectedEmployeeForHistory(employee);
     setShowHistoryDialog(true);
+  };
+
+  const formatTime = (value) => {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const departmentNameOf = (record) => {
+    const dept = record?.user?.department;
+    if (dept && typeof dept === 'object' && dept.name) return dept.name;
+    if (typeof dept === 'string' && dept) return dept;
+    return 'No Department';
+  };
+
+  const groupedByDepartment = () => {
+    const groups = {};
+    filteredAttendance.forEach((rec) => {
+      const key = departmentNameOf(rec);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(rec);
+    });
+    return Object.keys(groups)
+      .sort()
+      .map((name) => ({ name, records: groups[name] }));
+  };
+
+  // 🏢 Department-wise Summary — one card per department with its people
+  const renderDepartmentWise = () => {
+    const groups = groupedByDepartment();
+    if (groups.length === 0) return null;
+    return (
+      <div className="space-y-4">
+        {groups.map((group) => (
+          <Card key={group.name} className="border-2 rounded-2xl shadow-lg">
+            <CardContent className="p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold flex items-center gap-2">
+                  <Building className="w-5 h-5 text-blue-600" />
+                  {group.name}
+                </h3>
+                <span className="px-3 py-1 rounded-full text-sm font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                  {group.records.length} {group.records.length === 1 ? 'Employee' : 'Employees'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {group.records.map((rec) => {
+                  const isPresent = rec.status?.toLowerCase() === 'present';
+                  return (
+                    <div
+                      key={rec._id || rec.user?._id || rec.user?.name}
+                      className="flex items-center gap-3 p-3 rounded-lg border transition-all hover:shadow-md"
+                    >
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
+                          isPresent ? 'bg-green-100 dark:bg-green-900/30' : 'bg-red-100 dark:bg-red-900/30'
+                        }`}
+                      >
+                        <User className={`h-4 w-4 ${isPresent ? 'text-green-600' : 'text-red-600'}`} />
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="font-medium text-sm truncate">{rec.user?.name || 'Unknown'}</p>
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs font-medium ${
+                              isPresent
+                                ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
+                                : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                            }`}
+                          >
+                            {rec.status || 'Unknown'}
+                          </span>
+                        </div>
+                        {rec.user?.email && (
+                          <p className="text-xs text-muted-foreground truncate">{rec.user.email}</p>
+                        )}
+                        {rec.startTime && (
+                          <p className="text-xs text-muted-foreground mt-1">Started: {formatTime(rec.startTime)}</p>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleShowEmployeeHistory({
+                            userId: rec.user?._id || rec._id,
+                            userName: rec.user?.name || 'Unknown'
+                          });
+                        }}
+                        title="View attendance history"
+                      >
+                        <History className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    );
+  };
+
+  // ⏰ Start Time Summary — every clock-in of the day, earliest first
+  const renderStartTimeTable = () => {
+    const term = (searchTerm || '').trim().toLowerCase();
+    const rows = ((startTimeSummary && startTimeSummary.tableData) || []).filter((item) => {
+      if (!term) return true;
+      return (
+        (item.name || '').toLowerCase().includes(term) ||
+        (item.department || '').toLowerCase().includes(term) ||
+        (item.employeeId || '').toLowerCase().includes(term)
+      );
+    });
+    const summary = (startTimeSummary && startTimeSummary.summary) || {};
+
+    if (rows.length === 0) {
+      return (
+        <Card className="border-2 rounded-2xl">
+          <CardContent className="p-6">
+            <p className="text-sm text-muted-foreground">
+              No start-day records found for the selected date or search.
+            </p>
+          </CardContent>
+        </Card>
+      );
+    }
+
+    return (
+      <Card className="border-2 rounded-2xl shadow-lg">
+        <CardContent className="p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <h3 className="text-lg font-bold flex items-center gap-2">
+              <Clock className="w-5 h-5 text-purple-600" />
+              Start Time Summary
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              {rows.length} clocked in · earliest {formatTime(summary.earliestStart)} · latest{' '}
+              {formatTime(summary.latestStart)}
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <th className="py-2 pr-4 font-semibold">Employee</th>
+                  <th className="py-2 pr-4 font-semibold">Department</th>
+                  <th className="py-2 pr-4 font-semibold">Start Time</th>
+                  <th className="py-2 pr-4 font-semibold">End Time</th>
+                  <th className="py-2 pr-4 font-semibold">Work Location</th>
+                  <th className="py-2 pr-4 font-semibold">Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((item, idx) => (
+                  <tr
+                    key={`${item.employeeId || 'row'}-${idx}`}
+                    className="border-b last:border-0 hover:bg-muted/40"
+                  >
+                    <td className="py-2 pr-4">
+                      <p className="font-medium">{item.name}</p>
+                      <p className="text-xs text-muted-foreground">{item.employeeId}</p>
+                    </td>
+                    <td className="py-2 pr-4">{item.department}</td>
+                    <td className="py-2 pr-4 font-medium text-green-600">{formatTime(item.startTime)}</td>
+                    <td className="py-2 pr-4">{formatTime(item.endTime)}</td>
+                    <td className="py-2 pr-4">
+                      {item.workLocationType || 'Office'}
+                      {item.location && item.location !== 'N/A' ? ` · ${item.location}` : ''}
+                    </td>
+                    <td className="py-2 pr-4">
+                      <span className="px-2 py-0.5 rounded text-xs font-medium bg-muted">
+                        {item.source || 'Start Day'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    );
   };
 
   return (
@@ -414,7 +626,7 @@ const AttendanceDashboard = () => {
         )}
 
         {/* Quick Stats */}
-        {attendanceStats && (
+        {attendanceStats && viewMode !== 'start-time' && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -524,7 +736,7 @@ const AttendanceDashboard = () => {
               {/* Data View Dropdown */}
               <div className="w-full">
                 <label className="text-sm font-semibold text-foreground mb-2 block">Data View</label>
-                <Select value={viewMode} onValueChange={setViewMode}>
+                <Select value={viewMode} onValueChange={handleViewModeChange}>
                   <SelectTrigger className="w-full border-2 rounded-xl text-base bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/10 dark:to-blue-900/10">
                     <SelectValue placeholder="Select view mode" />
                   </SelectTrigger>
@@ -564,7 +776,7 @@ const AttendanceDashboard = () => {
                   </div>
                 </div>
                 <div className="flex gap-4 w-full md:w-auto">
-                  <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
                     <SelectTrigger className="w-44 border-2 rounded-xl text-base">
                       <SelectValue placeholder="Status" />
                     </SelectTrigger>
@@ -633,7 +845,7 @@ const AttendanceDashboard = () => {
 
           <TabsContent value="live" className="space-y-6">
             {/* Live Dashboard Summary Cards */}
-            {!loading && liveAttendance.length > 0 && (
+            {!loading && liveAttendance.length > 0 && viewMode !== 'start-time' && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -713,24 +925,49 @@ const AttendanceDashboard = () => {
               </motion.div>
             )}
 
-            <AttendanceGrid 
-              attendance={filteredAttendance}
-              loading={loading}
-              onRefresh={refreshDashboardData}
-              onRowClick={(rec) => fetchUserAverage(rec.user?._id || rec._id)}
-              onHistoryClick={(rec) => handleShowEmployeeHistory({
-                userId: rec.user?._id || rec._id,
-                userName: rec.user?.name || 'Unknown'
-              })}
-            />
+            {viewMode === 'department-wise' ? (
+              renderDepartmentWise()
+            ) : viewMode === 'start-time' ? (
+              renderStartTimeTable()
+            ) : (
+              <>
+                {viewMode === 'locations' && !loading && (
+                  <Card className="border-2 rounded-2xl shadow-lg">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-lg font-bold flex items-center gap-2">
+                          <MapPin className="w-5 h-5 text-blue-600" />
+                          Location Map View
+                        </h3>
+                        <span className="text-sm text-muted-foreground">
+                          {filteredAttendance.filter((a) => a.hasLocation).length} of{' '}
+                          {filteredAttendance.length} with location
+                        </span>
+                      </div>
+                      <LiveAttendanceMap attendance={filteredAttendance.filter((a) => a.hasLocation)} />
+                    </CardContent>
+                  </Card>
+                )}
+                <AttendanceGrid 
+                  attendance={filteredAttendance}
+                  loading={loading}
+                  onRefresh={refreshDashboardData}
+                  onRowClick={(rec) => fetchUserAverage(rec.user?._id || rec._id)}
+                  onHistoryClick={(rec) => handleShowEmployeeHistory({
+                    userId: rec.user?._id || rec._id,
+                    userName: rec.user?.name || 'Unknown'
+                  })}
+                />
+              </>
+            )}
             
             {/* Employee Names List - Filtered by Status */}
-            {!loading && (statusFilter === 'present' || statusFilter === 'absent') && (
+            {!loading && (effectiveStatus === 'present' || effectiveStatus === 'absent') && (
               <Card className="border-2 rounded-2xl shadow-lg">
                 <CardContent className="p-6">
                   <div className="flex items-center justify-between mb-4">
                     <h3 className="text-lg font-bold flex items-center gap-2">
-                      {statusFilter === 'present' ? (
+                      {effectiveStatus === 'present' ? (
                         <>
                           <UserCheck className="w-5 h-5 text-green-600" />
                           <span className="text-green-900 dark:text-green-100">Present Employees</span>
@@ -743,7 +980,7 @@ const AttendanceDashboard = () => {
                       )}
                     </h3>
                     <span className={`px-3 py-1 rounded-full text-sm font-semibold ${
-                      statusFilter === 'present' 
+                      effectiveStatus === 'present' 
                         ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' 
                         : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
                     }`}>
@@ -755,18 +992,18 @@ const AttendanceDashboard = () => {
                       <div 
                         key={rec._id} 
                         className={`flex items-center gap-3 p-3 rounded-lg border transition-all hover:shadow-md ${
-                          statusFilter === 'present'
+                          effectiveStatus === 'present'
                             ? 'bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800'
                             : 'bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800'
                         }`}
                       >
                         <span className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
-                          statusFilter === 'present'
+                          effectiveStatus === 'present'
                             ? 'bg-green-200 dark:bg-green-800'
                             : 'bg-red-200 dark:bg-red-800'
                         }`}>
                           <User className={`h-4 w-4 ${
-                            statusFilter === 'present'
+                            effectiveStatus === 'present'
                               ? 'text-green-700 dark:text-green-300'
                               : 'text-red-700 dark:text-red-300'
                           }`} />
@@ -774,7 +1011,7 @@ const AttendanceDashboard = () => {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="font-medium text-sm truncate">{rec.user?.name || 'Unknown'}</p>
-                            {rec.hasAim && statusFilter === 'present' && (
+                            {rec.hasAim && effectiveStatus === 'present' && (
                               <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300" title="Present via AIMS">
                                 📋 AIMS
                               </span>
@@ -786,7 +1023,7 @@ const AttendanceDashboard = () => {
                           {rec.user?.email && (
                             <p className="text-xs text-muted-foreground truncate">{rec.user.email}</p>
                           )}
-                          {rec.startTime && statusFilter === 'present' && (
+                          {rec.startTime && effectiveStatus === 'present' && (
                             <p className="text-xs text-muted-foreground mt-1">
                               Started: {new Date(rec.startTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                             </p>
@@ -813,12 +1050,13 @@ const AttendanceDashboard = () => {
                 </CardContent>
               </Card>
             )}
-            {!loading && filteredAttendance.length === 0 && (
+            {!loading && viewMode !== 'start-time' && filteredAttendance.length === 0 && (
               <Card className="border-2 rounded-2xl">
                 <CardContent className="p-6">
                   <p className="text-sm text-muted-foreground">
                     No attendance records found for the selected filters.
                     Try switching Data View to Real-time or Start-time, clearing Status/Department, or changing Date.
+                    {' '}Note: the live feed reports Present/Absent only, so Late and On Leave return no rows.
                   </p>
                 </CardContent>
               </Card>

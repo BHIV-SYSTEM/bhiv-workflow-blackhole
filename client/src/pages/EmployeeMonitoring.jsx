@@ -677,7 +677,7 @@ export function EmployeeMonitoring() {
         </TabsContent>
 
         <TabsContent value="live-location" className="mt-6">
-          <LiveLocationPanel />
+          <LiveLocationPanel selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter} />
         </TabsContent>
 
         {/* 2. DAILY VIEW */}

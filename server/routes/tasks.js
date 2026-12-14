@@ -14,6 +14,7 @@ const { formatEmployeeId } = require("../utils/employeeId")
 const mongoose = require("mongoose")
 const { signalTaskCreated, signalTaskCompleted } = require("../services/karmaClient")
 const { executeConstitutionalPipeline } = require("../services/setuConvergenceService")
+const escapeRegex = require("../utils/escapeRegex")
 
 
 // Helper to get branch filter from request
@@ -271,7 +272,7 @@ router.get("/", auth, async (req, res) => {
       }
     }
     if (search) {
-      const re = { $regex: search, $options: "i" }
+      const re = { $regex: escapeRegex(search), $options: "i" }
       filter.$or = [{ title: re }, { description: re }]
     }
 

@@ -16,6 +16,7 @@ const {
   canDeleteTargetUser,
 } = require("../utils/roles")
 const { isValidOrgEmail, orgEmailMongoFilter, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
+const escapeRegex = require("../utils/escapeRegex")
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -544,7 +545,7 @@ router.get("/users/search", auth, async (req, res) => {
       return res.status(400).json({ error: "Search query is required" })
     }
 
-    const searchRegex = new RegExp(query, "i")
+    const searchRegex = new RegExp(escapeRegex(query), "i")
     const baseFilter = {
       stillExist: 1,
       $or: [{ name: searchRegex }, { email: searchRegex }],

@@ -31,6 +31,12 @@ const getBranchQuery = (req) => {
   return {};
 };
 
+// Escape user input before it is used as a RegExp. Characters such as
+// ( [ * + ? \ are valid regex syntax but invalid/unexpected in a literal
+// search — unescaped they make Mongo reject the query with
+// "invalid regular expression" (500) so the search returns nothing.
+const escapeRegex = require("../utils/escapeRegex");
+
 // Search users - SHOW ALL ACTIVE USERS (for selection in dropdowns)
 router.get("/search", async (req, res) => {
   try {
@@ -41,15 +47,17 @@ router.get("/search", async (req, res) => {
       return res.json([]);
     }
 
+    const safeQuery = escapeRegex(q);
+
     const searchQuery = {
       $and: [
         { stillExist: 1 }, // Only show active users
         branchQuery, // Filter by branch
         {
           $or: [
-            { name: { $regex: q, $options: 'i' } },
-            { email: { $regex: q, $options: 'i' } },
-            { role: { $regex: q, $options: 'i' } }
+            { name: { $regex: safeQuery, $options: 'i' } },
+            { email: { $regex: safeQuery, $options: 'i' } },
+            { role: { $regex: safeQuery, $options: 'i' } }
           ]
         }
       ]

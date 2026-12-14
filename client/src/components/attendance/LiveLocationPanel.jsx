@@ -19,11 +19,17 @@ const formatTime = (value) => {
     : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
 
-export default function LiveLocationPanel() {
+export default function LiveLocationPanel({ selectedEmployeeId = '' }) {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState(null);
+
+  // Page-wide employee filter (EmployeeMonitoring's dropdown): scope this
+  // panel to the chosen employee. Empty ("all") keeps everyone visible.
+  const visibleRecords = selectedEmployeeId
+    ? records.filter((record) => String(record.user?._id) === String(selectedEmployeeId))
+    : records;
 
   const loadLocations = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -91,10 +97,10 @@ export default function LiveLocationPanel() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
-              {!loading && records.length === 0 && (
+              {!loading && visibleRecords.length === 0 && (
                 <tr><td colSpan="8" className="px-5 py-12 text-center text-muted-foreground"><Users className="mx-auto mb-3 h-8 w-8 opacity-50" />No employees found.</td></tr>
               )}
-              {records.map((record) => {
+              {visibleRecords.map((record) => {
                 // The server resolves location and work mode once for every
                 // view, so this table always matches the Live Attendance tab.
                 const location = record.currentLocation;

@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
+const { applyIdleGrace } = require('../utils/salaryHours');
 const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
@@ -170,6 +172,65 @@ router.post('/start-day', auth, async (req, res) => {
       // Create new record
       attendanceRecord = new DailyAttendance(startDayData);
       await attendanceRecord.save();
+    }
+
+    // Keep the Attendance row in step with the DailyAttendance row: the
+    // Live Location and Live Attendance views read Attendance, so a start
+    // day that only touched DailyAttendance would make a present employee
+    // look absent there. The same session values — verified location, the
+    // connection's IP, work mode — are written to both rows so every view
+    // in the workflow sees one truth.
+    const attendanceDeviceInfo = {
+      userAgent: req.headers['user-agent'] || null,
+      ipAddress: getClientIp(req) || null,
+      deviceType: deviceInfo?.deviceType || 'Unknown',
+      locationSource: resolvedStart.source || 'device',
+      officeNetworkAttested: resolvedStart.attested === true,
+      ...(deviceInfo?.network?.ssid ? { networkSsid: String(deviceInfo.network.ssid).slice(0, 64) } : {})
+    };
+    const attendanceBranch = req.headers['x-branch'] || req.query.branch || req.user?.branch || 'blackhole_mumbai';
+    try {
+      let liveRow = await Attendance.findOne({ user: userId, date: today });
+      if (liveRow) {
+        liveRow.startDayTime = startTime;
+        liveRow.endDayTime = undefined;
+        liveRow.hoursWorked = 0;
+        liveRow.overtimeHours = 0;
+        liveRow.breakTime = 0;
+        liveRow.startDayLocation = startDayLocation;
+        liveRow.workLocationType = workLocationType;
+        liveRow.locationVerificationStatus = locationResult.verificationStatus;
+        liveRow.locationVerificationReason = locationResult.reason;
+        liveRow.locationDistanceFromOffice = locationResult.distance;
+        liveRow.isPresent = true;
+        liveRow.source = 'StartDay';
+        liveRow.spamStatus = 'Valid';
+        liveRow.autoEnded = false;
+        liveRow.deviceInfo = attendanceDeviceInfo;
+        if (!liveRow.branch) liveRow.branch = attendanceBranch;
+        await liveRow.save();
+      } else {
+        await Attendance.create({
+          user: userId,
+          date: today,
+          startDayTime: startTime,
+          startDayLocation,
+          workLocationType,
+          locationVerificationStatus: locationResult.verificationStatus,
+          locationVerificationReason: locationResult.reason,
+          locationDistanceFromOffice: locationResult.distance,
+          isPresent: true,
+          source: 'StartDay',
+          spamStatus: 'Valid',
+          autoEnded: false,
+          deviceInfo: attendanceDeviceInfo,
+          branch: attendanceBranch
+        });
+      }
+    } catch (attendanceSyncError) {
+      // Non-fatal: the employee's own DailyAttendance row is already saved
+      // and the live view falls back to it, so the day is never lost.
+      console.warn('⚠️ Attendance row sync failed on enhanced start-day:', attendanceSyncError.message);
     }
 
     // Emit socket event for real-time updates
@@ -364,6 +425,59 @@ router.post('/end-day', auth, async (req, res) => {
 
     await attendanceRecord.save();
 
+    // Mirror the day's close onto the Attendance row every live view reads,
+    // completing the same workflow half that start-day now writes. If the
+    // day was started before that sync existed, the row is created here
+    // from this session's own stored start values — same real times,
+    // location and IP, never invented data.
+    try {
+      const sessionDateValue = attendanceRecord.date || today;
+      let liveRow = await Attendance.findOne({ user: userId, date: sessionDateValue });
+      if (!liveRow) {
+        liveRow = new Attendance({
+          user: userId,
+          date: sessionDateValue,
+          startDayTime: attendanceRecord.startDayTime,
+          startDayLocation: attendanceRecord.startDayLocation,
+          workLocationType: attendanceRecord.workLocationType,
+          locationVerificationStatus: attendanceRecord.locationVerificationStatus,
+          locationVerificationReason: attendanceRecord.locationVerificationReason,
+          locationDistanceFromOffice: attendanceRecord.locationDistanceFromOffice,
+          isPresent: true,
+          source: attendanceRecord.source || 'StartDay',
+          spamStatus: 'Valid',
+          autoEnded: false,
+          deviceInfo: {
+            userAgent: attendanceRecord.startDayDevice?.userAgent || null,
+            ipAddress: attendanceRecord.startDayDevice?.ipAddress || null,
+            deviceType: attendanceRecord.startDayDevice?.deviceType || 'Unknown',
+            locationSource: attendanceRecord.startDayDevice?.locationSource || 'device',
+            officeNetworkAttested: attendanceRecord.startDayDevice?.officeNetworkAttested === true
+          },
+          branch: req.headers['x-branch'] || req.query.branch || req.user?.branch || 'blackhole_mumbai'
+        });
+      }
+      liveRow.endDayTime = endTime;
+      if (latitude && longitude) {
+        liveRow.endDayLocation = { latitude, longitude, address, accuracy };
+      }
+      liveRow.hoursWorked = attendanceRecord.totalHoursWorked;
+      liveRow.overtimeHours = attendanceRecord.overtimeHours;
+      liveRow.isPresent = true;
+      liveRow.isVerified = true;
+      liveRow.approvalStatus = 'Auto-Approved';
+      liveRow.spamStatus = 'Valid';
+      liveRow.autoEnded = false;
+      if (notes) liveRow.employeeNotes = notes;
+      liveRow.dailyProgressCompleted = Boolean(hasProgressContent);
+      liveRow.progressReminderSent = !hasProgressContent;
+      await liveRow.save();
+    } catch (attendanceSyncError) {
+      // Non-fatal: the employee's own DailyAttendance row is already saved
+      // and the live view falls back to it, so the day is never lost.
+      console.warn('⚠️ Attendance row sync failed on enhanced end-day:', attendanceSyncError.message);
+    }
+
     // Emit socket event for real-time updates
     if (req.io) {
       req.io.emit('attendance:day-ended', {
@@ -382,6 +496,37 @@ router.post('/end-day', auth, async (req, res) => {
       ? "Reminder: Today's daily progress was not updated. You will be asked for a reason at tomorrow's Start Day."
       : null;
 
+    // End-of-day summary for the employee — same equation as the salary
+    // calculation and the monitoring report: the first idle hour of the day
+    // is free, only the excess reduces payable hours, and a day with no
+    // monitoring data is never deducted.
+    let idleMinutesToday = 0;
+    try {
+      const WorkSession = require('../models/WorkSession');
+      const sessionStart = attendanceRecord.date || today;
+      const sessionEnd = new Date(sessionStart);
+      sessionEnd.setDate(sessionEnd.getDate() + 1);
+      const workSession = await WorkSession.findOne({
+        employee: userId,
+        date: { $gte: sessionStart, $lt: sessionEnd }
+      }).select('productivity').lean();
+      idleMinutesToday = Number(workSession?.productivity?.idleTime) || 0;
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for end-day summary:', idleErr.message);
+    }
+    const idleGrace = applyIdleGrace(attendanceRecord.totalHoursWorked, idleMinutesToday);
+    const workSummary = {
+      workedHours: attendanceRecord.totalHoursWorked,
+      idleMinutes: idleMinutesToday,
+      graceMinutes: idleGrace.graceMinutes,
+      countedIdleMinutes: idleGrace.countedIdleMinutes,
+      idleDeductionHours: idleGrace.idleDeductionHours,
+      actualHours: idleGrace.actualHours,
+      targetHours: 8,
+      meetsTarget: idleGrace.actualHours >= 8,
+      comparison: idleGrace.actualHours >= 8 ? 'at-or-above-target' : 'below-target'
+    };
+
     res.json({
       success: true,
       message: hasProgressContent
@@ -390,6 +535,7 @@ router.post('/end-day', auth, async (req, res) => {
       progressReminder: !hasProgressContent,
       progressCompleted: Boolean(hasProgressContent),
       reminderMessage,
+      workSummary,
       data: {
         attendanceId: attendanceRecord._id,
         startTime: attendanceRecord.startDayTime,
@@ -403,6 +549,7 @@ router.post('/end-day', auth, async (req, res) => {
         progressReminder: !hasProgressContent,
         progressCompleted: Boolean(hasProgressContent),
         reminderMessage,
+        workSummary,
         summary: {
           workingTime: `${Math.floor(totalHours)}h ${Math.floor((totalHours % 1) * 60)}m`,
           earnings: `₹${Math.round(attendanceRecord.earnedAmount * 100) / 100}`,

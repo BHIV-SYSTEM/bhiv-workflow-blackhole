@@ -35,6 +35,9 @@ const {
   resolveStartReading,
   applyStartAttestation,
 } = require('../utils/liveLocationView');
+// The daily idle-grace equation (1 free idle hour per day) shared with the
+// salary calculation and the monitoring report, so all three agree.
+const { applyIdleGrace } = require('../utils/salaryHours');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -1244,6 +1247,26 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       await dailyRecord.save();
     }
 
+    // End-of-day summary for the employee: what they worked, how much of it
+    // was idle, and the payable figure after the daily 1-hour idle
+    // concession — the exact equation the salary calculation and the
+    // monitoring report's Actual Working Hours column use. Idle comes from
+    // this day's monitoring session; with no monitoring data there is no
+    // deduction at all.
+    const idleMinutesToday = Number(workSession?.productivity?.idleTime) || 0;
+    const idleGrace = applyIdleGrace(hoursWorked, idleMinutesToday);
+    const workSummary = {
+      workedHours: Math.round(hoursWorked * 100) / 100,
+      idleMinutes: idleMinutesToday,
+      graceMinutes: idleGrace.graceMinutes,
+      countedIdleMinutes: idleGrace.countedIdleMinutes,
+      idleDeductionHours: idleGrace.idleDeductionHours,
+      actualHours: idleGrace.actualHours,
+      targetHours: 8,
+      meetsTarget: idleGrace.actualHours >= 8,
+      comparison: idleGrace.actualHours >= 8 ? 'at-or-above-target' : 'below-target'
+    };
+
     // Close the device handover state so the agent stops tracking this workday.
     try {
       await DeviceSession.findOneAndUpdate(
@@ -1308,6 +1331,7 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       attendance: attendanceRecord,
       workday: dailyRecord,
       dailyReport,
+      workSummary,
       telemetryFlushed: true,
       progressReminder: !hasProgressContent,
       progressCompleted: Boolean(hasProgressContent),
@@ -1838,13 +1862,18 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
 
     console.log(`📊 Found ${allUsers.length} active users for branch: ${branchQuery.branch || 'all'}`);
 
-    // Fetch attendance records for today filtered by branch
+    // Fetch attendance records for exactly the employees this view lists.
+    // Joining on user identity instead of the denormalised record.branch
+    // makes the branch scope on the user query above the single source of
+    // truth: a start-day record stamped with a different branch header can
+    // never make a listed employee look absent.
+    const listedUserIds = allUsers.map((user) => user._id);
     const attendance = await Attendance.find({
-      ...branchQuery,
+      user: { $in: listedUserIds },
       date: { $gte: startOfDay, $lte: endOfDay }
     })
       .populate('user', 'name email avatar department employeeId')
-      .sort({ updatedAt: -1 })
+      .sort({ updatedAt: 1 })
       .lean();
 
     console.log(`📊 Found ${attendance.length} attendance records for today`);
@@ -1859,13 +1888,68 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
 
     console.log(`📊 Found ${workSessions.length} work sessions for today`);
 
-    // Create a map of user attendance and work sessions
+    // Create a map of user attendance and work sessions.
+    // More than one flow can write a row for the same employee and day
+    // (start day, biometric import, leave approval). Keep the row that
+    // proves the employee was present — that is the day they actually
+    // lived — and between two rows of equal standing the one most
+    // recently touched.
     const attendanceMap = new Map();
+    const provesPresence = (record) => Boolean(record.isPresent || record.startDayTime);
+    const touchedAt = (record) => (record.updatedAt ? new Date(record.updatedAt).getTime() : 0);
     attendance.forEach(record => {
-      if (record.user && record.user._id) {
-        attendanceMap.set(record.user._id.toString(), record);
+      if (!record.user || !record.user._id) return;
+      const key = record.user._id.toString();
+      const previous = attendanceMap.get(key);
+      if (!previous) {
+        attendanceMap.set(key, record);
+        return;
+      }
+      if (provesPresence(record) !== provesPresence(previous)) {
+        if (provesPresence(record)) attendanceMap.set(key, record);
+        return;
+      }
+      if (touchedAt(record) >= touchedAt(previous)) {
+        attendanceMap.set(key, record);
       }
     });
+
+    // An employee whose day was started by a flow that only wrote the
+    // DailyAttendance row would otherwise be reported absent here. Their
+    // stored start-day values (location, IP, work mode) are surfaced from
+    // that row — the same session's real data, never a guess.
+    const missingUserIds = listedUserIds.filter((id) => !attendanceMap.has(id.toString()));
+    if (missingUserIds.length > 0) {
+      const dailyRows = await DailyAttendance.find({
+        user: { $in: missingUserIds },
+        date: { $gte: startOfDay, $lte: endOfDay }
+      }).sort({ updatedAt: -1 }).lean();
+      const usersById = new Map(allUsers.map((user) => [user._id.toString(), user]));
+      dailyRows.forEach((daily) => {
+        const key = String(daily.user);
+        if (attendanceMap.has(key)) return;
+        attendanceMap.set(key, {
+          _id: daily._id,
+          user: usersById.get(key) || daily.user,
+          date: daily.date,
+          isPresent: Boolean(daily.isPresent || daily.startDayTime),
+          isVerified: true,
+          isLeave: Boolean(daily.isLeave),
+          isLate: daily.status === 'Late',
+          startDayTime: daily.startDayTime || null,
+          endDayTime: daily.endDayTime || null,
+          startDayLocation: daily.startDayLocation || null,
+          endDayLocation: daily.endDayLocation || null,
+          locationHistory: [],
+          workLocationType: daily.workLocationType || null,
+          deviceInfo: {
+            ipAddress: daily.startDayDevice?.ipAddress || daily.endDayDevice?.ipAddress || null,
+            userAgent: daily.startDayDevice?.userAgent || null
+          },
+          source: daily.source || null
+        });
+      });
+    }
 
     const workSessionMap = new Map();
     workSessions.forEach(session => {
@@ -1884,10 +1968,13 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
         // Single source of truth: the same location view feeds the Live
         // Location tab, the Live Attendance tab and every other screen.
         const locationView = await buildAttendanceLocationView(attendanceRecord);
+        // A recorded start day IS presence, even if a later partial update
+        // left isPresent unset — the employee did start working.
+        const presentNow = Boolean(attendanceRecord.isPresent || attendanceRecord.startDayTime);
         // User has attendance record
         return {
           ...attendanceRecord,
-          status: attendanceRecord.isPresent ? 
+          status: presentNow ?
             (attendanceRecord.isLate ? 'late' : 'present') :
             (attendanceRecord.isLeave ? 'on-leave' : 'absent'),
           workSession: workSession || null, // Include work session info

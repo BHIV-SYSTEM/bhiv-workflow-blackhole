@@ -13,7 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
 
-const HoursManagement = ({ userId }) => {
+const HoursManagement = ({ selectedUserId }) => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'Admin';
   
@@ -106,16 +106,25 @@ const HoursManagement = ({ userId }) => {
     }
   };
 
-  const activeCount = allUsersHours.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
-  const exitedCount = allUsersHours.filter(u => u.stillExist === 0).length;
+  // Page-wide employee selection: scope every count, total and row to the
+  // chosen employee. No selection ("All Employees") keeps everyone visible.
+  const employeeScopedHours = useMemo(
+    () => (selectedUserId
+      ? allUsersHours.filter(u => String(u.userId) === String(selectedUserId))
+      : allUsersHours),
+    [allUsersHours, selectedUserId]
+  );
+
+  const activeCount = employeeScopedHours.filter(u => u.stillExist === undefined || u.stillExist === 1).length;
+  const exitedCount = employeeScopedHours.filter(u => u.stillExist === 0).length;
   const filteredUsersHours = useMemo(() => {
-    const filtered = allUsersHours.filter(u => {
+    const filtered = employeeScopedHours.filter(u => {
       if (statusTab === 'active') return u.stillExist === undefined || u.stillExist === 1;
       if (statusTab === 'exited') return u.stillExist === 0;
       return true;
     });
     return sortBySurname(filtered);
-  }, [allUsersHours, statusTab]);
+  }, [employeeScopedHours, statusTab]);
 
   return (
     <Card className="neo-card">
@@ -149,7 +158,7 @@ const HoursManagement = ({ userId }) => {
               value="all"
               className="px-2 py-1 text-xs data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:bg-blue-500 dark:data-[state=active]:text-zinc-950 font-semibold transition-colors"
             >
-              All ({allUsersHours.length})
+              All ({employeeScopedHours.length})
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -203,6 +212,12 @@ const HoursManagement = ({ userId }) => {
                 <p className="text-3xl font-bold text-foreground mt-1">
                   {filteredUsersHours.reduce((sum, u) => sum + (u.cumulativeHours || 0), 0).toFixed(2)} hrs
                 </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Payable after 1h idle free/day:{' '}
+                  <span className="font-semibold text-teal-600 dark:text-teal-400">
+                    {filteredUsersHours.reduce((sum, u) => sum + (u.actualHours ?? u.cumulativeHours ?? 0), 0).toFixed(2)} hrs
+                  </span>
+                </p>
               </div>
               <div className="text-right">
                 <p className="text-sm text-muted-foreground">
@@ -247,6 +262,12 @@ const HoursManagement = ({ userId }) => {
                   <TableHead>Employee ID</TableHead>
                   <TableHead className="text-right">Total Days</TableHead>
                   <TableHead className="text-right">Cumulative Hours</TableHead>
+                  <TableHead className="text-right">
+                    Actual Working Hours
+                    <span className="block text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
+                      1h idle free · beyond that deducted
+                    </span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -273,6 +294,14 @@ const HoursManagement = ({ userId }) => {
                     </TableCell>
                     <TableCell className="text-right font-semibold text-primary">
                       {user.cumulativeHours.toFixed(2)} hrs
+                    </TableCell>
+                    <TableCell className="text-right font-semibold text-teal-600 dark:text-teal-400">
+                      {(user.actualHours ?? user.cumulativeHours ?? 0).toFixed(2)} hrs
+                      {(user.idleDeductionHours || 0) > 0 && (
+                        <div className="text-[11px] font-normal text-rose-600 dark:text-rose-400">
+                          −{user.idleDeductionHours.toFixed(2)}h idle
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

@@ -774,6 +774,19 @@ async function startServer() {
       console.log('📧 EMS email templates initialized');
     }
 
+    // Seed the protected screenshot exclusions (WhatsApp, Gmail, Google Photos,
+    // Google Drive) once. $setOnInsert means an administrator's later edits are
+    // never overwritten; a failure here must never block startup.
+    try {
+      const { ensureDefaultScreenshotExclusions } = require('./utils/screenshotPolicy');
+      const seeded = await ensureDefaultScreenshotExclusions();
+      if (seeded > 0) {
+        console.log(`🛡️ Seeded ${seeded} default screenshot exclusions (WhatsApp/Gmail/Photos/Drive)`);
+      }
+    } catch (seedError) {
+      console.warn('⚠️ Default screenshot exclusions not seeded:', seedError.message);
+    }
+
     // Start HTTP server
     server.listen(PORT, async () => {
       console.log(`🚀 Server running on port ${PORT}`);

@@ -32,55 +32,6 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
   const [userTasks, setUserTasks] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // Mock detailed user data
-  const mockUserDetails = {
-    ...user,
-    phone: '+1 (555) 123-4567',
-    location: 'San Francisco, CA',
-    bio: 'Experienced developer with a passion for creating innovative solutions.',
-    skills: ['React', 'Node.js', 'Python', 'AWS', 'Docker'],
-    totalTasks: 67,
-    completedTasks: 57,
-    inProgressTasks: 3,
-    overdueTasks: 1,
-    averageCompletionTime: '2.3 days',
-    performanceScore: 8.7,
-    recentActivity: [
-      { date: '2024-01-15', action: 'Completed task: API Integration', type: 'completed' },
-      { date: '2024-01-14', action: 'Started task: Database Optimization', type: 'started' },
-      { date: '2024-01-13', action: 'Commented on: UI Review', type: 'comment' },
-    ]
-  };
-
-  const mockTasks = [
-    {
-      id: 1,
-      title: 'API Integration for User Management',
-      status: 'completed',
-      priority: 'high',
-      dueDate: '2024-01-15',
-      completedDate: '2024-01-15',
-      department: 'Engineering'
-    },
-    {
-      id: 2,
-      title: 'Database Schema Optimization',
-      status: 'in-progress',
-      priority: 'medium',
-      dueDate: '2024-01-20',
-      progress: 65,
-      department: 'Engineering'
-    },
-    {
-      id: 3,
-      title: 'Code Review for Authentication Module',
-      status: 'pending',
-      priority: 'low',
-      dueDate: '2024-01-25',
-      department: 'Engineering'
-    }
-  ];
-
   useEffect(() => {
     if (isOpen && user) {
       fetchUserDetails();
@@ -96,23 +47,35 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
         getUserPerformance(user._id || user.id)
       ]);
 
-      // Merge the data
+      // The search result is always a usable fallback: if GET /users/:id fails
+      // (401/404/network) we still render real fields instead of crashing on
+      // an empty object. No mock values are ever injected here.
+      const base = details || user || {};
+
       const enhancedDetails = {
-        ...details,
+        ...base,
         ...performance,
-        completionRate: user.completionRate || performance.completionRate
+        name: base.name || user?.name || 'Unknown User',
+        email: base.email || user?.email || null,
+        role: base.role || user?.role || null,
+        avatar: base.avatar || user?.avatar || null,
+        joinDate: base.joinDate || base.createdAt || user?.joinDate || user?.createdAt || null,
+        completionRate: Number.isFinite(performance?.completionRate)
+          ? performance.completionRate
+          : (Number.isFinite(user?.completionRate) ? user.completionRate : 0)
       };
 
       setUserDetails(enhancedDetails);
-      setUserTasks(tasks);
+      setUserTasks(Array.isArray(tasks) ? tasks : []);
     } catch (error) {
       console.error('Error fetching user details:', error);
-      // Fallback to provided user data
+      // Never fall back to invented data — show what we actually know.
       setUserDetails({
-        ...mockUserDetails,
-        ...user
+        ...(user || {}),
+        name: user?.name || 'Unknown User',
+        completionRate: Number.isFinite(user?.completionRate) ? user.completionRate : 0
       });
-      setUserTasks(mockTasks);
+      setUserTasks([]);
     } finally {
       setLoading(false);
     }
@@ -159,7 +122,12 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
                   <Avatar className="h-20 w-20 ring-4 ring-primary/20">
                     <AvatarImage src={userDetails.avatar} alt={userDetails.name} />
                     <AvatarFallback className="bg-gradient-primary text-primary-foreground text-xl font-bold">
-                      {userDetails.name.split(' ').map(n => n[0]).join('')}
+                      {String(userDetails.name || '')
+                        .split(' ')
+                        .map(n => n[0])
+                        .filter(Boolean)
+                        .join('')
+                        .toUpperCase() || '?'}
                     </AvatarFallback>
                   </Avatar>
                   
@@ -171,25 +139,31 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
                       </Badge>
                     </div>
                     
-                    <p className="text-muted-foreground mb-4">{userDetails.bio}</p>
+                    {userDetails.bio && (
+                      <p className="text-muted-foreground mb-4">{userDetails.bio}</p>
+                    )}
                     
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                       <div className="flex items-center gap-2">
                         <Mail className="h-4 w-4 text-primary" />
-                        <span className="text-muted-foreground">{userDetails.email}</span>
+                        <span className="text-muted-foreground">{userDetails.email || '—'}</span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Phone className="h-4 w-4 text-primary" />
-                        <span className="text-muted-foreground">{userDetails.phone}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <MapPin className="h-4 w-4 text-primary" />
-                        <span className="text-muted-foreground">{userDetails.location}</span>
-                      </div>
+                      {userDetails.phone && (
+                        <div className="flex items-center gap-2">
+                          <Phone className="h-4 w-4 text-primary" />
+                          <span className="text-muted-foreground">{userDetails.phone}</span>
+                        </div>
+                      )}
+                      {userDetails.location && (
+                        <div className="flex items-center gap-2">
+                          <MapPin className="h-4 w-4 text-primary" />
+                          <span className="text-muted-foreground">{userDetails.location}</span>
+                        </div>
+                      )}
                       <div className="flex items-center gap-2">
                         <Calendar className="h-4 w-4 text-primary" />
                         <span className="text-muted-foreground">
-                          Joined {formatDate(userDetails.joinDate)}
+                          Joined {formatDate(userDetails.joinDate || userDetails.createdAt)}
                         </span>
                       </div>
                     </div>
@@ -203,7 +177,7 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               <Card className="neo-card border-green-500/20">
                 <CardContent className="p-4 text-center">
                   <CheckCircle className="h-8 w-8 text-green-500 mx-auto mb-2" />
-                  <div className="text-2xl font-bold text-foreground">{userDetails.completedTasks}</div>
+                  <div className="text-2xl font-bold text-foreground">{userDetails.completed ?? 0}</div>
                   <div className="text-sm text-muted-foreground">Completed</div>
                 </CardContent>
               </Card>
@@ -211,7 +185,7 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               <Card className="neo-card border-blue-500/20">
                 <CardContent className="p-4 text-center">
                   <Clock className="h-8 w-8 text-blue-500 mx-auto mb-2" />
-                  <div className="text-2xl font-bold text-foreground">{userDetails.inProgressTasks}</div>
+                  <div className="text-2xl font-bold text-foreground">{userDetails.inProgress ?? 0}</div>
                   <div className="text-sm text-muted-foreground">In Progress</div>
                 </CardContent>
               </Card>
@@ -219,7 +193,7 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               <Card className="neo-card border-yellow-500/20">
                 <CardContent className="p-4 text-center">
                   <AlertCircle className="h-8 w-8 text-yellow-500 mx-auto mb-2" />
-                  <div className="text-2xl font-bold text-foreground">{userDetails.overdueTasks}</div>
+                  <div className="text-2xl font-bold text-foreground">{userDetails.overdue ?? 0}</div>
                   <div className="text-sm text-muted-foreground">Overdue</div>
                 </CardContent>
               </Card>
@@ -227,7 +201,9 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               <Card className="neo-card border-purple-500/20">
                 <CardContent className="p-4 text-center">
                   <Award className="h-8 w-8 text-purple-500 mx-auto mb-2" />
-                  <div className="text-2xl font-bold text-foreground">{userDetails.performanceScore}</div>
+                  <div className="text-2xl font-bold text-foreground">
+                    {Number.isFinite(userDetails.performanceScore) ? userDetails.performanceScore : '—'}
+                  </div>
                   <div className="text-sm text-muted-foreground">Performance</div>
                 </CardContent>
               </Card>
@@ -249,7 +225,7 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
                   </div>
                   <Progress value={userDetails.completionRate} className="h-3" />
                   <div className="text-xs text-muted-foreground">
-                    Average completion time: {userDetails.averageCompletionTime}
+                    Average completion time: {userDetails.avgCompletionTime || userDetails.averageCompletionTime || '—'}
                   </div>
                 </div>
               </CardContent>
@@ -264,6 +240,9 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               </TabsList>
               
               <TabsContent value="tasks" className="space-y-4">
+                {userTasks.filter(task => task && task.title).length === 0 && (
+                  <p className="text-sm text-muted-foreground">No tasks assigned to this user yet.</p>
+                )}
                 {userTasks.filter(task => task && task.title).map((task) => (
                   <Card key={task._id || task.id} className="neo-card border-border/50">
                     <CardContent className="p-4">
@@ -292,6 +271,9 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               </TabsContent>
               
               <TabsContent value="skills" className="space-y-4">
+                {(userDetails.skills || []).length === 0 && (
+                  <p className="text-sm text-muted-foreground">No skills on file for this user.</p>
+                )}
                 <Card className="neo-card border-border/50">
                   <CardContent className="p-4">
                     <div className="flex flex-wrap gap-2">
@@ -306,6 +288,9 @@ export function UserDetailsModal({ user, isOpen, onClose }) {
               </TabsContent>
               
               <TabsContent value="activity" className="space-y-4">
+                {(userDetails.recentActivity || []).length === 0 && (
+                  <p className="text-sm text-muted-foreground">No recent activity recorded for this user.</p>
+                )}
                 {(userDetails.recentActivity || []).map((activity, index) => (
                   <Card key={index} className="neo-card border-border/50">
                     <CardContent className="p-4">
