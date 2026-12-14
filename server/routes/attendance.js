@@ -37,7 +37,7 @@ const {
 } = require('../utils/liveLocationView');
 // The daily idle-grace equation (1 free idle hour per day) shared with the
 // salary calculation and the monitoring report, so all three agree.
-const { applyIdleGrace } = require('../utils/salaryHours');
+const { applyIdleGrace, splitHours } = require('../utils/salaryHours');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -1255,6 +1255,10 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     // deduction at all.
     const idleMinutesToday = Number(workSession?.productivity?.idleTime) || 0;
     const idleGrace = applyIdleGrace(hoursWorked, idleMinutesToday);
+    // 8h regular / 1.5x overtime, split from the SAME payable figure the
+    // salary engine prices — so the overtime reported at end of day is the
+    // overtime that later appears in Salary Management.
+    const daySplit = splitHours(idleGrace.actualHours);
     const workSummary = {
       workedHours: Math.round(hoursWorked * 100) / 100,
       idleMinutes: idleMinutesToday,
@@ -1262,6 +1266,9 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       countedIdleMinutes: idleGrace.countedIdleMinutes,
       idleDeductionHours: idleGrace.idleDeductionHours,
       actualHours: idleGrace.actualHours,
+      regularHours: daySplit.regularHours,
+      overtimeHours: daySplit.overtimeHours,
+      overtimeMultiplier: 1.5,
       targetHours: 8,
       meetsTarget: idleGrace.actualHours >= 8,
       comparison: idleGrace.actualHours >= 8 ? 'at-or-above-target' : 'below-target'

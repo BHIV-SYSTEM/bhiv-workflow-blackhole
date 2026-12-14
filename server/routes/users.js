@@ -21,6 +21,16 @@ const {
   computeDayProductivity,
   efficiencyLabelForDay,
 } = require("../utils/dayProductivity");
+// Same 8h regular / 1.5x overtime split (and the same 1-hour daily idle
+// grace) that Salary Management prices, so the day-end report and the
+// payslip can never disagree about an employee's hours.
+const { splitHours, IDLE_GRACE_MINUTES } = require("../utils/salaryHours");
+
+// Seconds -> "Xh Ym", never negative, never NaN.
+const formatHm = (seconds) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+};
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -324,6 +334,25 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const sessionM = Math.floor((resolvedSessionSec % 3600) / 60);
     const sessionHoursFormatted = `${sessionH}h ${sessionM}m`;
 
+    // --- Worked vs idle vs payable ---------------------------------------
+    // "Worked" is the time on the clock, "idle" the time spent away from it
+    // (the first hour of the day is free), and the payable figure is what is
+    // left after the free hour — the same equation the monitoring report's
+    // Actual Working Hours column and the salary engine both use.
+    const workedSeconds = totalActiveSeconds;
+    const rawIdleSecondsToday = rawIdleSeconds;
+    const countedIdleSecondsToday = countedIdleSeconds;
+    const actualWorkingSeconds = effectiveActiveSeconds;
+    const actualWorkingHoursFormatted = effectiveActiveHoursFormatted;
+
+    // --- Regular vs overtime ---------------------------------------------
+    // 8h/day regular, anything beyond paid at 1.5x — split from the payable
+    // figure, exactly as POST /new-salary/calculate does for that day.
+    const payableHours = Math.round((actualWorkingSeconds / 3600) * 100) / 100;
+    const daySplit = splitHours(payableHours);
+    const regularHours = daySplit.regularHours;
+    const overtimeHours = daySplit.overtimeHours;
+
     const avgProductivity = unified.legacyAvgProductivityScore;
     const avgMouse = unified.avgMouseActivity;
     let efficiencyScore = 0;
@@ -404,6 +433,21 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         effectiveActiveHours: effHours,
         effectiveActiveHoursFormatted,
         sessionHoursFormatted,
+        // Worked vs idle vs payable (1h of idle each day is free):
+        workedHoursFormatted: formatHm(workedSeconds),
+        rawIdleHoursFormatted: formatHm(rawIdleSecondsToday),
+        idleDeductionHoursFormatted: formatHm(countedIdleSecondsToday),
+        idleDeductionSeconds: countedIdleSecondsToday,
+        actualWorkingSeconds,
+        actualWorkingHoursFormatted,
+        idleGraceMinutes: IDLE_GRACE_MINUTES,
+        // Regular vs overtime on the payable figure (8h regular, 1.5x OT).
+        regularHours,
+        overtimeHours,
+        regularHoursFormatted: formatHm(regularHours * 3600),
+        overtimeHoursFormatted: formatHm(overtimeHours * 3600),
+        overtimeMultiplier: 1.5,
+        targetHours: 8,
         productivityScore: dayProductivity.score,
         legacyProductivityScore: avgProductivity,
         dayProductivity,

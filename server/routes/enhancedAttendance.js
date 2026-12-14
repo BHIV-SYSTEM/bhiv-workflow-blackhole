@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
-const { applyIdleGrace } = require('../utils/salaryHours');
+const { applyIdleGrace, splitHours } = require('../utils/salaryHours');
 const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
@@ -515,6 +515,9 @@ router.post('/end-day', auth, async (req, res) => {
       console.warn('⚠️ Could not load idle time for end-day summary:', idleErr.message);
     }
     const idleGrace = applyIdleGrace(attendanceRecord.totalHoursWorked, idleMinutesToday);
+    // Same 8h regular / 1.5x overtime split as attendance.js and the salary
+    // engine, taken from the payable figure after the daily idle grace.
+    const daySplit = splitHours(idleGrace.actualHours);
     const workSummary = {
       workedHours: attendanceRecord.totalHoursWorked,
       idleMinutes: idleMinutesToday,
@@ -522,6 +525,9 @@ router.post('/end-day', auth, async (req, res) => {
       countedIdleMinutes: idleGrace.countedIdleMinutes,
       idleDeductionHours: idleGrace.idleDeductionHours,
       actualHours: idleGrace.actualHours,
+      regularHours: daySplit.regularHours,
+      overtimeHours: daySplit.overtimeHours,
+      overtimeMultiplier: 1.5,
       targetHours: 8,
       meetsTarget: idleGrace.actualHours >= 8,
       comparison: idleGrace.actualHours >= 8 ? 'at-or-above-target' : 'below-target'

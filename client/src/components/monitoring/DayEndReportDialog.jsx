@@ -31,6 +31,15 @@ import { formatDate } from '@/lib/dateFormat';
 import { dayScore, dayZone, dayZoneStyle, dayEfficiencyLabel } from '@/lib/dayProductivity';
 
 /**
+ * Formats a number of seconds as "Xh Ym". Server-side helpers must not be
+ * imported here (this file is pure client display for the print/PDF path).
+ */
+const formatHm = (seconds) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+};
+
+/**
  * Generates an executive A4 printable HTML document.
  * Injected into a standalone hidden iframe to completely eliminate Radix portal & dialog scroll-lock bugs.
  */
@@ -56,6 +65,16 @@ function generatePrintableReportHtml(data) {
   const mouseEvents = (metrics.mouseEvents || 0).toLocaleString();
   const mouseScore = metrics.mouseScore ?? 0;
   const tasksDone = `${taskCounts.completed || 0} / ${taskCounts.total || 0}`;
+
+  // Worked vs idle vs payable, plus the regular/OT split on the payable
+  // figure (8h regular, overtime at 1.5x). All values come from the
+  // server's daily-summary payload; fallbacks keep the report rendering
+  // when a field is missing.
+  const workedText = metrics.activeHoursFormatted || formatHm(metrics.activeSeconds || 0);
+  const idleText = formatHm((metrics.rawIdleSeconds ?? metrics.idleSeconds) || 0);
+  const actualText = metrics.actualWorkingHoursFormatted || metrics.effectiveActiveHoursFormatted || workedText;
+  const regText = Number.isFinite(metrics.regularHours) ? `${metrics.regularHours.toFixed(2)}h` : '0h';
+  const otText = Number.isFinite(metrics.overtimeHours) ? `${metrics.overtimeHours.toFixed(2)}h` : '0h';
 
   const escapeHtml = (str) => {
     if (!str) return '';
@@ -287,6 +306,27 @@ function generatePrintableReportHtml(data) {
       white-space: pre-wrap;
       line-height: 1.45;
     }
+    .work-split-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 4px;
+    }
+    .work-split-table td {
+      padding: 6px 8px;
+      border: 1px solid #e2e8f0;
+      font-size: 11px;
+    }
+    .work-split-table td:first-child {
+      background: #f8fafc;
+      font-weight: 600;
+      color: #64748b;
+      width: 45%;
+      white-space: nowrap;
+    }
+    .work-split-table td:last-child {
+      font-weight: 700;
+      color: #0f172a;
+    }
     .signatures {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -394,6 +434,27 @@ function generatePrintableReportHtml(data) {
       </div>
     </div>
 
+    <div class="section-title">Worked Time, Idle & Overtime</div>
+    <table class="work-split-table">
+      <tr>
+        <td>Worked (session)</td>
+        <td>${workedText}</td>
+      </tr>
+      <tr>
+        <td>Idle (first 1h free)</td>
+        <td>${idleText}</td>
+      </tr>
+      <tr>
+        <td>Actual Working Time (worked − idle)</td>
+        <td>${actualText}</td>
+      </tr>
+      <tr>
+        <td>Regular / OT (1.5×)</td>
+        <td>${regText} / ${otText}</td>
+      </tr>
+    </table>
+    <p class="footer-note">First 1h of idle is free each day; idle beyond that is deducted from the payable hours. Overtime is hours beyond 8h/day, paid at 1.5x.</p>
+
     <div class="section-title">Daily Objective & Output Target</div>
     <div class="aim-box">
       <div class="aim-header">
@@ -493,6 +554,16 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
   const hasActivity = metrics.hasActivity ?? (productivity > 0);
   const efficiency = productivity;
   const efficiencyLabel = hasActivity && serverZone !== 'none' ? dayEfficiencyLabel(productivity, serverZone) : 'No Activity';
+
+  // Worked vs idle vs payable + regular/OT split on the payable figure.
+  // Values come from the server's daily-summary payload (which now sends
+  // actualWorkingHoursFormatted, regularHours, overtimeHours); the local
+  // fallbacks keep the dialog rendering when a field is missing.
+  const workedText = metrics.activeHoursFormatted || formatHm(metrics.activeSeconds || 0);
+  const idleText = formatHm((metrics.rawIdleSeconds ?? metrics.idleSeconds) || 0);
+  const actualWorkingText = metrics.actualWorkingHoursFormatted || metrics.effectiveActiveHoursFormatted || workedText;
+  const regularText = Number.isFinite(metrics.regularHours) ? metrics.regularHours.toFixed(2) : '0.00';
+  const overtimeText = Number.isFinite(metrics.overtimeHours) ? metrics.overtimeHours.toFixed(2) : '0.00';
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -658,6 +729,38 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
                     <CheckCircle2 className="h-3.5 w-3.5 text-amber-500" /> Tasks Done
                   </div>
                 </div>
+              </div>
+
+              {/* Worked vs idle vs payable + overtime — the figures used for payroll */}
+              <div className="p-4 rounded-xl bg-muted/40 border border-border/70 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-primary uppercase tracking-wide">
+                  <Clock className="h-4 w-4" /> Worked Time, Idle & Overtime
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+                  <div className="p-2 rounded-lg bg-blue-500/10 border border-blue-500/20">
+                    <p className="text-sm font-semibold text-blue-600">{workedText}</p>
+                    <p className="text-[10px] text-muted-foreground">Worked (session)</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-indigo-500/10 border border-indigo-500/20">
+                    <p className="text-sm font-semibold text-indigo-600">{idleText}</p>
+                    <p className="text-[10px] text-muted-foreground">Idle (first 1h free)</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-teal-500/10 border border-teal-500/20">
+                    <p className="text-sm font-semibold text-teal-600">{actualWorkingText}</p>
+                    <p className="text-[10px] text-muted-foreground">Actual Working Time (worked − idle)</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-purple-500/10 border border-purple-500/20">
+                    <p className="text-sm font-semibold text-purple-600">{regularText} hrs</p>
+                    <p className="text-[10px] text-muted-foreground">Regular</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20">
+                    <p className="text-sm font-semibold text-amber-600">{overtimeText} hrs</p>
+                    <p className="text-[10px] text-muted-foreground">OT (1.5×)</p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  First hour of idle is free each day; idle beyond that is deducted from the payable hours. Overtime is hours beyond 8h/day at 1.5x.
+                </p>
               </div>
 
               {/* Daily Aim Section */}
