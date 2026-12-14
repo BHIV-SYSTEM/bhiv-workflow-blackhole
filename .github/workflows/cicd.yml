@@ -196,6 +196,11 @@ jobs:
             
             # Generate target compose file from template by substituting the image tag
             sed "s|IMG_TAG|${{ needs.build.outputs.sha_short }}|g" docker-compose.production.template.yml > docker-compose.production.yml
+            # Verify the compose was generated with the expected image tags
+            if ! grep -q "bhiv/niyantran-backend:${{ needs.build.outputs.sha_short }}" docker-compose.production.yml || ! grep -q "bhiv/niyantran-frontend:${{ needs.build.outputs.sha_short }}" docker-compose.production.yml; then
+              echo "ERROR: docker-compose.production.yml has wrong image tags"
+              exit 1
+            fi
 
             # Validate compose config before deploy
             docker compose -f docker-compose.production.yml config
@@ -203,9 +208,6 @@ jobs:
             # Deploy production stack
             docker compose -f docker-compose.production.yml pull
             
-            # Log out from Docker Hub to secure credentials on the VM
-            docker logout
-
             docker compose -f docker-compose.production.yml up -d --remove-orphans
             
             # to Reload NGINX
@@ -250,6 +252,9 @@ jobs:
             
             # Prune old images while preserving recently built ones (last 7 days / 168 hours) to speed up rollbacks
             docker image prune -af --filter "until=168h"
+            
+            # Log out from Docker Hub to secure credentials on the VM
+            docker logout
           EOF
 
       - name: Update Release Documentation on Success
@@ -309,9 +314,6 @@ jobs:
               # Pull last healthy tag
               docker compose -f docker-compose.production.yml pull
               
-              # Log out from Docker Hub to secure credentials on the VM
-              docker logout
-              
               # Deploy last healthy tag
               docker compose -f docker-compose.production.yml up -d --remove-orphans
               
@@ -320,6 +322,9 @@ jobs:
               
               # Log deployed image versions for easier troubleshooting
               docker compose -f docker-compose.production.yml images
+              
+              # Log out from Docker Hub to secure credentials on the VM
+              docker logout
               
               # Post-Rollback Verification (Run health check again)
               echo "Waiting for rollback services to be healthy..."
