@@ -205,8 +205,38 @@ jobs:
             # Validate compose config before deploy
             docker compose -f docker-compose.production.yml config
             
+            # Pull images with retries: the VM's containerd overlayfs occasionally
+            # fails extracting a layer (failed UtimesNanoAt ... no such file or
+            # directory). That is an environmental/transient error, not a bad
+            # image — so prune partial layers and, if it persists, restart the
+            # Docker daemon instead of failing the whole deploy on first hiccup.
+            pull_images_with_retry() {
+              local attempt
+              for attempt in 1 2 3 4 5; do
+                if docker compose -f docker-compose.production.yml pull; then
+                  echo "Images pulled successfully (attempt ${attempt}/5)."
+                  return 0
+                fi
+                echo "WARN: docker compose pull failed (attempt ${attempt}/5)"
+                df -h /var/lib/docker || true
+                docker system df || true
+                docker image prune -f >/dev/null 2>&1 || true
+                if [ "${attempt}" -eq 3 ]; then
+                  echo "Restarting Docker daemon to clear stuck overlayfs snapshot state..."
+                  (sudo systemctl restart docker || systemctl restart docker) || true
+                  for i in $(seq 1 24); do
+                    if docker info >/dev/null 2>&1; then break; fi
+                    sleep 5
+                  done
+                fi
+                sleep 15
+              done
+              echo "ERROR: docker compose pull failed after 5 attempts"
+              return 1
+            }
+
             # Deploy production stack
-            docker compose -f docker-compose.production.yml pull
+            pull_images_with_retry
             
             docker compose -f docker-compose.production.yml up -d --remove-orphans
             
@@ -311,8 +341,32 @@ jobs:
               # Log in to Docker Hub on the VM to authenticate for rollback pulls
               echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
               
-              # Pull last healthy tag
-              docker compose -f docker-compose.production.yml pull
+              # Pull last healthy tag (same retry hardening as the deploy pull:
+              # a transient overlayfs extraction failure must not break rollback)
+              pull_rollback_images_with_retry() {
+                local attempt
+                for attempt in 1 2 3 4 5; do
+                  if docker compose -f docker-compose.production.yml pull; then
+                    echo "Rollback images pulled successfully (attempt ${attempt}/5)."
+                    return 0
+                  fi
+                  echo "WARN: rollback docker compose pull failed (attempt ${attempt}/5)"
+                  df -h /var/lib/docker || true
+                  docker image prune -f >/dev/null 2>&1 || true
+                  if [ "${attempt}" -eq 3 ]; then
+                    echo "Restarting Docker daemon to clear stuck overlayfs snapshot state..."
+                    (sudo systemctl restart docker || systemctl restart docker) || true
+                    for i in $(seq 1 24); do
+                      if docker info >/dev/null 2>&1; then break; fi
+                      sleep 5
+                    done
+                  fi
+                  sleep 15
+                done
+                echo "ERROR: rollback docker compose pull failed after 5 attempts"
+                return 1
+              }
+              pull_rollback_images_with_retry
               
               # Deploy last healthy tag
               docker compose -f docker-compose.production.yml up -d --remove-orphans
