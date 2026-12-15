@@ -77,11 +77,16 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     setHolidayHours(holidays.length * 8);
   }, [holidays]);
 
-  // Preview each employee's salary as the admin types a rate. Uses the same
-  // 8h regular / 1.5x overtime split the server applies on save, so the number
-  // in the table matches the number that gets confirmed.
-  useEffect(() => {
-    const updatedUsers = usersData.map(userData => {
+  // Preview each employee's salary as the admin types a rate. Derived from
+  // the CURRENT hours, rate and holidays on every render instead of being
+  // written back into usersData, so the figure can only ever be a function
+  // of the hours and rate shown beside it — it can never go stale when new
+  // hours arrive or a rate is edited (the cause of rows showing a salary
+  // that matched neither the hours nor the rate in that row).
+  // Uses the same 8h regular / 1.5x overtime split the server applies on
+  // save, so the number in the table matches the number that gets confirmed.
+  const pricedUsers = useMemo(
+    () => usersData.map(userData => {
       const perHourRate = parseFloat(userRates[userData.userId] || 0);
       const priced = priceEmployeeRange(userData, holidayHours, perHourRate);
 
@@ -95,24 +100,23 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
         overtimeEarnings: priced.overtimeEarnings,
         calculatedSalary: priced.totalEarnings
       };
-    });
-    setUsersData(updatedUsers);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userRates, holidayHours]);
+    }),
+    [usersData, userRates, holidayHours]
+  );
 
   // Employees with worked hours — only these take part in bulk calculate/confirm.
   const usersWithWorkingHours = useMemo(
-    () => usersData.filter(u => Number.isFinite(u.cumulativeHours) && u.cumulativeHours > 0),
-    [usersData]
+    () => pricedUsers.filter(u => Number.isFinite(u.cumulativeHours) && u.cumulativeHours > 0),
+    [pricedUsers]
   );
   // Page-wide employee selection: the table and its status counts follow the
   // chosen employee. Bulk calculate/confirm still operates on the FULL list,
   // so a filter can never make anyone silently skip a save.
   const employeeScopedData = useMemo(
     () => (selectedUserId
-      ? usersData.filter(u => String(u.userId) === String(selectedUserId))
-      : usersData),
-    [usersData, selectedUserId]
+      ? pricedUsers.filter(u => String(u.userId) === String(selectedUserId))
+      : pricedUsers),
+    [pricedUsers, selectedUserId]
   );
   // The table itself lists EVERY employee (0 hours and already-confirmed ones
   // included) so nobody silently disappears from the page.
@@ -678,18 +682,24 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                           </TableRow>
                         ) : (
                           filteredUsersData.map((userData) => {
-                            // The priced total follows the payable hours the
-                            // server will save (actual + holidays); fall back
-                            // to the gross sum for payloads without it.
-                            const totalHours = Number.isFinite(userData.totalCumulativeHours)
-                              ? userData.totalCumulativeHours
-                              : (userData.cumulativeHours || 0) + holidayHours;
-                            const salary = userData.calculatedSalary || 0;
-                            const days = Array.isArray(userData.days) ? userData.days : [];
-                            const isExpanded = expandedUserId === userData.userId;
+                            // Payable hours after the daily 1-hour idle grace.
+                            // Every figure in this row — Actual, Total and the
+                            // salary — is derived from the SAME payable base,
+                            // so the columns can never disagree with each other.
                             const actualHours = Number.isFinite(userData.actualHours)
                               ? userData.actualHours
                               : (userData.cumulativeHours || 0);
+                            // The priced total follows the payable hours the
+                            // server will save (payable + holidays); fall back
+                            // to payable + holidays for payloads without it —
+                            // never gross + holidays, which would show more
+                            // hours than the salary was priced on.
+                            const totalHours = Number.isFinite(userData.totalCumulativeHours)
+                              ? userData.totalCumulativeHours
+                              : actualHours + holidayHours;
+                            const salary = userData.calculatedSalary || 0;
+                            const days = Array.isArray(userData.days) ? userData.days : [];
+                            const isExpanded = expandedUserId === userData.userId;
 
                             return (
                               <React.Fragment key={userData.userId}>

@@ -559,8 +559,9 @@ router.put("/:id/status", auth, adminAuth, async (req, res) => {
 })
 
 // Update user work mode (admin only) - WFH or WFO
-// WFH employees have max 8 hours/day cap
-// WFO employees have no hour cap (can work 12, 14, 16+ hours)
+// workMode only records WHERE hours are tracked (remote vs office).
+// Hours and overtime rules are identical for both: past 8h/day is overtime
+// for office employees and work-from-home employees alike.
 router.put("/:id/work-mode", auth, adminAuth, async (req, res) => {
   try {
     const { id } = req.params
@@ -585,22 +586,20 @@ router.put("/:id/work-mode", auth, adminAuth, async (req, res) => {
 
     await auditLogService.log(req.user.id, 'UPDATE_USER_WORK_MODE', 'USER', user._id, {
       newWorkMode: workMode,
-      note: workMode === 'WFH' ? 'Max 8 hours/day cap applied' : 'No hour cap (unlimited hours)'
+      note: 'Location tagging only — no hour cap; overtime counts past 8h/day for both modes'
     });
 
     res.json({
       success: true,
       message: workMode === 'WFH'
-        ? "User set to Work From Home (8h/day max cap)"
-        : "User set to Work From Office (no hour cap)",
+        ? "User set to Work From Home (hours tracked as remote; overtime counts as usual)"
+        : "User set to Work From Office (hours tracked as office; overtime counts as usual)",
       user,
       rules: {
         workMode,
-        maxHoursPerDay: workMode === 'WFH' ? 8 : 'Unlimited',
-        overtimeAllowed: workMode === 'WFO',
-        description: workMode === 'WFH'
-          ? 'WFH employees are capped at 8 hours per calendar day. Sessions spanning midnight are auto-ended.'
-          : 'WFO employees can work unlimited hours (12, 14, 16+ hours). No automatic capping.'
+        maxHoursPerDay: 'Unlimited (hours past 8/day are overtime)',
+        overtimeAllowed: true,
+        description: 'Work mode only tags where the hours were worked. WFH and office employees are paid overtime identically for hours past 8 per calendar day.'
       }
     })
   } catch (error) {
@@ -640,8 +639,8 @@ router.put("/bulk/work-mode", auth, adminAuth, async (req, res) => {
       modifiedCount: result.modifiedCount,
       rules: {
         workMode,
-        maxHoursPerDay: workMode === 'WFH' ? 8 : 'Unlimited',
-        overtimeAllowed: workMode === 'WFO'
+        maxHoursPerDay: 'Unlimited (hours past 8/day are overtime)',
+        overtimeAllowed: true
       }
     })
   } catch (error) {

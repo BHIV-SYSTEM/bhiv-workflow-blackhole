@@ -146,8 +146,8 @@ const priceHours = (split, perHourRate) => {
  * Hours for a single DailyAttendance record.
  *
  * Prefers the persisted `totalHoursWorked` because that value already has the
- * workflow's rules applied to it (biometric priority, break deduction and the
- * WFH 8-hour cap). Only falls back to raw clock times when it is absent, for
+ * workflow's rules applied to it (biometric priority and break deduction).
+ * Only falls back to raw clock times when it is absent, for
  * records written before those rules existed.
  *
  * @param {object} record - a DailyAttendance document (lean or hydrated)

@@ -373,8 +373,9 @@ const dailyAttendanceSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// WFH Maximum Hours Cap - ONLY applies to WFH employees
-const WFH_MAX_HOURS_PER_DAY = 8;
+// Standard hours per day — hours beyond this are overtime for EVERY employee,
+// whether they worked from the office or from home (extras are extras).
+const MAX_REGULAR_HOURS_PER_DAY = 8;
 
 // Pre-save middleware to calculate hours and detect discrepancies
 dailyAttendanceSchema.pre('save', async function(next) {
@@ -399,45 +400,16 @@ dailyAttendanceSchema.pre('save', async function(next) {
     const timeDiff = endTime.getTime() - startTime.getTime();
     let totalHours = Math.max(0, (timeDiff / (1000 * 60 * 60)) - (this.breakTime / 60));
     
-    // ============================================
-    // WFH HOUR CAPPING LOGIC - ONLY FOR WFH EMPLOYEES
-    // WFO employees can work unlimited hours (12, 14, 16+)
-    // ============================================
-    let isWFH = false;
-    try {
-      // Check if work location type indicates WFH
-      if (this.workLocationType === 'Home' || this.workLocationType === 'Remote') {
-        isWFH = true;
-      }
-      
-      // Also check user's workMode setting
-      if (!isWFH && this.user && !this.populated('user')) {
-        const User = require('./User');
-        const userDoc = await User.findById(this.user).select('workMode').lean();
-        if (userDoc?.workMode === 'WFH') {
-          isWFH = true;
-        }
-      } else if (this.populated('user') && this.user?.workMode === 'WFH') {
-        isWFH = true;
-      }
-      
-      // Apply WFH cap if applicable
-      if (isWFH && totalHours > WFH_MAX_HOURS_PER_DAY) {
-        // Store original hours for audit
-        this.systemNotes = (this.systemNotes || '') + 
-          ` [WFH Cap Applied: ${totalHours.toFixed(2)}h → ${WFH_MAX_HOURS_PER_DAY}h]`;
-        totalHours = WFH_MAX_HOURS_PER_DAY;
-      }
-    } catch (err) {
-      console.error('Error checking WFH status in DailyAttendance pre-save:', err.message);
-      // Continue without capping if error occurs
-    }
+    // ============================================================
+    // NO WFH CAP: hours are hours. A work-from-home employee who
+    // works past the standard day earns overtime exactly like an
+    // office employee — extras are extras for everyone.
+    // ============================================================
     
     this.totalHoursWorked = Math.round(totalHours * 100) / 100;
-    this.regularHours = Math.min(totalHours, 8);
-    // For WFH: overtimeHours will always be 0 due to cap
-    // For WFO: overtimeHours can be positive (12h work = 4h overtime)
-    this.overtimeHours = Math.max(0, totalHours - 8);
+    this.regularHours = Math.min(totalHours, MAX_REGULAR_HOURS_PER_DAY);
+    // Overtime for everyone: WFH or office (12h work = 4h overtime)
+    this.overtimeHours = Math.max(0, totalHours - MAX_REGULAR_HOURS_PER_DAY);
     
     // Allocate hours based on work location type
     if (this.workLocationType === 'Office') {
