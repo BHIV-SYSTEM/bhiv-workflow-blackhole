@@ -216,17 +216,8 @@ export default function Login() {
               )}
             </Button>
 
-            <div className="w-full pt-4 border-t border-border/60 text-center">
-              <p className="text-sm text-muted-foreground">
-                Don&apos;t have an account?{" "}
-                <Link
-                  to="/register"
-                  className="text-primary hover:text-primary/80 font-semibold underline-offset-4 hover:underline transition-colors"
-                >
-                  Create one now
-                </Link>
-              </p>
-            </div>
+            {/* Public self-service sign-up removed: accounts are created only
+                by Admin/Manager via User Management. See /api/auth/register. */}
           </CardFooter>
         </form>
       </Card>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -35,22 +35,24 @@ import { api, API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { Toaster } from '@/components/ui/toaster';
 
-// Import monitoring components
-import { TeamOverviewGrid } from '@/components/monitoring/TeamOverviewGrid';
-import { EmployeeDetailModal } from '@/components/monitoring/EmployeeDetailModal';
-import { DailyMonitoringView } from '@/components/monitoring/DailyMonitoringView';
-import { MonthlyMonitoringView } from '@/components/monitoring/MonthlyMonitoringView';
-import { MonitoringDashboard } from '@/components/monitoring/MonitoringDashboard';
-import { ActivityChart } from '@/components/monitoring/ActivityChart';
-import { AlertsPanel } from '@/components/monitoring/AlertsPanel';
-import { ReportsGenerator } from '@/components/monitoring/ReportsGenerator';
-import { BulkMonitoringControls } from '@/components/monitoring/BulkMonitoringControls';
-import { AIInsightsPanel } from '@/components/monitoring/AIInsightsPanel';
-import { WhitelistManager } from '@/components/monitoring/WhitelistManager';
-import { ProductionDashboard } from '@/components/monitoring/ProductionDashboard';
-import { TrinetraConsole } from '@/components/monitoring/TrinetraConsole';
-import { MissedProgressReasonsPanel } from '@/components/monitoring/MissedProgressReasonsPanel';
-import LiveLocationPanel from '@/components/attendance/LiveLocationPanel';
+// Import monitoring components — lazy-loaded per tab so the initial bundle
+// does not carry all 15 panels (charts, reports, TRINETRA console …). Each
+// chunk is fetched the first time its tab is opened.
+const TeamOverviewGrid = React.lazy(() => import('@/components/monitoring/TeamOverviewGrid').then((m) => ({ default: m.TeamOverviewGrid })));
+const EmployeeDetailModal = React.lazy(() => import('@/components/monitoring/EmployeeDetailModal').then((m) => ({ default: m.EmployeeDetailModal })));
+const DailyMonitoringView = React.lazy(() => import('@/components/monitoring/DailyMonitoringView').then((m) => ({ default: m.DailyMonitoringView })));
+const MonthlyMonitoringView = React.lazy(() => import('@/components/monitoring/MonthlyMonitoringView').then((m) => ({ default: m.MonthlyMonitoringView })));
+const MonitoringDashboard = React.lazy(() => import('@/components/monitoring/MonitoringDashboard').then((m) => ({ default: m.MonitoringDashboard })));
+const ActivityChart = React.lazy(() => import('@/components/monitoring/ActivityChart').then((m) => ({ default: m.ActivityChart })));
+const AlertsPanel = React.lazy(() => import('@/components/monitoring/AlertsPanel').then((m) => ({ default: m.AlertsPanel })));
+const ReportsGenerator = React.lazy(() => import('@/components/monitoring/ReportsGenerator').then((m) => ({ default: m.ReportsGenerator })));
+const BulkMonitoringControls = React.lazy(() => import('@/components/monitoring/BulkMonitoringControls').then((m) => ({ default: m.BulkMonitoringControls })));
+const AIInsightsPanel = React.lazy(() => import('@/components/monitoring/AIInsightsPanel').then((m) => ({ default: m.AIInsightsPanel })));
+const WhitelistManager = React.lazy(() => import('@/components/monitoring/WhitelistManager').then((m) => ({ default: m.WhitelistManager })));
+const ProductionDashboard = React.lazy(() => import('@/components/monitoring/ProductionDashboard').then((m) => ({ default: m.ProductionDashboard })));
+const TrinetraConsole = React.lazy(() => import('@/components/monitoring/TrinetraConsole').then((m) => ({ default: m.TrinetraConsole })));
+const MissedProgressReasonsPanel = React.lazy(() => import('@/components/monitoring/MissedProgressReasonsPanel').then((m) => ({ default: m.MissedProgressReasonsPanel })));
+const LiveLocationPanel = React.lazy(() => import('@/components/attendance/LiveLocationPanel'));
 import { getIstDateKey } from '@/lib/dayProductivity';
 
 export function EmployeeMonitoring() {
@@ -116,6 +118,11 @@ export function EmployeeMonitoring() {
 
   const summaryControllerRef = useRef(null);
   const summaryInFlightRef = useRef(false);
+  // sessionStorage mirror of the summary — written at most once a minute (and
+  // always on user-driven loads) instead of on every 15 s background tick.
+  // The cache only serves first paint after navigation; React state is the
+  // live source of truth while the page stays open.
+  const summaryCacheWriteRef = useRef({ at: 0, counts: null, employees: null, day: null });
 
   // Employee Selection for 1-Click Detail View Modal
   const [detailEmployee, setDetailEmployee] = useState(null);
@@ -137,6 +144,11 @@ export function EmployeeMonitoring() {
     if (id) setSelectedEmployeeFilter(id);
   };
 
+  // Stable handler so React.memo'd panels (TeamOverviewGrid,
+  // DailyMonitoringView) can skip re-renders when only unrelated parent
+  // state changed (the 15 s summary tick re-renders this page constantly).
+  const handleSelectDetailEmployee = useCallback((emp) => setDetailEmployee(emp), []);
+
   useEffect(() => {
     fetchDepartments();
     fetchEmployeeList();
@@ -147,11 +159,32 @@ export function EmployeeMonitoring() {
   }, [statusTab, filterDepartment, debouncedSearch, reloadSummaryKey]);
 
   useEffect(() => {
-    // Auto-refresh real-time summary every 15 seconds when on live view mode
-    if (viewMode === 'live' && !debouncedSearch) {
-      const interval = setInterval(() => fetchTeamSummary(true), 15000);
-      return () => clearInterval(interval);
-    }
+    // Auto-refresh real-time summary every 15 seconds when on live view mode.
+    // Paused while the window is hidden (no requests, no renders, no battery
+    // burn for a background tab) and resumed on refocus; an in-flight request
+    // also skips overlapping background refreshes inside fetchTeamSummary.
+    if (viewMode !== 'live' || debouncedSearch) return undefined;
+    let interval = null;
+    const start = () => {
+      if (!interval) interval = setInterval(() => fetchTeamSummary(true), 15000);
+    };
+    const stop = () => {
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else stop();
+    };
+    if (document.visibilityState === 'visible') start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, statusTab, filterDepartment, debouncedSearch]);
 
   const fetchEmployeeList = async () => {
@@ -175,8 +208,9 @@ export function EmployeeMonitoring() {
   const fetchTeamSummary = async (isBackgroundRefresh = false) => {
     // A 15-second background refresh must not cancel a slower first load;
     // otherwise every request is aborted before it can return, leaving the
-    // employee dropdown permanently at zero.
+    // employee dropdown permanently at zero. Hidden tabs skip entirely.
     if (summaryInFlightRef.current && isBackgroundRefresh) return;
+    if (isBackgroundRefresh && document.visibilityState === 'hidden') return;
 
     if (!isBackgroundRefresh) {
       setLoadingTeamSummary(true);
@@ -221,11 +255,28 @@ export function EmployeeMonitoring() {
         const fetchedEmployees = response.data.employees || [];
         const counts = response.data.counts || {};
         try {
-          if (counts && typeof counts.activeCount === 'number') {
-            sessionStorage.setItem('niyantran_monitoring_counts', JSON.stringify(counts));
+          const now = Date.now();
+          const cacheRef = summaryCacheWriteRef.current;
+          // User-driven loads always mirror; background ticks at most 1/min.
+          const due = !isBackgroundRefresh || now - cacheRef.at >= 60000;
+          if (due) {
+            const countsStr = JSON.stringify(counts);
+            const employeesStr = JSON.stringify(fetchedEmployees);
+            const dayStr = getIstDateKey();
+            const changed = cacheRef.counts !== countsStr
+              || cacheRef.employees !== employeesStr
+              || cacheRef.day !== dayStr;
+            if (changed) {
+              if (counts && typeof counts.activeCount === 'number') {
+                sessionStorage.setItem('niyantran_monitoring_counts', countsStr);
+              }
+              sessionStorage.setItem('niyantran_monitoring_employees', employeesStr);
+              sessionStorage.setItem('niyantran_monitoring_day', dayStr);
+              summaryCacheWriteRef.current = { at: now, counts: countsStr, employees: employeesStr, day: dayStr };
+            } else {
+              cacheRef.at = now; // unchanged — just re-arm the throttle timer
+            }
           }
-          sessionStorage.setItem('niyantran_monitoring_employees', JSON.stringify(fetchedEmployees));
-          sessionStorage.setItem('niyantran_monitoring_day', getIstDateKey());
         } catch (e) {}
 
         setTeamSummaryData({
@@ -394,6 +445,16 @@ export function EmployeeMonitoring() {
   const totalCount = teamSummaryData.counts?.totalEmployees ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.length : null);
 
   return (
+    <React.Suspense
+      fallback={
+        <div className="min-h-screen bg-background p-4 sm:p-6">
+          <div className="flex items-center justify-center gap-3 py-24 text-sm text-muted-foreground">
+            <RefreshCw className="h-4 w-4 animate-spin" />
+            Loading view…
+          </div>
+        </div>
+      }
+    >
     <div className="min-h-screen bg-background p-4 sm:p-6 space-y-6">
       {/* ========== PAGE HEADER ========== */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-6">
@@ -667,7 +728,7 @@ export function EmployeeMonitoring() {
             employees={visibleTeamEmployees}
             summary={teamSummaryData.summary}
             loading={loadingTeamSummary}
-            onSelectEmployee={(emp) => setDetailEmployee(emp)}
+            onSelectEmployee={handleSelectDetailEmployee}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             departmentFilter={filterDepartment}
@@ -683,7 +744,7 @@ export function EmployeeMonitoring() {
         {/* 2. DAILY VIEW */}
         <TabsContent value="daily" className="mt-6">
           <DailyMonitoringView
-            onSelectEmployee={(emp) => setDetailEmployee(emp)}
+            onSelectEmployee={handleSelectDetailEmployee}
             departmentFilter={filterDepartment}
             statusTab={statusTab}
             searchQuery={searchQuery}
@@ -840,5 +901,6 @@ export function EmployeeMonitoring() {
 
       <Toaster />
     </div>
+    </React.Suspense>
   );
 }

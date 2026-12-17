@@ -38,7 +38,8 @@ const {
   eachIstDateKey,
   evaluateSample,
   summarizeActivitiesWithSession,
-  resolveSessionsMap
+  resolveSessionsMap,
+  getIdlePolicy
 } = require('../utils/telemetryMetrics');
 const {
   computeDayProductivity,
@@ -640,13 +641,27 @@ router.get('/screenshots/:employeeId', async (req, res) => {
     }
 
     const fallbackStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const parsedStart = startDate ? new Date(startDate) : fallbackStart;
-    const parsedEnd = endDate ? new Date(endDate) : new Date();
+    // Date-only params (YYYY-MM-DD) are IST calendar days — the same convention
+    // as every other monitoring query. `new Date('YYYY-MM-DD')` is UTC midnight,
+    // which would drop screenshots captured 00:00–05:30 IST (they fall on the
+    // previous UTC day) and truncate the end of the requested day. Full
+    // timestamps are passed through unchanged.
+    const parseBoundary = (val, isEnd) => {
+      if (!val) return null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(val).trim())) {
+        const { start, end } = getIstDayBounds(String(val).trim());
+        return isEnd ? end : start;
+      }
+      const d = new Date(val);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const parsedStart = startDate ? parseBoundary(startDate, false) : fallbackStart;
+    const parsedEnd = endDate ? parseBoundary(endDate, true) : new Date();
     const query = {
       employee: employeeId,
       timestamp: {
-        $gte: Number.isNaN(parsedStart.getTime()) ? fallbackStart : parsedStart,
-        $lte: Number.isNaN(parsedEnd.getTime()) ? new Date() : parsedEnd
+        $gte: parsedStart || fallbackStart,
+        $lte: parsedEnd || new Date()
       }
     };
 
@@ -683,7 +698,11 @@ router.get('/screenshots/:employeeId', async (req, res) => {
 // Get monitoring alerts
 router.get('/alerts', async (req, res) => {
   try {
-    const { employeeId, severity, status = 'active', startDate, endDate, limit = 100 } = req.query;
+    const { employeeId, severity, status = 'active', startDate, endDate, limit } = req.query;
+
+    // Clamp the caller-supplied page size: `limit` used to pass straight to
+    // Mongo (limit=999999999 → unbounded memory), NaN also slipped through.
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
 
     const query = {};
     if (employeeId) query.employee = employeeId;
@@ -700,7 +719,7 @@ router.get('/alerts', async (req, res) => {
 
     const alerts = await MonitoringAlert.find(query)
       .sort({ timestamp: -1 })
-      .limit(parseInt(limit))
+      .limit(safeLimit)
       .populate('employee', 'name email department')
       .populate('acknowledged_by', 'name email')
       .populate('resolved_by', 'name email');
@@ -1002,13 +1021,26 @@ router.get('/productivity/:employeeId', async (req, res) => {
     const { employeeId } = req.params;
     const { startDate, endDate } = req.query;
 
-    const start = startDate ? new Date(startDate) : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const end = endDate ? new Date(endDate) : new Date();
+    // Default 7-day window; clamp any caller-supplied range to 180 days so a
+    // pathological startDate (e.g. 1970) cannot scan the whole collection.
+    const MAX_RANGE_MS = 180 * 24 * 60 * 60 * 1000;
+    let start = startDate ? new Date(startDate) : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    let end = endDate ? new Date(endDate) : new Date();
+    if (Number.isNaN(start.getTime())) start = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    if (Number.isNaN(end.getTime())) end = new Date();
+    if (end.getTime() - start.getTime() > MAX_RANGE_MS) {
+      start = new Date(end.getTime() - MAX_RANGE_MS);
+    }
 
     const activities = await EmployeeActivity.find({
       employee: employeeId,
       timestamp: { $gte: start, $lte: end }
-    }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata').lean();
+    })
+      .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata')
+      // Safety valve: bounds pathological days without engaging in practice
+      // (a full day at the 5 s cadence is well below this).
+      .limit(300000)
+      .lean();
 
     const dayProductivity = dayProductivityFor(activities);
     const dayScore = dayProductivity.score;
@@ -1047,12 +1079,22 @@ router.get('/reports/:employeeId', async (req, res) => {
       startDate || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
       endDate || new Date()
     );
+    // Clamp caller-supplied report ranges to 180 days (unbounded ranges used
+    // to stream the whole activity collection into the report builder).
+    const MAX_REPORT_RANGE_MS = 180 * 24 * 60 * 60 * 1000;
+    if (end.getTime() - start.getTime() > MAX_REPORT_RANGE_MS) {
+      start.setTime(end.getTime() - MAX_REPORT_RANGE_MS);
+    }
 
     const [activities, screenshots, alerts, sessionsMap, aims, progresses] = await Promise.all([
       EmployeeActivity.find({
         employee: resolvedEmpId,
         timestamp: { $gte: start, $lte: end }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata').sort({ timestamp: 1 }).lean(),
+      })
+        .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata')
+        .sort({ timestamp: 1 })
+        .limit(300000) // safety valve — never engages for a ≤180-day range at realistic cadence
+        .lean(),
       ScreenCapture.find({
         employee: resolvedEmpId,
         timestamp: { $gte: start, $lte: end }
@@ -1621,12 +1663,19 @@ router.post('/work-session/end', async (req, res) => {
     const { start: today, end: tomorrow } = getDailyProgressWindow();
     console.log(`📅 Date range for validation - Today: ${today.toISOString()}, Tomorrow: ${tomorrow.toISOString()}`);
 
+    // Overnight sessions start on a PREVIOUS calendar day (e.g. 22:00 → 05:00).
+    // Widen the lookup to the previous IST midnight so a night-shift session can
+    // still be found and ended after midnight instead of returning
+    // SESSION_NOT_FOUND. Bounded to the prior day so a stale record from weeks
+    // ago can never be matched.
+    const sessionLookupStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+
     const WorkSession = require('../models/WorkSession');
     let session = await WorkSession.findOne({
       employee: employeeId,
       status: { $in: ['active', 'paused'] },
       date: {
-        $gte: today,
+        $gte: sessionLookupStart,
         $lt: tomorrow
       }
     }).sort({ startTime: -1, date: -1 });
@@ -1635,7 +1684,7 @@ router.post('/work-session/end', async (req, res) => {
       session = await WorkSession.findOne({
         employee: employeeId,
         date: {
-          $gte: today,
+          $gte: sessionLookupStart,
           $lt: tomorrow
         }
       }).sort({ startTime: -1, date: -1 });
@@ -1896,6 +1945,9 @@ router.get('/team-summary', async (req, res) => {
     // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
     // blocking sort the old global {timestamp:1} required over every sample.
     .sort({ employee: 1, timestamp: -1 })
+    // Safety valve against pathological volume (one IST day bounds this in
+    // practice; the cap only stops an unbounded scan from eating memory).
+    .limit(1000000)
     .lean();
 
     // Group today's activities by employee string ID. Each group arrives
@@ -1943,6 +1995,8 @@ router.get('/team-summary', async (req, res) => {
     // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
     const todayDateKey = getLocalDateKey(startOfDay);
     const sessionsMap = await resolveSessionsMap(empIds, startOfDay, endOfDay);
+    // Cached idle policy (admin-configurable via TRINETRA Policy).
+    const idlePolicy = getIdlePolicy();
 
     const teamData = employees.map((emp) => {
       const empIdStr = emp._id.toString();
@@ -1987,8 +2041,9 @@ router.get('/team-summary', async (req, res) => {
       let currentStatus = 'Away';
       if (latestLog && activities.length > 0) {
         const timeSinceLastLogSec = (new Date() - new Date(latestLog.timestamp)) / 1000;
+        const idleThresholdSec = idlePolicy.thresholdSeconds;
         if (timeSinceLastLogSec <= 300) {
-          currentStatus = (latestLog.idle_duration || 0) > 300 ? 'Idle' : 'Active';
+          currentStatus = (latestLog.idle_duration || 0) > idleThresholdSec ? 'Idle' : 'Active';
         } else if (timeSinceLastLogSec <= 900) {
           currentStatus = 'Idle';
         } else {
@@ -2133,7 +2188,7 @@ router.get('/daily-summary', async (req, res) => {
     }
 
     const employees = await User.find(userQuery)
-      .select('name email department stillExist role')
+      .select('name email department stillExist role agentInstalled agentLastSeen')
       .populate('department', 'name')
       .lean();
 
@@ -2150,6 +2205,9 @@ router.get('/daily-summary', async (req, res) => {
       .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
       // Index-friendly sort (see /team-summary). Result order is restored below.
       .sort({ employee: 1, timestamp: -1 })
+      // Safety valve (same as /team-summary): one IST day bounds this in
+      // practice; the cap only stops pathological volume from eating memory.
+      .limit(1000000)
       .lean(),
 
       // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
@@ -2173,6 +2231,7 @@ router.get('/daily-summary', async (req, res) => {
     let teamProductivitySum = 0;
     let dayProductivitySum = 0;
     let activeEmployeeCount = 0;
+    const isTargetToday = targetDateKey === getLocalDateKey(new Date());
 
     const employeeDailyData = employees.map((emp) => {
       const isExited = emp.stillExist === 0;
@@ -2184,6 +2243,8 @@ router.get('/daily-summary', async (req, res) => {
           email: emp.email,
           department: emp.department?.name || 'General',
           stillExist: 0,
+          deviceType: null,
+          agentStatus: 'Unknown',
           totalActiveHours: '0h 0m',
           activeSeconds: 0,
           totalEffectiveActiveHours: '0h 0m',
@@ -2210,6 +2271,24 @@ router.get('/daily-summary', async (req, res) => {
         details: false
       });
 
+      // ── Device Type + Agent Status (Daily View) ─────────────────────────
+      // Device: from the actual start-day connection record (Mobile/PC).
+      // Agent status: desktop-agent heartbeat (<2 min = Running) for today's
+      // view, or whether the agent actually produced telemetry on a past date.
+      const deviceType = sessionInfo?.deviceType || null;
+      const agentRanThatDay = !isTargetToday &&
+        activities.some((a) => String(a.metadata?.source || '') === 'desktop_agent');
+      const agentLastSeenMs = emp.agentLastSeen ? new Date(emp.agentLastSeen).getTime() : 0;
+      const heartbeatFresh = agentLastSeenMs > 0 && (Date.now() - agentLastSeenMs) <= 2 * 60 * 1000;
+      let agentStatus;
+      if ((isTargetToday && heartbeatFresh) || agentRanThatDay) {
+        agentStatus = 'Running';
+      } else if (agentLastSeenMs > 0 || emp.agentInstalled === true) {
+        agentStatus = 'Not Running';
+      } else {
+        agentStatus = 'Unknown';
+      }
+
       const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
       const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
 
@@ -2229,6 +2308,8 @@ router.get('/daily-summary', async (req, res) => {
         email: emp.email,
         department: emp.department?.name || 'General',
         stillExist: emp.stillExist,
+        deviceType,
+        agentStatus,
         hasStartedDay: metrics.hasStartedDay,
         startDayTime: metrics.startDayTime,
         totalActiveHours: `${Math.floor(metrics.activeSeconds / 3600)}h ${Math.floor((metrics.activeSeconds % 3600) / 60)}m`,
@@ -2626,6 +2707,8 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
     })
     .select('timestamp idle_duration aiEngaged interval_seconds keystroke_count mouse_activity_score mouse_event_count app_category productivity_score active_application.name metadata')
     .sort({ timestamp: 1 })
+    // Safety valve: one employee-month is well under this at the live cadence.
+    .limit(300000)
     .lean();
 
     const daysInMonth = daysInMonthCount;

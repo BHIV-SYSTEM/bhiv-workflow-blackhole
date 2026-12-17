@@ -27,6 +27,12 @@
 
 "use strict";
 
+// Load server/.env before beforeAll reads MONGODB_URI: without this the suite
+// falls back to mongodb://localhost:27017 (no server in CI/dev) and only
+// passes by luck when another suite in the same Jest worker happened to load
+// dotenv first — an order-dependent flake.
+require("dotenv").config();
+
 const mongoose = require("mongoose");
 const request = require("supertest");
 const express = require("express");

@@ -8,6 +8,7 @@ const ActivityTracker = require('./managers/activityTracker');
 const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
+const UpdateManager = require('./services/updateManager');
 const { resolveLocation, getLocationFailure } = require('./utils/geolocation');
 const { getNetworkInfo } = require('./utils/networkInfo');
 
@@ -165,6 +166,12 @@ let activityTracker = null;
 let attendancePoller = null;
 let agentHeartbeatTimer = null;
 let apiService = null;
+
+// Auto-update: heartbeat-carried release decisions drive the renderer's
+// update prompt and the verified (sha256) Update Now flow. Created here so
+// `get-update-status` is answerable before login too.
+const updateManager = new UpdateManager(() => apiService, { notify: sendToRenderer });
+updateManager.registerIpc();
 let screenshotEngine = null;
 let assignedTasks = [];
 let assignedAims = [];
@@ -180,6 +187,10 @@ let appState = {
   // Open attendance session — kept so the capture watchdog can revive a
   // screenshot engine that stopped while the workday is still open.
   attendanceId: null,
+  // Set once the server's minimum-version floor has paused local monitoring.
+  // Cleared when the policy allows the current version again (or after the
+  // update restarts the agent).
+  updateEnforced: false,
   consentGiven: true
 };
 
@@ -313,6 +324,14 @@ function sendToRenderer(channel, payload) {
 async function beginTracking(attendanceId, startTime = null, forceReset = false) {
   if (!attendanceId) {
     console.warn('⚠️ beginTracking skipped: no attendanceId for the open workday');
+    return;
+  }
+  // Minimum-version enforcement: an outdated agent must not start collectors
+  // the server would refuse anyway (UPDATE_REQUIRED). The renderer shows the
+  // blocking update prompt; the heartbeat clears this once the policy allows.
+  if (updateManager.isUpdateRequired()) {
+    console.warn('⛔ [Agent] beginTracking blocked — agent below minimum supported version');
+    sendToRenderer('agent-update-status', updateManager.getState());
     return;
   }
   // Remembered so the capture watchdog can revive a stopped engine (a missed
@@ -452,6 +471,17 @@ ipcMain.handle('logout', async () => {
 
 ipcMain.handle('start-day', async (event, payload) => {
   try {
+    // Mandatory update gate: refuse to start a monitored day while the
+    // server's minimum-version floor is not met (server would reject it too).
+    if (updateManager.isUpdateRequired()) {
+      const release = updateManager.release || {};
+      return {
+        success: false,
+        code: 'UPDATE_REQUIRED',
+        error: `Agent update required (v${release.installed_version || 'unknown'} → v${release.latest_version || 'latest'}). Update the agent, then retry.`,
+        update: release
+      };
+    }
     const result = await apiService.startDay(payload || {});
     if (result.success) {
       appState.isDayStarted = true;
@@ -883,6 +913,8 @@ function startCaptureWatchdog() {
   if (captureWatchdogTimer) return;
   captureWatchdogTimer = setInterval(async () => {
     try {
+      // Update enforcement pauses collectors — the watchdog must not fight it.
+      if (updateManager.isUpdateRequired()) return;
       if (!appState.isDayStarted || appState.isDayPaused || !screenshotEngine) return;
       const attendanceId =
         appState.attendanceId ||
@@ -904,10 +936,48 @@ function startAgentHeartbeat() {
   if (agentHeartbeatTimer) return;
   const send = async () => {
     if (!appState.isLoggedIn) return;
-    try { await apiService.sendHeartbeat(); } catch (e) { /* ignore */ }
+    try {
+      const response = await apiService.sendHeartbeat();
+      // The heartbeat response carries the server's release decision
+      // (latest vs minimum vs installed version). Fold it into the update
+      // manager so the renderer prompt and enforcement stay in sync with the
+      // server on the normal 30 s cadence — no extra polling needed.
+      if (response && response.update) {
+        const changed = updateManager.handleHeartbeatRelease(response.update);
+        if (changed && updateManager.isUpdateRequired()) {
+          await enforceUpdateRequired();
+        } else if (changed && appState.updateEnforced && !updateManager.isUpdateRequired()) {
+          // Admin lowered the floor (or the version was grandfathered in):
+          // resume monitoring on the still-open workday.
+          appState.updateEnforced = false;
+          console.log('✅ [Agent] Version policy allows this agent again — resuming monitoring');
+          if (appState.isDayStarted && appState.attendanceId) {
+            await beginTracking(appState.attendanceId, appState.startTime, false);
+          }
+        }
+      }
+    } catch (e) { /* ignore */ }
   };
   send();
   agentHeartbeatTimer = setInterval(send, 30000);
+}
+
+/**
+ * Local enforcement of the server's minimum-version floor: stop the
+ * collectors so an outdated agent does not keep hammering an ingest API that
+ * refuses it (the server independently blocks with UPDATE_REQUIRED), and tell
+ * the renderer to show the blocking update prompt. The workday itself stays
+ * open server-side; monitoring resumes after the employee updates and the
+ * agent restarts.
+ */
+async function enforceUpdateRequired() {
+  if (appState.updateEnforced) return;
+  appState.updateEnforced = true;
+  console.warn('⛔ [Agent] Below minimum supported version — pausing local monitoring until updated');
+  if (appState.isDayStarted) {
+    try { await endTracking(); } catch (e) { /* ignore */ }
+  }
+  sendToRenderer('agent-update-status', updateManager.getState());
 }
 
 function stopAgentHeartbeat() {

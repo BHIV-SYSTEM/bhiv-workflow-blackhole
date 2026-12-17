@@ -270,6 +270,7 @@ const bcrypt = require("bcryptjs")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const authMiddleware = require("../middleware/auth")
+const adminAuth = require("../middleware/adminAuth") // Manager-or-above gate for /register
 const mongoose = require("mongoose")
 const nodemailer = require("nodemailer")
 const { isValidOrgEmail, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
@@ -412,8 +413,13 @@ const sendWelcomeEmail = async (user) => {
   }
 }
 
-// Register route
-router.post("/register", async (req, res) => {
+// Register route — RESTRICTED to authenticated Admin/Manager (and SuperAdmin).
+// Self-service public sign-up is disabled: employee accounts are provisioned
+// only by authorized personnel. `auth` rejects unauthenticated callers with
+// 401; `adminAuth` (Manager-or-above) rejects authenticated non-managers with
+// 403. Even admins can only create the standard "User" role here — elevated
+// roles go through POST /api/admin/users (canCreateRole matrix).
+router.post("/register", authMiddleware, adminAuth, async (req, res) => {
   const { name, email, password, role, department, branch } = req.body
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : ""
 
@@ -428,15 +434,16 @@ router.post("/register", async (req, res) => {
       return res.status(400).json({ error: "User already exists" })
     }
 
-    // Public registration strictly permits only the standard "User" role.
-    // Admin, Manager, Floor Manager, Tester, and SuperAdmin accounts must be
-    // provisioned by authorized administrators via User Management.
+    // Even for Admin/Manager callers, this endpoint only ever creates the
+    // standard "User" role. Admin, Manager, Floor Manager, Tester, and
+    // SuperAdmin accounts must be provisioned via User Management
+    // (POST /api/admin/users), which applies the canCreateRole matrix.
     const requestedRole = role !== undefined && role !== null && String(role).trim() !== ""
       ? normalizeRole(role)
       : ROLES.USER;
     if (requestedRole !== ROLES.USER) {
       return res.status(403).json({
-        error: "Public account creation is restricted to the User role only. Contact an Admin or SuperAdmin for elevated access.",
+        error: "Account creation via this endpoint is restricted to the User role only. Use User Management for elevated roles.",
       })
     }
 

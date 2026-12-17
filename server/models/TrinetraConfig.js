@@ -166,7 +166,7 @@ const trinetraConfigSchema = new mongoose.Schema(
       // (in addition to full screens) so reviewers can see per-app context.
       capture_windows: { type: Boolean, default: false },
       max_windows_per_capture: { type: Number, min: 1, max: 20, default: 5 },
-      retention_days: { type: Number, min: 1, max: 365, default: 90 },
+      retention_days: { type: Number, min: 1, max: 365, default: 45 },
       max_upload_bytes: { type: Number, min: 10240, max: 5242880, default: 512000 },
       jpeg_quality: { type: Number, min: 30, max: 95, default: 70 },
       // Window-title fragments that are never captured (privacy hard-stop).
@@ -183,6 +183,15 @@ const trinetraConfigSchema = new mongoose.Schema(
       target_keystrokes_per_minute: { type: Number, min: 1, max: 600, default: 60 },
       idle_threshold_seconds: { type: Number, min: 30, max: 3600, default: 120 },
       min_active_minutes_for_score: { type: Number, min: 1, max: 480, default: 5 }
+    },
+    // Idle Time Configuration (admin-configurable idle detection).
+    // `enabled` switches idle detection off entirely; `threshold_minutes` is
+    // the qualifying inactivity duration before idle time starts counting.
+    // Consumed by telemetryMetrics (dashboard idle/active maths) and handed
+    // to the desktop agent through GET /api/trinetra/agent/config.
+    idle: {
+      enabled: { type: Boolean, default: true },
+      threshold_minutes: { type: Number, min: 1, max: 240, default: 5 }
     },
     alerts: {
       enabled: { type: Boolean, default: true },
@@ -248,6 +257,7 @@ function defaults() {
     screenshot: doc.screenshot.toObject ? doc.screenshot.toObject() : { ...doc.screenshot },
     app_rules: DEFAULT_APP_RULES.map((rule) => ({ ...rule })),
     scoring: doc.scoring.toObject ? doc.scoring.toObject() : { ...doc.scoring },
+    idle: doc.idle.toObject ? doc.idle.toObject() : { ...doc.idle },
     alerts: doc.alerts.toObject ? doc.alerts.toObject() : { ...doc.alerts }
   };
 }
@@ -269,6 +279,7 @@ trinetraConfigSchema.statics.getSettings = async function () {
       ? stored.app_rules
       : base.app_rules,
     scoring: mergeKnown(base.scoring, stored.scoring),
+    idle: mergeKnown(base.idle, stored.idle),
     alerts: mergeKnown(base.alerts, stored.alerts),
     source: 'database',
     updated_at: stored.updatedAt || null,
@@ -288,6 +299,9 @@ trinetraConfigSchema.statics.updateSettings = async function (patch, updatedBy) 
   }
   if (isPlainObject(patch.scoring)) {
     allowed.scoring = mergeKnown(current.scoring, patch.scoring);
+  }
+  if (isPlainObject(patch.idle)) {
+    allowed.idle = mergeKnown(current.idle, patch.idle);
   }
   if (isPlainObject(patch.alerts)) {
     allowed.alerts = mergeKnown(current.alerts, patch.alerts);
@@ -314,6 +328,7 @@ trinetraConfigSchema.statics.updateSettings = async function (patch, updatedBy) 
     screenshot: mergeKnown(base.screenshot, doc.screenshot),
     app_rules: Array.isArray(doc.app_rules) && doc.app_rules.length > 0 ? doc.app_rules : base.app_rules,
     scoring: mergeKnown(base.scoring, doc.scoring),
+    idle: mergeKnown(base.idle, doc.idle),
     alerts: mergeKnown(base.alerts, doc.alerts),
     source: 'database',
     updated_at: doc.updatedAt || null,

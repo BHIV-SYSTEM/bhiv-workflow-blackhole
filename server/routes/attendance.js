@@ -404,14 +404,34 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     // heartbeat. Phone workdays can start without an agent.
     if (isDesktop) {
       let agentOnline = false;
+      let outdatedAgent = null;
       try {
-        const agentUser = await User.findById(userId).select('agentInstalled agentLastSeen').lean();
+        const agentUser = await User.findById(userId).select('agentInstalled agentLastSeen agentVersion').lean();
         const lastSeenMs = agentUser?.agentLastSeen ? new Date(agentUser.agentLastSeen).getTime() : NaN;
         agentOnline = Boolean(
           agentUser?.agentInstalled && Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs < 2 * 60 * 1000
         );
+        // Mandatory minimum-version enforcement: an outdated agent may not
+        // start a monitored day. The agent is told to update first.
+        if (agentOnline && agentUser?.agentVersion) {
+          try {
+            const { evaluateAgentVersion } = require('../utils/agentRelease');
+            const release = await evaluateAgentVersion(agentUser.agentVersion);
+            if (release.update_required) outdatedAgent = release;
+          } catch (releaseErr) {
+            console.warn(`⚠️ Non-fatal: release policy check failed for user ${userId}:`, releaseErr.message);
+          }
+        }
       } catch (agentErr) {
         console.warn(`⚠️ Non-fatal: Could not verify V1 agent for user ${userId}:`, agentErr.message);
+      }
+
+      if (outdatedAgent) {
+        return res.status(403).json({
+          error: `Your desktop agent (v${outdatedAgent.installed_version}) is below the minimum supported version (v${outdatedAgent.minimum_supported_version}). Update the agent, then retry.`,
+          code: 'UPDATE_REQUIRED',
+          update: outdatedAgent
+        });
       }
 
       if (!agentOnline) {

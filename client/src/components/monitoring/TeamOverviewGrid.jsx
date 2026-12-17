@@ -21,7 +21,7 @@ import {
   Info
 } from 'lucide-react';
 
-export function TeamOverviewGrid({
+const TeamOverviewGrid = React.memo(function TeamOverviewGrid({
   employees = [],
   summary = {},
   loading = false,
@@ -383,4 +383,6 @@ export function TeamOverviewGrid({
       )}
     </div>
   );
-}
+});
+
+export { TeamOverviewGrid };

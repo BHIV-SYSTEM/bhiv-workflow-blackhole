@@ -495,6 +495,147 @@
       opacity: 1;
     }
 
+    /* Agent update banner (available, not required) */
+    .update-banner {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      border-radius: 11px;
+      font-size: 12px;
+      line-height: 1.45;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #7dd3fc;
+      animation: fadeSlideIn 0.2s ease-out;
+    }
+
+    .update-banner-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .update-banner-body strong {
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+
+    .update-banner-body span {
+      font-size: 11px;
+      opacity: 0.85;
+    }
+
+    .update-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .update-btn {
+      background: #2563eb;
+      border: none;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+
+    .update-btn:hover {
+      background: #1d4ed8;
+    }
+
+    .update-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .update-btn-lg {
+      font-size: 14px;
+      padding: 11px 22px;
+      border-radius: 10px;
+    }
+
+    .update-progress {
+      width: 100%;
+      font-size: 11px;
+      color: #bae6fd;
+      word-break: break-word;
+    }
+
+    .update-progress.error {
+      color: #fca5a5;
+    }
+
+    /* Blocking overlay: agent below the minimum supported version */
+    .update-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: rgba(3, 7, 18, 0.88);
+      backdrop-filter: blur(3px);
+    }
+
+    .update-overlay-card {
+      width: 100%;
+      max-width: 360px;
+      background: #0f172a;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 16px;
+      padding: 26px 22px;
+      text-align: center;
+      color: #e2e8f0;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+      animation: fadeSlideIn 0.25s ease-out;
+    }
+
+    .update-overlay-icon {
+      width: 46px;
+      height: 46px;
+      margin: 0 auto 12px;
+      color: #38bdf8;
+    }
+
+    .update-overlay-icon svg {
+      width: 100%;
+      height: 100%;
+    }
+
+    .update-overlay-card h2 {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0 0 10px;
+    }
+
+    .update-overlay-card p {
+      font-size: 12px;
+      line-height: 1.55;
+      color: #94a3b8;
+      margin: 0 0 16px;
+      white-space: pre-line;
+    }
+
+    .update-overlay-card .update-progress {
+      margin-top: 12px;
+    }
+
+    .update-overlay-hint {
+      margin-top: 14px !important;
+      font-size: 10px !important;
+      opacity: 0.75;
+    }
+
     /* Employee Profile Card */
     .profile-card {
       display: flex;
@@ -1063,6 +1204,19 @@
         <button type="button" class="alert-close" id="dashboardAlertClose" aria-label="Dismiss">&times;</button>
       </div>
 
+      <!-- Agent update banner (newer version available, current still supported) -->
+      <div id="updateBanner" class="update-banner" style="display: none;">
+        <div class="update-banner-body">
+          <strong>Agent update available</strong>
+          <span id="updateBannerDetail"></span>
+        </div>
+        <div class="update-banner-actions">
+          <button type="button" class="update-btn" id="updateNowBtn">Update Now</button>
+          <button type="button" class="alert-close" id="updateBannerClose" aria-label="Dismiss">&times;</button>
+        </div>
+        <div id="updateProgress" class="update-progress" style="display: none;"></div>
+      </div>
+
       <!-- Today's Active Time Hero Card -->
       <div id="activeHeroCard" class="active-hero inactive-state">
         <div class="active-hero-top">
@@ -1157,7 +1311,6 @@
             <span id="captureDot" class="capture-dot"></span>
             <span id="captureStatus">Capture: waiting</span>
           </span>
-          <span id="captureNext"></span>
         </div>
       </div>
 
@@ -1251,6 +1404,24 @@
       <div class="footer-note">Syncs live with Infiverse Dashboard</div>
     </div>
   </div>
+
+      <!-- Blocking prompt: agent below the server's minimum supported version -->
+      <div id="updateRequiredOverlay" class="update-overlay" style="display: none;">
+        <div class="update-overlay-card">
+          <div class="update-overlay-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h2>Agent update required</h2>
+          <p id="updateRequiredText"></p>
+          <button type="button" class="update-btn update-btn-lg" id="updateRequiredBtn">Update Now</button>
+          <div id="updateRequiredProgress" class="update-progress" style="display: none;"></div>
+          <p class="update-overlay-hint">The update downloads from your organization's server, is checksum-verified, then restarts the agent automatically.</p>
+        </div>
+      </div>
 
   <script src="app.js"></script>
 </body>

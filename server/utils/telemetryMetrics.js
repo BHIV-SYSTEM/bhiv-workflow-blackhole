@@ -10,10 +10,61 @@
 const WorkSession = require('../models/WorkSession');
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
+const TrinetraConfig = require('../models/TrinetraConfig');
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// Upper bound applied to an OPEN record that began on a previous calendar day
+// (overnight or a stale un-ended row). Live same-day sessions still end at
+// `now`; this only stops a stuck record from inflating without limit. 18h
+// matches the overnight cutoff used elsewhere (attendanceStatus/deviceSession).
+const MAX_OPEN_SESSION_MS = 18 * 60 * 60 * 1000;
 const IDLE_GRACE_SECONDS = 3600; // 1 hour daily grace allowance before idle counts
+
+// ── Idle Time Configuration (admin-configurable via the TRINETRA Policy) ──
+// evaluateSample() runs inside hot aggregation loops, so the policy is read
+// through a small in-process cache refreshed at most once a minute (and
+// immediately whenever an admin saves the config).
+const DEFAULT_IDLE_POLICY = { enabled: true, thresholdSeconds: 300 };
+let _idlePolicy = { ...DEFAULT_IDLE_POLICY };
+let _idlePolicyLoadedAt = 0;
+let _idlePolicyInFlight = null;
+
+function getIdlePolicy() {
+  const now = Date.now();
+  if (now - _idlePolicyLoadedAt < 60_000) return _idlePolicy;
+  if (_idlePolicyInFlight) return _idlePolicy;
+  // Skip while the DB is not connected (unit tests, CLI tools): the default
+  // 5-minute policy keeps behaving exactly like the old hardcoded value.
+  if (!TrinetraConfig.db || TrinetraConfig.db.readyState !== 1) {
+    _idlePolicyLoadedAt = now;
+    return _idlePolicy;
+  }
+  _idlePolicyInFlight = TrinetraConfig.getSettings()
+    .then((settings) => {
+      const idle = settings.idle || {};
+      _idlePolicy = {
+        enabled: idle.enabled !== false,
+        thresholdSeconds: Math.max(
+          30,
+          Math.round((Number(idle.threshold_minutes) || 5) * 60)
+        )
+      };
+      _idlePolicyLoadedAt = Date.now();
+    })
+    .catch(() => {
+      // Keep the last known-good policy; retry on the next TTL window.
+      _idlePolicyLoadedAt = Date.now();
+    })
+    .finally(() => {
+      _idlePolicyInFlight = null;
+    });
+  return _idlePolicy;
+}
+
+function invalidateIdlePolicy() {
+  _idlePolicyLoadedAt = 0;
+}
 
 /**
  * Format any Date / ISO value as YYYY-MM-DD in IST (UTC+05:30),
@@ -142,10 +193,15 @@ function evaluateSample(act) {
   const isBgBrowserPoll = !hasInput && (isBrowserSource || isBrowserPortalTitle || (sampleSec >= 25 && (!appName || appName === 'Unknown' || appName === 'null')));
   const isDesktopSample = !isBrowserSource && !isBrowserPortalTitle && (sampleSec <= 15 || (Boolean(appName) && appName !== 'Other' && appName !== 'Unknown' && appName !== 'null'));
 
-  // An interval is truly idle only when there is no input AND system idle >= 300s (5 minutes),
-  // unless the agent flagged AI-assistant work: watching an AI tool run is engagement.
-  // Reading/thinking/call pauses under 5 minutes receive graded focus credit instead of 0.
-  const isIdleSample = !aiEngaged && !hasInput && rawIdle >= 300;
+  // An interval is truly idle only when there is no input AND the system has
+  // been inactive for at least the configured idle threshold (default 5
+  // minutes, admin-configurable through the TRINETRA Policy's Idle Time
+  // Configuration), unless the agent flagged AI-assistant work: watching an
+  // AI tool run is engagement. Reading/thinking/call pauses under the
+  // threshold receive graded focus credit instead of 0. When idle detection
+  // is disabled by the admin, no sample is ever classified as idle.
+  const idlePolicy = getIdlePolicy();
+  const isIdleSample = idlePolicy.enabled && !aiEngaged && !hasInput && rawIdle >= idlePolicy.thresholdSeconds;
   const idleSec = isIdleSample ? sampleSec : 0;
   const activeSec = Math.max(0, sampleSec - idleSec);
 
@@ -296,7 +352,18 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
   const effectiveTelemetrySec = useNonBg ? nonBgTelemetrySec : totalTelemetrySec;
   const telemetryActiveSeconds = Math.max(0, effectiveTelemetrySec - totalIdleSeconds);
   const sessionSec = Number(sessionInfo?.sessionSeconds || 0);
-  const activeSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
+
+  // ── Agent-presence gate ────────────────────────────────────────────────
+  // Active hours may only accrue when the desktop monitoring agent actually
+  // produced samples for this employee-day, or when the day was started from
+  // a mobile device (where the browser feed is the monitoring channel).
+  // Employees whose agent never ran always show 0 active hours — browser
+  // portal rows and session wall-time alone can no longer create active time.
+  const isMobileDay = String(sessionInfo?.deviceType || '').toLowerCase() === 'mobile';
+  const agentVerified = isMobileDay || desktopSampleCount > 0;
+
+  const rawActiveSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
+  const activeSeconds = agentVerified ? rawActiveSeconds : 0;
 
   const hasTelemetry = logs.length > 0;
   const hasSession = sessionSec > 0 || Boolean(sessionInfo?.startTime);
@@ -333,9 +400,11 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
   const countedIdleSeconds = Math.max(0, totalIdleSeconds - IDLE_GRACE_SECONDS);
   const countedIdleTime = `${Math.floor(countedIdleSeconds / 60)}m`;
   const countedIdleTimeFormatted = formatDurationHM(countedIdleSeconds);
-  const effectiveActiveSeconds = sessionSec > 0
-    ? Math.max(0, sessionSec - countedIdleSeconds)
-    : activeSeconds;
+  const effectiveActiveSeconds = !agentVerified
+    ? 0
+    : (sessionSec > 0
+      ? Math.max(0, sessionSec - countedIdleSeconds)
+      : activeSeconds);
   const effectiveActiveHours = formatDurationHM(effectiveActiveSeconds);
 
   return {
@@ -371,52 +440,105 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
  * Compute authoritative working seconds for a WorkSession or Attendance/DailyAttendance record.
  */
 function computeRecordSessionSeconds(rec, isWorkSession, now = new Date(), dayKey = null) {
-  if (!rec) return { seconds: 0, startTime: null };
+  if (!rec) return { seconds: 0, startTime: null, startMs: null, endMs: null };
   const todayKey = getLocalDateKey(now);
   const isToday = !dayKey || dayKey === todayKey;
 
   if (isWorkSession) {
-    if (!rec.startTime) return { seconds: 0, startTime: null };
+    if (!rec.startTime) return { seconds: 0, startTime: null, startMs: null, endMs: null };
     const startMs = new Date(rec.startTime).getTime();
-    if (Number.isNaN(startMs)) return { seconds: 0, startTime: null };
+    if (Number.isNaN(startMs)) return { seconds: 0, startTime: null, startMs: null, endMs: null };
 
-    const endDate = (rec.status === 'completed' && rec.endTime)
-      ? new Date(rec.endTime)
-      : (isToday ? now : new Date(startMs + 8 * 3600 * 1000));
-    const totalMinutes = Math.max(0, Math.floor((endDate.getTime() - startMs) / 60000));
+    const completed = rec.status === 'completed' && rec.endTime;
+    // Open session: end at `now` when it is the current day (live) or when it
+    // began on a previous day and is still running (overnight 22:00→05:00) —
+    // NOT a fixed start+8h, which over-counted. Bound stale records to 18h.
+    const endMs = completed
+      ? new Date(rec.endTime).getTime()
+      : (isToday ? now.getTime() : Math.min(now.getTime(), startMs + MAX_OPEN_SESSION_MS));
+    const totalMinutes = Math.max(0, Math.floor((endMs - startMs) / 60000));
     let breakMinutes = Number(rec.totalBreakTime || 0);
     if (rec.status === 'paused' && rec.pausedAt) {
       breakMinutes += Math.max(0, Math.floor((now.getTime() - new Date(rec.pausedAt).getTime()) / 60000));
     }
     const activeSec = Math.max(0, totalMinutes - breakMinutes) * 60;
-    return { seconds: activeSec, startTime: rec.startTime };
+    return { seconds: activeSec, startTime: rec.startTime, startMs, endMs };
   }
 
   // Attendance / DailyAttendance
   if (rec.startDayTime) {
     const startMs = new Date(rec.startDayTime).getTime();
-    if (Number.isNaN(startMs)) return { seconds: 0, startTime: null };
+    if (Number.isNaN(startMs)) return { seconds: 0, startTime: null, startMs: null, endMs: null };
 
-    const endDate = rec.endDayTime
-      ? new Date(rec.endDayTime)
-      : (isToday ? now : new Date(startMs + 8 * 3600 * 1000));
-    const maxSec = Math.max(0, Math.floor((endDate.getTime() - startMs) / 1000));
+    const hasEnd = Boolean(rec.endDayTime);
+    const endMs = hasEnd
+      ? new Date(rec.endDayTime).getTime()
+      : (isToday ? now.getTime() : Math.min(now.getTime(), startMs + MAX_OPEN_SESSION_MS));
+    const maxSec = Math.max(0, Math.floor((endMs - startMs) / 1000));
 
     let sec = maxSec;
     const loggedHours = Number(rec.totalHoursWorked || rec.hoursWorked || 0);
-    if (rec.endDayTime && loggedHours > 0) {
+    if (hasEnd && loggedHours > 0) {
       sec = Math.min(maxSec, Math.round(loggedHours * 3600));
     }
     const breakMinutes = Number(rec.breakTime || 0);
-    sec = Math.max(0, sec - (rec.endDayTime ? 0 : breakMinutes * 60));
-    return { seconds: sec, startTime: rec.startDayTime };
+    sec = Math.max(0, sec - (hasEnd ? 0 : breakMinutes * 60));
+    return { seconds: sec, startTime: rec.startDayTime, startMs, endMs };
   }
 
   const fallbackHours = Number(rec.totalHoursWorked || rec.hoursWorked || 0);
   if (fallbackHours > 0) {
-    return { seconds: Math.round(fallbackHours * 3600), startTime: null };
+    return { seconds: Math.round(fallbackHours * 3600), startTime: null, startMs: null, endMs: null };
   }
-  return { seconds: 0, startTime: null };
+  return { seconds: 0, startTime: null, startMs: null, endMs: null };
+}
+
+/**
+ * Split a session's total active seconds across every IST calendar day its
+ * [startMs, endMs] wall-clock range overlaps, dividing exactly at midnight.
+ * A 22:00→05:00 session yields ~2h on day 1 and ~5h on day 2, and the parts
+ * always sum back to the total (rounding remainder goes to the last segment)
+ * so no hour is lost or double-counted across the two dates. Single-day
+ * sessions return one segment holding the whole total (unchanged behaviour).
+ */
+function splitSecondsAcrossIstDays(startMs, endMs, totalSeconds) {
+  const total = Math.max(0, Math.round(totalSeconds || 0));
+  if (!Number.isFinite(startMs)) return [];
+  if (!Number.isFinite(endMs) || endMs <= startMs || total === 0) {
+    const key = getLocalDateKey(new Date(startMs));
+    return key ? [{ dateKey: key, seconds: total }] : [];
+  }
+
+  const segments = [];
+  let cursor = startMs;
+  let guard = 0;
+  while (cursor < endMs && guard < 64) {
+    guard += 1;
+    const { start: dayStart, dateKey } = getIstDayBounds(new Date(cursor));
+    const dayEndMs = dayStart.getTime() + DAY_MS;
+    const segEnd = Math.min(endMs, dayEndMs);
+    const overlap = segEnd - cursor;
+    if (overlap > 0) segments.push({ dateKey, overlap });
+    cursor = Math.max(segEnd, cursor + 1);
+  }
+
+  if (segments.length === 0) {
+    const key = getLocalDateKey(new Date(startMs));
+    return key ? [{ dateKey: key, seconds: total }] : [];
+  }
+
+  const totalOverlap = segments.reduce((sum, s) => sum + s.overlap, 0);
+  let allocated = 0;
+  return segments.map((seg, i) => {
+    let secs;
+    if (i === segments.length - 1) {
+      secs = total - allocated;
+    } else {
+      secs = Math.round(total * (seg.overlap / totalOverlap));
+      allocated += secs;
+    }
+    return { dateKey: seg.dateKey, seconds: Math.max(0, secs) };
+  });
 }
 
 /**
@@ -433,7 +555,19 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
       employee: { $in: empIds },
       $or: [
         { date: { $gte: startDate, $lte: endDate } },
-        { startTime: { $gte: startDate, $lte: endDate } }
+        { startTime: { $gte: startDate, $lte: endDate } },
+        // Overnight session that began BEFORE the range but still overlaps it
+        // (e.g. a 22:00→05:00 session when querying only day 2). Stale open
+        // rows are harmless: they are bounded to 18h and then dropped by the
+        // range guard in applySpanning().
+        {
+          startTime: { $lt: startDate },
+          $or: [
+            { endTime: { $gte: startDate } },
+            { endTime: null },
+            { status: { $in: ['active', 'paused'] } }
+          ]
+        }
       ]
     })
       // Only fields used by getLocalDateKey()/computeRecordSessionSeconds()
@@ -446,33 +580,57 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
       user: { $in: empIds },
       $or: [
         { date: { $gte: startDate, $lte: endDate } },
-        { startDayTime: { $gte: startDate, $lte: endDate } }
+        { startDayTime: { $gte: startDate, $lte: endDate } },
+        // Overnight attendance row starting before the range but ending in it.
+        {
+          startDayTime: { $lt: startDate },
+          $or: [{ endDayTime: { $gte: startDate } }, { endDayTime: null }]
+        }
       ]
     })
-      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt')
+      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt deviceInfo.deviceType')
       .sort({ startDayTime: -1, createdAt: -1 }).lean(),
 
     DailyAttendance.find({
       user: { $in: empIds },
       $or: [
         { date: { $gte: startDate, $lte: endDate } },
-        { startDayTime: { $gte: startDate, $lte: endDate } }
+        { startDayTime: { $gte: startDate, $lte: endDate } },
+        // Overnight DailyAttendance row starting before the range but ending in it.
+        {
+          startDayTime: { $lt: startDate },
+          $or: [{ endDayTime: { $gte: startDate } }, { endDayTime: null }]
+        }
       ]
     })
-      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt')
+      .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt deviceInfo.deviceType')
       .sort({ startDayTime: -1, createdAt: -1 }).lean()
   ]);
 
   const sessionsMap = new Map();
+  // Device type per employee-day (from Attendance/DailyAttendance start-day
+  // records). Used for the Daily View's Device column and to decide whether
+  // browser telemetry is the day's monitoring channel (mobile) or the desktop
+  // agent must be present.
+  const deviceByDay = new Map();
+  const noteDeviceKey = (empId, dKey, rec) => {
+    if (!empId || !dKey) return;
+    const raw = String(rec?.deviceInfo?.deviceType || '').trim();
+    if (!raw) return;
+    const mapKey = `${empId}_${dKey}`;
+    const normalized = raw.toLowerCase() === 'mobile' ? 'Mobile' : 'Desktop';
+    // A Mobile start-day always wins over a later Desktop re-start.
+    if (normalized === 'Mobile' || !deviceByDay.has(mapKey)) {
+      deviceByDay.set(mapKey, normalized);
+    }
+  };
 
-  const applyRecord = (empId, rawDate, computed, priority) => {
-    if (!empId || !rawDate) return;
-    const dKey = getLocalDateKey(rawDate);
-    if (!dKey) return;
+  const applyRecord = (empId, dKey, computed, priority) => {
+    if (!empId || !dKey) return;
     const mapKey = `${empId}_${dKey}`;
     const existing = sessionsMap.get(mapKey);
     // Keep highest-priority record (WorkSession=3, Attendance=2, DailyAttendance=1)
-    // and only override same priority if it wasn't populated yet
+    // and only override same priority if it wasn't populated yet.
     if (!existing || priority > existing.priority) {
       sessionsMap.set(mapKey, {
         sessionSeconds: computed.seconds,
@@ -484,35 +642,69 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
     }
   };
 
-  // Process oldest-to-newest within same priority? Arrays are sorted newest-first,
-  // so only write if not already set for that (emp, day, priority).
+  /**
+   * Apply one record's seconds to every IST day it spans (split at midnight)
+   * so an overnight session is reported on BOTH calendar days without loss or
+   * duplication. Returns the day keys touched (for device propagation). A
+   * record with no splittable timestamp falls back to its own date field.
+   *
+   * Segments falling OUTSIDE [startDate, endDate] are dropped: the queries
+   * above also fetch overnight records that merely overlap the range, and a
+   * caller asking for day 2 must not receive a stray day-1 (or day-3) key.
+   */
+  const rangeStartMs = startDate ? new Date(startDate).getTime() : Number.NEGATIVE_INFINITY;
+  const rangeEndMs = endDate ? new Date(endDate).getTime() : Number.POSITIVE_INFINITY;
+  const dayIntersectsRange = (dateKey) => {
+    const dayStartMs = Date.parse(`${dateKey}T00:00:00+05:30`); // IST midnight
+    if (Number.isNaN(dayStartMs)) return true;
+    return dayStartMs < rangeEndMs && dayStartMs + DAY_MS > rangeStartMs;
+  };
+
+  const applySpanning = (empId, computed, priority, fallbackRawDate) => {
+    if (!empId || !computed) return [];
+    if (computed.startMs != null) {
+      const segments = splitSecondsAcrossIstDays(computed.startMs, computed.endMs, computed.seconds)
+        .filter((seg) => dayIntersectsRange(seg.dateKey));
+      for (const seg of segments) {
+        applyRecord(empId, seg.dateKey, { seconds: seg.seconds, startTime: computed.startTime }, priority);
+      }
+      return segments.map((s) => s.dateKey);
+    }
+    const dKey = getLocalDateKey(fallbackRawDate);
+    if (dKey && dayIntersectsRange(dKey)) {
+      applyRecord(empId, dKey, { seconds: computed.seconds, startTime: computed.startTime }, priority);
+      return [dKey];
+    }
+    return [];
+  };
+
+  // DailyAttendance (priority 1) → Attendance (2) → WorkSession (3): later,
+  // higher-priority sources override per day via applyRecord's priority guard.
   for (const da of dailyAttendances) {
     const empId = da.user ? String(da.user) : null;
-    const dKey = getLocalDateKey(da.date || da.startDayTime);
-    const mapKey = `${empId}_${dKey}`;
-    if (empId && dKey && !sessionsMap.has(mapKey)) {
-      applyRecord(empId, da.date || da.startDayTime, computeRecordSessionSeconds(da, false, now, dKey), 1);
-    }
+    const computed = computeRecordSessionSeconds(da, false, now, getLocalDateKey(da.date || da.startDayTime));
+    const dayKeys = applySpanning(empId, computed, 1, da.date || da.startDayTime);
+    for (const k of dayKeys) noteDeviceKey(empId, k, da);
   }
 
   for (const att of attendances) {
     const empId = att.user ? String(att.user) : null;
-    const dKey = getLocalDateKey(att.date || att.startDayTime);
-    const mapKey = `${empId}_${dKey}`;
-    const existing = sessionsMap.get(mapKey);
-    if (empId && dKey && (!existing || existing.priority < 2)) {
-      applyRecord(empId, att.date || att.startDayTime, computeRecordSessionSeconds(att, false, now, dKey), 2);
-    }
+    const computed = computeRecordSessionSeconds(att, false, now, getLocalDateKey(att.date || att.startDayTime));
+    const dayKeys = applySpanning(empId, computed, 2, att.date || att.startDayTime);
+    for (const k of dayKeys) noteDeviceKey(empId, k, att);
   }
 
   for (const ws of workSessions) {
     const empId = ws.employee ? String(ws.employee) : null;
-    const dKey = getLocalDateKey(ws.date || ws.startTime);
-    const mapKey = `${empId}_${dKey}`;
-    const existing = sessionsMap.get(mapKey);
-    if (empId && dKey && (!existing || existing.priority < 3)) {
-      applyRecord(empId, ws.date || ws.startTime, computeRecordSessionSeconds(ws, true, now, dKey), 3);
-    }
+    const computed = computeRecordSessionSeconds(ws, true, now, getLocalDateKey(ws.date || ws.startTime));
+    applySpanning(empId, computed, 3, ws.date || ws.startTime);
+  }
+
+  // Propagate the device type onto the resolved session entry (a WorkSession
+  // may win on priority while the device info lives on Attendance).
+  for (const [mapKey, deviceType] of deviceByDay) {
+    const entry = sessionsMap.get(mapKey);
+    if (entry) entry.deviceType = deviceType;
   }
 
   return sessionsMap;
@@ -532,6 +724,9 @@ module.exports = {
   normalizeAiEngaged,
   evaluateSample,
   summarizeActivitiesWithSession,
-  resolveSessionsMap
+  resolveSessionsMap,
+  splitSecondsAcrossIstDays,
+  getIdlePolicy,
+  invalidateIdlePolicy
 };
 

@@ -52,6 +52,12 @@ class ActivityTracker {
     this.eventEmitter = new EventEmitter();
     this.isTracking = false;
     this.attendanceId = null;
+
+    // Idle Time Configuration synced from the backend TRINETRA Policy
+    // (GET /api/trinetra/agent/config). Defaults match the server defaults:
+    // idle detection on, 5-minute threshold.
+    this.idlePolicy = { enabled: true, thresholdSeconds: 300 };
+    this.policyInterval = null;
     
     this.stats = {
       mouseEvents: 0,
@@ -192,8 +198,40 @@ class ActivityTracker {
     activeAppWatcher.start();
     
     this.startDataTransmission();
-    
+    this.startIdlePolicySync();
+
     console.log('✅ Activity tracking started successfully with uiohook-napi');
+  }
+
+  /**
+   * Keep the idle threshold in sync with the admin-configured Idle Time
+   * Configuration. Fetched on start and re-fetched every 5 minutes so policy
+   * changes reach running agents without a restart. Failures keep the last
+   * known-good policy.
+   */
+  startIdlePolicySync() {
+    this.refreshIdlePolicy();
+    if (this.policyInterval) return;
+    this.policyInterval = setInterval(() => this.refreshIdlePolicy(), 5 * 60 * 1000);
+  }
+
+  async refreshIdlePolicy() {
+    try {
+      const cfg = await this.apiService.fetchAgentConfig();
+      const idle = cfg && cfg.idle;
+      if (idle) {
+        const thresholdSeconds = Number(idle.threshold_seconds) ||
+          (Number(idle.threshold_minutes) || 5) * 60;
+        this.idlePolicy = {
+          enabled: idle.enabled !== false,
+          thresholdSeconds: Math.max(30, Math.round(thresholdSeconds))
+        };
+        console.log('⚙️  [Agent] Idle policy updated:', this.idlePolicy);
+      }
+    } catch (error) {
+      // Keep the previous policy; retry on the next sync tick.
+      console.warn('⚠️  [Agent] Idle policy refresh failed:', error.message);
+    }
   }
 
   /**
@@ -211,6 +249,10 @@ class ActivityTracker {
     if (this.sendInterval) {
       clearInterval(this.sendInterval);
       this.sendInterval = null;
+    }
+    if (this.policyInterval) {
+      clearInterval(this.policyInterval);
+      this.policyInterval = null;
     }
     
     // Stop active window watcher
@@ -351,9 +393,11 @@ class ActivityTracker {
       if (aiEngaged) idleSeconds = 0;
       this.stats.idleSeconds = idleSeconds;
 
-      const idleThreshold = 300;
-      const isProductive = idleSeconds < idleThreshold;
-      const productivePercentage = isProductive ? 100 : Math.max(0, 100 - ((idleSeconds - idleThreshold) / 60));
+      const idleThreshold = this.idlePolicy.enabled ? this.idlePolicy.thresholdSeconds : 0;
+      const isProductive = !this.idlePolicy.enabled || idleSeconds < idleThreshold;
+      const productivePercentage = isProductive
+        ? 100
+        : Math.max(0, 100 - ((idleSeconds - idleThreshold) / 60));
 
       const currentApp = activeAppWatcher.getCurrentApp() || 'Desktop';
       this.stats.activeApp = currentApp;

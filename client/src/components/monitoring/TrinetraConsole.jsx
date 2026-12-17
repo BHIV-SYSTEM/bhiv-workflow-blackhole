@@ -397,6 +397,7 @@ const liveTimer = useRef(null);
         {
           screenshot: config.screenshot,
           scoring: config.scoring,
+          idle: config.idle,
           alerts: config.alerts
         },
         { headers: authHeaders() }
@@ -1069,8 +1070,9 @@ const liveTimer = useRef(null);
                       <Input type="number" min={0} max={64} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.dedupe_distance} onChange={(event) => updateConfigField('screenshot', 'dedupe_distance', Number(event.target.value))} />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[10px] uppercase text-muted-foreground">Retention (days)</Label>
-                      <Input type="number" min={1} max={365} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.retention_days} onChange={(event) => updateConfigField('screenshot', 'retention_days', Number(event.target.value))} />
+                      <Label className="text-[10px] uppercase text-muted-foreground">Retention (days, max 45)</Label>
+                      <Input type="number" min={1} max={45} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.retention_days} onChange={(event) => updateConfigField('screenshot', 'retention_days', Number(event.target.value))} />
+                      <p className="text-[10px] text-muted-foreground">Expired screenshots are deleted automatically.</p>
                     </div>
                     <div className="space-y-1">
                       <Label className="text-[10px] uppercase text-muted-foreground">JPEG quality (30–95)</Label>
@@ -1089,6 +1091,50 @@ const liveTimer = useRef(null);
                         <div><p className="text-xs font-semibold">Capture app windows</p><p className="text-[10px] text-muted-foreground">Include visible top-level windows.</p></div>
                         <Switch checked={config.screenshot.capture_windows === true} disabled={!canManage} onCheckedChange={(checked) => updateConfigField('screenshot', 'capture_windows', checked)} />
                       </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold flex items-center justify-between">
+                    <span>Idle Time Configuration</span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {config.idle?.enabled !== false ? 'enabled' : 'disabled'}
+                    </Badge>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <p className="text-xs text-muted-foreground">
+                    Configure when employee inactivity counts as idle time. The threshold applies to the monitoring
+                    agent and all backend active/idle calculations. Idle time starts only after the configured
+                    duration of qualifying inactivity.
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                      <div>
+                        <p className="text-xs font-semibold">Enable idle detection</p>
+                        <p className="text-[10px] text-muted-foreground">Classify inactivity as idle time.</p>
+                      </div>
+                      <Switch
+                        checked={config.idle?.enabled !== false}
+                        disabled={!canManage}
+                        onCheckedChange={(checked) => updateConfigField('idle', 'enabled', checked)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Idle threshold (minutes)</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={240}
+                        className="h-9 text-xs"
+                        disabled={!canManage || config.idle?.enabled === false}
+                        value={config.idle?.threshold_minutes ?? 5}
+                        onChange={(event) => updateConfigField('idle', 'threshold_minutes', Number(event.target.value))}
+                      />
+                      <p className="text-[10px] text-muted-foreground">e.g. 2, 3, 5, 10 or 15 minutes.</p>
                     </div>
                   </div>
                 </CardContent>

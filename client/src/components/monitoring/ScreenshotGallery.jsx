@@ -18,6 +18,32 @@ function resolveAssetUrl(url) {
   return `${base}${url.startsWith('/') ? url : `/${url}`}`;
 }
 
+// ── Screenshot blob cache (module-level LRU) ─────────────────────────────
+// Authenticated image blobs are reused across refreshes and tab returns
+// instead of re-downloading up to 24 files every time the gallery mounts.
+// Blobs are plain bytes (GC'd on eviction), while object URLs are created
+// per render and revoked with the batch as before.
+const blobCache = new Map();
+const BLOB_CACHE_MAX = 120;
+// Concurrent authenticated blob GETs per gallery (was: all tiles at once).
+const IMAGE_FETCH_CONCURRENCY = 4;
+
+function blobCacheGet(url) {
+  if (!blobCache.has(url)) return null;
+  const blob = blobCache.get(url);
+  blobCache.delete(url); // re-insert marks it most-recently-used
+  blobCache.set(url, blob);
+  return blob;
+}
+
+function blobCacheSet(url, blob) {
+  blobCache.set(url, blob);
+  if (blobCache.size > BLOB_CACHE_MAX) {
+    const oldest = blobCache.keys().next().value;
+    blobCache.delete(oldest);
+  }
+}
+
 /**
  * ScreenshotGallery
  * Periodic screen snapshots for one employee/day, served by
@@ -36,6 +62,9 @@ export function ScreenshotGallery({ employeeId, date, limit = 24 }) {
   const [selected, setSelected] = useState(null);
   // Track object URLs so they can be revoked on refresh/unmount (no leaks).
   const urlsRef = useRef([]);
+  // Previous batch's URLs: kept alive while its tiles are still on screen,
+  // revoked as soon as the new batch paints its first tile (or on abort).
+  const staleUrlsRef = useRef([]);
   // Monotonic fetch generation: only the latest request may apply its results.
   const genRef = useRef(0);
 
@@ -49,10 +78,12 @@ export function ScreenshotGallery({ employeeId, date, limit = 24 }) {
   }, []);
 
   const revokeAll = useCallback(() => {
-    urlsRef.current.forEach((u) => {
+    const all = [...urlsRef.current, ...staleUrlsRef.current];
+    urlsRef.current = [];
+    staleUrlsRef.current = [];
+    all.forEach((u) => {
       try { URL.revokeObjectURL(u); } catch { /* ignore */ }
     });
-    urlsRef.current = [];
   }, []);
 
   const fetchScreenshots = useCallback(async () => {
@@ -71,38 +102,97 @@ export function ScreenshotGallery({ employeeId, date, limit = 24 }) {
       if (gen !== genRef.current) return; // superseded by a newer fetch
       const list = listResp.data?.screenshots || [];
 
-      // Drop the previous batch's object URLs before creating new ones.
-      revokeAll();
+      if (list.length === 0) {
+        revokeAll();
+        setShots([]);
+        setLoading(false);
+        return;
+      }
 
-      // Fetch each image with the session token, then render from a blob URL.
-      const withUrls = await Promise.all(
-        list.map(async (shot) => {
-          try {
-            const imgResp = await axios.get(resolveAssetUrl(shot.url), {
-              headers: authHeaders(),
-              responseType: 'blob'
-            });
-            const objectUrl = URL.createObjectURL(imgResp.data);
-            if (gen !== genRef.current) {
-              // This batch is stale (employee/date changed or unmounted):
-              // never register or render its URL.
-              URL.revokeObjectURL(objectUrl);
-              return { ...shot, objectUrl: null };
-            }
-            urlsRef.current.push(objectUrl);
-            return { ...shot, objectUrl };
-          } catch {
-            return { ...shot, objectUrl: null };
+      // Detach the previous batch: its URLs stay alive while the old tiles
+      // are still visible and are revoked when this batch first paints.
+      staleUrlsRef.current.forEach((u) => {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+      });
+      staleUrlsRef.current = urlsRef.current;
+      urlsRef.current = [];
+      let staleReleased = false;
+      const releaseStale = () => {
+        if (staleReleased) return;
+        staleReleased = true;
+        staleUrlsRef.current.forEach((u) => {
+          try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        });
+        staleUrlsRef.current = [];
+      };
+
+      // Progressive, bounded-concurrency loading: at most 4 authenticated
+      // blob GETs in flight, each finished tile painted immediately (was: all
+      // tiles at once behind a single Promise.all barrier, every image
+      // re-downloaded on each refresh). Cached blobs paint instantly.
+      const results = list.map((shot) => ({ ...shot, objectUrl: null, pending: true }));
+      setShots(results);
+      setLoading(false);
+
+      let cursor = 0;
+      let active = 0;
+      let completed = 0;
+
+      await new Promise((resolve) => {
+        const pump = () => {
+          if (gen !== genRef.current) { resolve(); return; }
+          while (active < IMAGE_FETCH_CONCURRENCY && cursor < list.length) {
+            const index = cursor;
+            cursor += 1;
+            active += 1;
+            const shot = list[index];
+            (async () => {
+              try {
+                const assetUrl = resolveAssetUrl(shot.url);
+                let blob = blobCacheGet(assetUrl);
+                if (!blob) {
+                  const imgResp = await axios.get(assetUrl, {
+                    headers: authHeaders(),
+                    responseType: 'blob'
+                  });
+                  blob = imgResp.data;
+                  blobCacheSet(assetUrl, blob);
+                }
+                if (gen !== genRef.current) return; // superseded mid-flight
+                const objectUrl = URL.createObjectURL(blob);
+                urlsRef.current.push(objectUrl);
+                results[index] = { ...shot, objectUrl, pending: false };
+              } catch {
+                if (gen !== genRef.current) return;
+                results[index] = { ...shot, objectUrl: null, pending: false };
+              } finally {
+                active -= 1;
+                completed += 1;
+                if (gen === genRef.current) {
+                  releaseStale();
+                  setShots(results.slice());
+                }
+                if (completed === list.length) {
+                  resolve();
+                  return;
+                }
+                pump();
+              }
+            })();
           }
-        })
-      );
+          if (completed >= list.length) resolve();
+        };
+        pump();
+      });
 
       if (gen !== genRef.current) return; // superseded while images loaded
-      setShots(withUrls);
+      releaseStale();
+      setShots(results.slice());
     } catch (err) {
       if (gen !== genRef.current) return;
       setError(err.response?.data?.error || 'Failed to load screenshots');
       setShots([]);
+      revokeAll(); // tiles are gone — release their URLs
     } finally {
       if (gen === genRef.current) setLoading(false);
     }
@@ -170,6 +260,10 @@ export function ScreenshotGallery({ employeeId, date, limit = 24 }) {
                     className="h-full w-full object-cover transition group-hover:scale-105"
                     loading="lazy"
                   />
+                ) : shot.pending ? (
+                  <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  </span>
                 ) : (
                   <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
                     unavailable

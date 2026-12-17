@@ -48,8 +48,8 @@ jobs:
             Monitoring/prometheus.yml
             Monitoring/datasource.yml
             mongo-init.js
-            employee-agent/dist/Employee Activity Agent Setup 1.2.1.exe
-            employee-agent/dist/Employee Activity Agent Setup 1.2.1.exe.blockmap
+            employee-agent/dist/Employee Activity Agent Setup *.exe
+            employee-agent/dist/Employee Activity Agent Setup *.exe.blockmap
 
   build:
     name: Build production images
@@ -169,10 +169,16 @@ jobs:
             # otherwise create it root-owned, blocking future scp uploads).
             mkdir -p /var/tmp/NIYANTRAN/installers
             # The installer exe is tracked in git (see employee-agent/.gitignore)
-            # and rides along in the deployment tarball — stage it into the
-            # bind-mounted dir so no manual scp is ever required.
-            if [ -f "employee-agent/dist/Employee Activity Agent Setup 1.2.1.exe" ]; then
-              cp -f "employee-agent/dist/Employee Activity Agent Setup 1.2.1.exe" \
+            # and rides along in the deployment tarball — stage the NEWEST
+            # versioned exe into the bind-mounted dir so no manual scp is ever
+            # required. Version-agnostic: a new agent release (1.2.1 → 1.3.0 …)
+            # needs no workflow edit; the backend also picks the newest file.
+            STAGED_INSTALLER=$(ls -1 employee-agent/dist/"Employee Activity Agent Setup "*.exe 2>/dev/null | sort -V | tail -n1)
+            if [ -n "$STAGED_INSTALLER" ] && [ -f "$STAGED_INSTALLER" ]; then
+              # Drop superseded versions so the dir serves exactly one exe.
+              find /var/tmp/NIYANTRAN/installers -maxdepth 1 -name 'Employee Activity Agent Setup *.exe' \
+                ! -name "$(basename "$STAGED_INSTALLER")" -delete 2>/dev/null || true
+              cp -f "$STAGED_INSTALLER" \
                 /var/tmp/NIYANTRAN/installers/ \
                 || echo "WARN: could not stage repo installer into /var/tmp/NIYANTRAN/installers"
             else
@@ -181,15 +187,22 @@ jobs:
             # Optional override: set the AGENT_INSTALLER_URL repo secret to a
             # direct download link (GitHub Release asset / bucket object) and
             # every deploy re-fetches the installer. Never fails the deploy.
+            # The file keeps the URL's basename so the backend's
+            # "Employee Activity Agent Setup X.Y.Z.exe" glob still matches.
             if [ -n "${{ secrets.AGENT_INSTALLER_URL }}" ]; then
-              if curl -fsSL --retry 3 --connect-timeout 15 \
+              DL_NAME=$(basename "${{ secrets.AGENT_INSTALLER_URL }}" | tr -d '\r\n')
+              case "$DL_NAME" in
+                "Employee Activity Agent Setup "*.exe) : ;;
+                *) DL_NAME="" ;;
+              esac
+              if [ -n "$DL_NAME" ] && curl -fsSL --retry 3 --connect-timeout 15 \
                   -o /var/tmp/NIYANTRAN/installers/.installer.part \
                   "${{ secrets.AGENT_INSTALLER_URL }}"; then
                 mv -f /var/tmp/NIYANTRAN/installers/.installer.part \
-                  "/var/tmp/NIYANTRAN/installers/Employee Activity Agent Setup 1.2.1.exe" \
+                  "/var/tmp/NIYANTRAN/installers/$DL_NAME" \
                   || echo "WARN: downloaded installer but could not place it"
               else
-                echo "WARN: AGENT_INSTALLER_URL download failed — keeping any existing installer"
+                echo "WARN: AGENT_INSTALLER_URL download failed (or URL basename does not match 'Employee Activity Agent Setup *.exe') — keeping any existing installer"
                 rm -f /var/tmp/NIYANTRAN/installers/.installer.part
               fi
             fi

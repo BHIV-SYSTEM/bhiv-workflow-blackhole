@@ -78,6 +78,12 @@ async function init() {
 
   // Prime the stats panel immediately (idle shows 0m until tracking starts).
   updateStats();
+
+  // Prime the auto-update status; the heartbeat keeps it fresh afterwards.
+  try {
+    const updateState = await window.electronAPI.getUpdateStatus();
+    renderUpdateStatus(updateState);
+  } catch (e) { /* ignore */ }
 }
 
 /**
@@ -140,6 +146,108 @@ function hideDashboardAlert() {
   const banner = document.getElementById('dashboardAlert');
   if (banner) {
     banner.className = 'alert-banner';
+  }
+}
+
+/* ──────────────── Auto-update (agent version policy) ──────────────── */
+// The main process pushes 'agent-update-status' whenever the heartbeat's
+// release decision changes; init() also primes it once at startup.
+let updateUiState = {
+  updateAvailable: false,
+  updateRequired: false,
+  updateDismissed: false,
+  downloading: false,
+  installedVersion: null,
+  latestVersion: null,
+  minimumVersion: null,
+  releaseNotes: ''
+};
+
+function renderUpdateStatus(state) {
+  if (state && typeof state === 'object') {
+    updateUiState = { ...updateUiState, ...state };
+  }
+
+  const overlay = document.getElementById('updateRequiredOverlay');
+  const banner = document.getElementById('updateBanner');
+  // Reset both progress lines (banner + overlay) unless a download is running.
+  ['updateProgress', 'updateRequiredProgress'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && !updateUiState.downloading) {
+      el.style.display = 'none';
+      el.textContent = '';
+      el.classList.remove('error');
+    }
+  });
+
+  // Blocking prompt: server's minimum-version floor is not met, monitoring
+  // is paused until the employee updates.
+  if (overlay) {
+    const required = updateUiState.updateRequired === true;
+    overlay.style.display = required ? 'flex' : 'none';
+    const detail = document.getElementById('updateRequiredText');
+    if (detail && required) {
+      detail.textContent =
+        `Your agent (v${updateUiState.installedVersion || 'unknown'}) is below the minimum supported ` +
+        `version (v${updateUiState.minimumVersion || 'unknown'}). Monitoring is paused until you ` +
+        `update to v${updateUiState.latestVersion || 'the latest version'}.` +
+        (updateUiState.releaseNotes ? ` — ${updateUiState.releaseNotes}` : '');
+    }
+  }
+
+  // Non-blocking banner: a newer version exists but the current one still
+  // meets the policy. Dismissible until the next version change.
+  if (banner) {
+    const show = updateUiState.updateAvailable === true &&
+      updateUiState.updateRequired !== true &&
+      !updateUiState.updateDismissed;
+    banner.style.display = show ? 'flex' : 'none';
+    const detail = document.getElementById('updateBannerDetail');
+    if (detail && show) {
+      detail.textContent = `v${updateUiState.installedVersion || '?'} → v${updateUiState.latestVersion || 'latest'}`;
+    }
+  }
+}
+
+/**
+ * Download the installer, verify its sha256 against the server-published
+ * checksum and run it. The main process restarts the agent afterwards.
+ */
+async function runAgentUpdate() {
+  const requiredMode = updateUiState.updateRequired === true;
+  const progress = document.getElementById(requiredMode ? 'updateRequiredProgress' : 'updateProgress');
+  const buttons = ['updateNowBtn', 'updateRequiredBtn']
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  buttons.forEach((button) => { button.disabled = true; });
+  updateUiState.downloading = true;
+  if (progress) {
+    progress.classList.remove('error');
+    progress.style.display = 'block';
+    progress.textContent = 'Downloading and verifying the installer…';
+  }
+
+  try {
+    const result = await window.electronAPI.runAgentUpdate();
+    if (result && result.success) {
+      if (progress) {
+        progress.textContent = '✅ Installer verified — starting the update. The agent will restart…';
+      }
+    } else {
+      if (progress) {
+        progress.classList.add('error');
+        progress.textContent = `❌ ${(result && result.error) || 'Update failed'}`;
+      }
+      updateUiState.downloading = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  } catch (error) {
+    if (progress) {
+      progress.classList.add('error');
+      progress.textContent = `❌ ${error.message || 'Update failed'}`;
+    }
+    updateUiState.downloading = false;
+    buttons.forEach((button) => { button.disabled = false; });
   }
 }
 
@@ -336,6 +444,24 @@ function setupEventListeners() {
   const alertCloseBtn = document.getElementById('dashboardAlertClose');
   if (alertCloseBtn) {
     alertCloseBtn.addEventListener('click', hideDashboardAlert);
+  }
+
+  // Auto-update: Update Now buttons (banner + blocking overlay) and the
+  // banner's dismiss (only available for the non-required case).
+  const updateNowBtn = document.getElementById('updateNowBtn');
+  if (updateNowBtn) {
+    updateNowBtn.addEventListener('click', runAgentUpdate);
+  }
+  const updateRequiredBtn = document.getElementById('updateRequiredBtn');
+  if (updateRequiredBtn) {
+    updateRequiredBtn.addEventListener('click', runAgentUpdate);
+  }
+  const updateBannerClose = document.getElementById('updateBannerClose');
+  if (updateBannerClose) {
+    updateBannerClose.addEventListener('click', () => {
+      updateUiState.updateDismissed = true;
+      renderUpdateStatus(null);
+    });
   }
 
   // Consent button
@@ -762,13 +888,16 @@ function renderTasks(tasks) {
 function updateCaptureStatus(status) {
   const dot = document.getElementById('captureDot');
   const text = document.getElementById('captureStatus');
-  const next = document.getElementById('captureNext');
-  if (!dot || !text || !next) return;
+  if (!dot || !text) return;
+
+  // NOTE: the "next screenshot in Xm" countdown is intentionally not shown.
+  // The capture schedule stays hidden from the employee; it remains fully
+  // controlled by the backend policy (interval/jitter) and the screenshot
+  // engine keeps running exactly as before.
 
   if (status.disabled) {
     dot.className = 'capture-dot';
     text.textContent = 'Capture: disabled (privacy)';
-    next.textContent = '';
     return;
   }
 
@@ -777,32 +906,18 @@ function updateCaptureStatus(status) {
     text.textContent = status && status.stop_reason === 'policy'
       ? 'Capture: paused by admin policy'
       : 'Capture: standby';
-    next.textContent = '';
     return;
   }
 
   if (status.paused) {
     dot.className = 'capture-dot paused';
     text.textContent = `Capture paused (${status.pauseReason || 'idle'})`;
-    next.textContent = '';
     return;
   }
 
   const uploadsCount = status.uploads ?? status.captureCount ?? 0;
   dot.className = 'capture-dot active';
   text.textContent = `Capture active (${uploadsCount} today)`;
-
-  let nextMs = status.nextCaptureInMs ?? null;
-  if (nextMs == null && status.next_capture_at) {
-    nextMs = Math.max(0, new Date(status.next_capture_at).getTime() - Date.now());
-  }
-
-  if (nextMs != null) {
-    const mins = Math.max(0, Math.round(nextMs / 60000));
-    next.textContent = mins <= 1 ? 'next <1m' : `next ~${mins}m`;
-  } else {
-    next.textContent = '';
-  }
 }
 
 /**
@@ -868,6 +983,11 @@ if (window.electronAPI.onScreenshotStatus) {
   window.electronAPI.onScreenshotStatus((status) => {
     if (currentScreen === 'dashboard') updateCaptureStatus(status);
   });
+}
+
+// Update policy changes pushed by the main process (heartbeat-driven).
+if (window.electronAPI.onUpdateStatus) {
+  window.electronAPI.onUpdateStatus((state) => renderUpdateStatus(state));
 }
 
 window.electronAPI.onShowConsent(() => {

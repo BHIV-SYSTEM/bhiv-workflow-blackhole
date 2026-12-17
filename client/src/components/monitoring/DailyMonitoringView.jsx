@@ -23,7 +23,7 @@ import {
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 
-export function DailyMonitoringView({
+const DailyMonitoringView = React.memo(function DailyMonitoringView({
   onSelectEmployee,
   departmentFilter = 'all',
   statusTab = 'active',
@@ -32,10 +32,13 @@ export function DailyMonitoringView({
   hideLocalSearch = false
 }) {
   const [selectedDate, setSelectedDate] = useState(() => {
-    const today = new Date();
-    const y = today.getFullYear();
-    const m = String(today.getMonth() + 1).padStart(2, '0');
-    const d = String(today.getDate()).padStart(2, '0');
+    // Default to TODAY IN IST. The server interprets ?date= as an IST calendar
+    // day (getIstDayBounds), so using the browser's local date would show the
+    // wrong day for an admin outside IST during the hours around midnight.
+    const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const y = ist.getUTCFullYear();
+    const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(ist.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   });
 
@@ -308,6 +311,8 @@ export function DailyMonitoringView({
                   <th className="p-4">Daily Progress</th>
                   <th className="p-4">Keystrokes</th>
                   <th className="p-4">Mouse Score</th>
+                  <th className="p-4">Device</th>
+                  <th className="p-4">Agent Status</th>
                   <th className="p-4">Activity Details (Top Apps)</th>
                   <th className="p-4">Efficiency</th>
                   <th className="p-4 text-right">Action</th>
@@ -343,6 +348,36 @@ export function DailyMonitoringView({
                     <td className="p-4">{emp.keystrokes ? emp.keystrokes.toLocaleString() : 0}</td>
                     <td className="p-4">{emp.mouseActivity}%</td>
                     <td className="p-4">
+                      <Badge variant="outline" className="text-[10px] font-normal">
+                        {emp.deviceType === 'Mobile'
+                          ? 'Mobile'
+                          : emp.deviceType === 'Desktop'
+                            ? 'PC'
+                            : '—'}
+                      </Badge>
+                    </td>
+                    <td className="p-4">
+                      {(() => {
+                        const status = emp.agentStatus || 'Unknown';
+                        const dotColor = status === 'Running'
+                          ? 'bg-emerald-500'
+                          : status === 'Not Running'
+                            ? 'bg-rose-500'
+                            : 'bg-slate-400';
+                        const textColor = status === 'Running'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : status === 'Not Running'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400';
+                        return (
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${textColor}`}>
+                            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+                            {status}
+                          </span>
+                        );
+                      })()}
+                    </td>
+                    <td className="p-4">
                       <div className="flex flex-wrap gap-1">
                         {emp.activityDetails && emp.activityDetails.length > 0 ? (
                           emp.activityDetails.map((app, idx) => (
@@ -376,4 +411,6 @@ export function DailyMonitoringView({
       </Card>
     </div>
   );
-}
+});
+
+export { DailyMonitoringView };

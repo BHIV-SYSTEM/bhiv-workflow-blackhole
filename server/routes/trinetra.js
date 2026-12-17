@@ -25,7 +25,7 @@ const crypto = require('crypto');
 const sharp = require('sharp');
 const axios = require('axios');
 const mongoose = require('mongoose');
-const { uploadRegularScreenshot, generateOptimizedScreenshotUrl } = require('../utils/cloudinary');
+const { uploadRegularScreenshot, generateOptimizedScreenshotUrl, deleteViolationScreenshot } = require('../utils/cloudinary');
 
 const auth = require('../middleware/auth');
 const User = require('../models/User');
@@ -200,7 +200,7 @@ function resolveScope(req, requestedId) {
  */
 async function getMonitoringGate(employeeId) {
   const user = await User.findById(employeeId)
-    .select('name email role department stillExist monitoringPaused')
+    .select('name email role department stillExist monitoringPaused agentVersion')
     .lean();
 
   if (!user) {
@@ -399,6 +399,11 @@ router.get('/config', auth, async (req, res) => {
 router.put('/config', auth, requireManager, async (req, res) => {
   try {
     const settings = await TrinetraConfig.updateSettings(req.body || {}, req.user.id);
+    // Drop the cached idle policy so dashboard maths picks up the new
+    // idle-time configuration immediately instead of on the next TTL sweep.
+    try {
+      require('../utils/telemetryMetrics').invalidateIdlePolicy?.();
+    } catch (_) { /* cache will refresh on TTL anyway */ }
     await writeAudit(req.user.id, 'trinetra_config_update', 'trinetra/config', null);
     res.json({ success: true, config: settings });
   } catch (error) {
@@ -419,12 +424,20 @@ router.get('/agent/config', auth, async (req, res) => {
     const gate = await getMonitoringGate(req.user.id);
     const openDay = gate.allowed ? await findOpenAttendance(req.user.id) : null;
     const screenshot = settings.screenshot;
+    const idle = settings.idle || { enabled: true, threshold_minutes: 5 };
 
     res.json({
       success: true,
       allowed: gate.allowed,
       reason: gate.reason || null,
       day_active: !!openDay,
+      // Idle Time Configuration: the agent uses this for its own idle
+      // classification; the backend uses the same values for dashboard maths.
+      idle: {
+        enabled: idle.enabled !== false,
+        threshold_minutes: Number(idle.threshold_minutes) || 5,
+        threshold_seconds: Math.max(30, Math.round((Number(idle.threshold_minutes) || 5) * 60))
+      },
       capture: {
         // The agent only captures on its own when the mode explicitly includes periodic.
         periodic_enabled: screenshot.mode === 'periodic' || screenshot.mode === 'both',
@@ -540,6 +553,25 @@ router.post('/agent/screenshot', auth, async (req, res) => {
         code: 'MONITORING_BLOCKED',
         reason: gate.reason
       });
+    }
+
+    // Mandatory minimum-version enforcement: agents below the server's
+    // minimum supported version may not capture until they update.
+    if (gate.user && gate.user.agentVersion) {
+      try {
+        const { evaluateAgentVersion } = require('../utils/agentRelease');
+        const release = await evaluateAgentVersion(gate.user.agentVersion);
+        if (release.update_required) {
+          return res.status(403).json({
+            success: false,
+            error: `Agent version ${release.installed_version} is below the minimum supported version ${release.minimum_supported_version}. Update required.`,
+            code: 'UPDATE_REQUIRED',
+            update: release
+          });
+        }
+      } catch (error) {
+        console.warn('[trinetra] screenshot version gate skipped:', error.message);
+      }
     }
 
     const openDay = await findOpenAttendance(employeeId);
@@ -2138,39 +2170,89 @@ router.post('/alerts/:alertId/resolve', auth, requireAdmin, async (req, res) => 
 /* ------------------------------------------------------------------ */
 
 /**
- * Purge TRINETRA periodic captures past the configured retention window.
- * Deliberately scoped to `metadata.trinetra_mode: 'periodic'` so violation
- * evidence (which may be needed for policy/legal review) is never touched by
- * this layer — its lifecycle stays with the existing monitoring service.
+ * Automatic screenshot retention (45 days).
+ *
+ * Deletes screenshots older than the retention window — by default the
+ * latest 45 days only are kept. Admins may tighten the window through the
+ * policy's retention_days, but the sweep never keeps a capture longer than
+ * 45 days.
+ *
+ * For every expired capture this removes, in order:
+ *   1. the physical file on disk (missing files are tolerated),
+ *   2. the Cloudinary object when one was uploaded,
+ *   3. the database record.
+ *
+ * Runs in batches (oldest first) so neither MongoDB nor storage is
+ * overloaded; failed records are kept and retried on the next sweep.
+ * Cutoffs are computed from absolute timestamps, so timezone differences
+ * cannot cause premature deletion.
  */
 async function runRetentionSweep() {
   const settings = await TrinetraConfig.getSettings();
-  const days = Math.max(1, Number(settings.screenshot.retention_days) || 90);
+  const configured = Math.max(1, Number(settings.screenshot.retention_days) || 45);
+  const days = Math.min(45, configured);
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-  const stale = await ScreenCapture.find({
-    timestamp: { $lt: cutoff },
-    'metadata.trinetra_mode': 'periodic'
-  })
-    .select('_id file_path')
-    .lean();
+  const BATCH_SIZE = 200;
+  let deleted = 0;
+  let failed = 0;
 
-  if (stale.length === 0) {
-    return { retention_days: days, cutoff, deleted: 0 };
-  }
+  for (;;) {
+    const stale = await ScreenCapture.find({ timestamp: { $lt: cutoff } })
+      .select('_id file_path metadata.cloudinary_public_id')
+      .sort({ timestamp: 1 }) // oldest expired first
+      .limit(BATCH_SIZE)
+      .lean();
 
-  for (const capture of stale) {
-    if (!capture.file_path) continue;
-    try {
-      await fs.unlink(capture.file_path);
-    } catch (error) {
-      // A missing file must not block the metadata purge.
+    if (stale.length === 0) break;
+
+    const ids = [];
+    for (const capture of stale) {
+      // 1. Physical file — a missing file must not block the metadata purge.
+      if (capture.file_path) {
+        try {
+          await fs.unlink(capture.file_path);
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            console.warn(`[trinetra] retention: file delete failed for ${capture._id}:`, error.message);
+          }
+        }
+      }
+
+      // 2. Cloud object — deleting only DB records would leak storage.
+      const publicId = capture.metadata && capture.metadata.cloudinary_public_id;
+      if (publicId) {
+        try {
+          await deleteViolationScreenshot(publicId);
+        } catch (error) {
+          console.warn(`[trinetra] retention: cloud delete failed for ${capture._id}:`, error.message);
+        }
+      }
+
+      ids.push(capture._id);
     }
+
+    // 3. Database records (batched). On failure the records stay behind and
+    // are retried by the next sweep — never loop on the same batch.
+    let batchDeleted = 0;
+    try {
+      const deletion = await ScreenCapture.deleteMany({ _id: { $in: ids } });
+      batchDeleted = deletion.deletedCount || 0;
+      deleted += batchDeleted;
+      failed += stale.length - batchDeleted;
+    } catch (error) {
+      console.warn('[trinetra] retention: batch record delete failed:', error.message);
+      failed += stale.length;
+    }
+
+    if (batchDeleted === 0) break; // avoid retrying a stuck batch in-loop
+    if (stale.length < BATCH_SIZE) break;
   }
 
-  const deletion = await ScreenCapture.deleteMany({ _id: { $in: stale.map((capture) => capture._id) } });
-
-  return { retention_days: days, cutoff, deleted: deletion.deletedCount };
+  if (deleted > 0 || failed > 0) {
+    console.log(`🧹 TRINETRA retention: deleted ${deleted} screenshot(s) older than ${days}d (${failed} record(s) left for retry)`);
+  }
+  return { retention_days: days, cutoff, deleted, failed };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2405,7 +2487,7 @@ function startTrinetraScheduler() {
           schedulerState.last_retention_at = new Date();
           schedulerState.last_retention_deleted = purge.deleted;
           if (purge.deleted > 0) {
-            console.log(`🧿 TRINETRA retention: purged ${purge.deleted} periodic capture(s) older than ${purge.retention_days}d`);
+            console.log(`🧿 TRINETRA retention: purged ${purge.deleted} screenshot(s) older than ${purge.retention_days}d`);
           }
         } catch (error) {
           console.warn('[trinetra] retention sweep failed:', error.message);

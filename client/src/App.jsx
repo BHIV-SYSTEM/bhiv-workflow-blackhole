@@ -195,7 +195,16 @@ function AppContent() {
               {/* Public Routes */}
               <Route path="/landing" element={<LandingPage />} />
               <Route path="/login" element={<Login />} />
-              <Route path="/register" element={<Register />} />
+              {/* Self-service registration is not public: only Admin/Manager
+                  (or SuperAdmin) may reach the form; the API is gated too. */}
+              <Route
+                path="/register"
+                element={
+                  <ProtectedRoute allowedRoles={["SuperAdmin", "Admin", "Manager"]}>
+                    <Register />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/forgot-password" element={<ForgotPassword />} />
               <Route path="/reset-password/:token" element={<ResetPassword />} />
               <Route path="/auth/callback" element={<AuthCallback />} />

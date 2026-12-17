@@ -440,7 +440,7 @@ export default function LandingPage() {
                 size="sm"
                 className="relative overflow-hidden group gradient-primary text-primary-foreground font-semibold rounded-xl shadow-glow-primary hover:brightness-105"
               >
-                <Link to="/register">
+                <Link to="/login">
                   <span className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent translate-x-[-200%] group-hover:translate-x-[200%] transition-transform duration-700" />
                   <span className="relative z-10 inline-flex items-center">
                     Get Started <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
@@ -532,9 +532,6 @@ export default function LandingPage() {
                     <Button asChild variant="outline" className="rounded-xl">
                       <Link to="/login">Sign In</Link>
                     </Button>
-                    <Button asChild className="gradient-primary text-primary-foreground rounded-xl">
-                      <Link to="/register">Get Started</Link>
-                    </Button>
                   </div>
                 </div>
               </motion.div>
@@ -586,14 +583,6 @@ export default function LandingPage() {
                         Sign In to Workspace <ArrowRight className="ml-2 h-4 w-4" />
                       </span>
                     </Link>
-                  </Button>
-                  <Button
-                    asChild
-                    variant="outline"
-                    size="lg"
-                    className="h-12 px-6 rounded-xl border-border/80 bg-card/75 backdrop-blur-md font-semibold hover:bg-muted/60"
-                  >
-                    <Link to="/register">Create New Account</Link>
                   </Button>
                 </div>
 
@@ -1170,9 +1159,6 @@ export default function LandingPage() {
                       </span>
                     </Link>
                   </Button>
-                  <Button asChild variant="outline" size="lg" className="h-12 px-7 rounded-xl font-semibold">
-                    <Link to="/register">Create Account</Link>
-                  </Button>
                 </div>
               </div>
             </motion.div>
@@ -1226,9 +1212,6 @@ export default function LandingPage() {
               <div className="flex flex-col gap-2">
                 <Link to="/login" className="hover:text-foreground transition-colors">
                   Sign In
-                </Link>
-                <Link to="/register" className="hover:text-foreground transition-colors">
-                  Create Account
                 </Link>
                 <Link to="/forgot-password" className="hover:text-foreground transition-colors">
                   Reset Password
