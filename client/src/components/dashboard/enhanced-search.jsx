@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, User, Clock, CheckCircle, Calendar, X, TrendingUp, Briefcase, Mail, Phone } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
@@ -15,9 +16,42 @@ export function EnhancedSearch({ onUserSelect }) {
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const [hasSearched, setHasSearched] = useState(false);
+  const [dropdownPos, setDropdownPos] = useState(null);
   const searchRef = useRef(null);
   const suggestionsRef = useRef(null);
   const itemRefs = useRef([]);
+
+  // The results panel is portaled to document.body and pinned under the input
+  // with fixed coordinates. Rendering it inside the header made it a victim of
+  // the header's stacking context (z-20 ceiling) and its backdrop-blur layer,
+  // so the panel's top was painted over / clipped and only part of it showed.
+  // Measuring the input keeps the panel attached no matter where it lives.
+  // Additionally, we ensure the panel has proper z-index and overflow handling.
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setDropdownPos(null);
+      return undefined;
+    }
+    const measure = () => {
+      const el = searchRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      // Calculate position with offset from top of viewport
+      const scrollTop = window.scrollY || document.documentElement.scrollTop;
+      const scrollLeft = window.scrollX || document.documentElement.scrollLeft;
+      setDropdownPos({
+        top: Math.round(rect.bottom + 12 + scrollTop),
+        left: Math.round(rect.left + scrollLeft),
+        width: Math.round(rect.width),
+        // Also calculate maxHeight to prevent overflow at bottom
+        maxHeight: Math.round(window.innerHeight - rect.bottom - 40)
+      });
+    };
+    measure();
+    // Add scroll listener to reposition on scroll
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [isOpen]);
 
   // Search users function
   const handleSearchUsers = async (query) => {
@@ -216,13 +250,26 @@ export function EnhancedSearch({ onUserSelect }) {
         </button>
       )}
 
-      {/* Search Suggestions Dropdown */}
-      {isOpen && (
+      {/* Search Suggestions Dropdown.
+          Rendered through a portal to document.body with fixed coordinates
+          under the input. The header's ancestors (layout root, main content
+          container) use overflow-hidden, which clipped the in-place dropdown
+          and left only its top half visible. */}
+      {isOpen && dropdownPos && createPortal(
         <Card
           ref={suggestionsRef}
+          style={{
+            position: 'fixed',
+            top: dropdownPos.top,
+            left: dropdownPos.left,
+            width: dropdownPos.width,
+            maxHeight: dropdownPos.maxHeight || '32rem',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column'
+          }}
           className={cn(
-            "absolute top-full left-0 right-0 mt-3 z-50",
-            "min-w-full w-auto",
+            "min-w-full w-auto z-[9999]",
             "bg-gradient-to-br from-card/98 via-card/95 to-card/98",
             "dark:bg-gradient-to-br dark:from-card/98 dark:via-card/90 dark:to-card/95",
             "backdrop-blur-3xl",
@@ -258,7 +305,7 @@ export function EnhancedSearch({ onUserSelect }) {
 
           {/* Results */}
           {!loading && suggestions.length > 0 && (
-            <div className="max-h-[32rem] overflow-y-auto custom-scrollbar">
+            <div className="flex-1 overflow-y-auto custom-scrollbar" style={{ maxHeight: dropdownPos.maxHeight ? dropdownPos.maxHeight - 100 : '28rem' }}>
               {/* Header */}
               <div className="sticky top-0 z-10 backdrop-blur-xl bg-gradient-to-r from-card/95 via-card/80 to-card/95 border-b border-primary/20 shadow-sm">
                 <div className="flex items-center justify-between px-5 py-3.5">
@@ -458,7 +505,8 @@ export function EnhancedSearch({ onUserSelect }) {
               </div>
             </div>
           )}
-        </Card>
+        </Card>,
+        document.body
       )}
     </div>
   );

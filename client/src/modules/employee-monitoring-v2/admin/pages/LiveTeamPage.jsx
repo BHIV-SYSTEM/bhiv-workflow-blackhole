@@ -6,7 +6,7 @@
  * and live Socket.io events. Zero mock fallbacks.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useMonitoringV2Context } from '../../context/MonitoringV2Context.jsx';
 import monitoringV2Api from '../../services/monitoringV2Api.js';
 import { useSocket } from '../../../../context/socket-context';
@@ -22,6 +22,22 @@ import {
   Eye,
   RefreshCw,
 } from 'lucide-react';
+
+// Simple in-memory cache with TTL
+const cache = new Map();
+const CACHE_TTL = 5000; // 5 seconds cache
+
+const getCachedData = (key) => {
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    return cached.data;
+  }
+  return null;
+};
+
+const setCachedData = (key, data) => {
+  cache.set(key, { data, timestamp: Date.now() });
+};
 
 const STATUS_OPTIONS = [
   { label: 'All Sessions', value: 'ALL' },
@@ -44,7 +60,19 @@ export const LiveTeamPage = () => {
     socket = null;
   }
 
-  const fetchLiveTeam = useCallback(async () => {
+  const fetchLiveTeam = useCallback(async (forceRefresh = false) => {
+    const cacheKey = 'liveTeam';
+    
+    // Check cache first if not forcing refresh
+    if (!forceRefresh) {
+      const cachedData = getCachedData(cacheKey);
+      if (cachedData) {
+        setBackendTeam(cachedData);
+        setLoading(false);
+        return;
+      }
+    }
+    
     setLoading(true);
     try {
       const res = await monitoringV2Api.getLiveTeam();
@@ -55,6 +83,11 @@ export const LiveTeamPage = () => {
           ? `${Math.floor(elapsedMinutes / 60)}h ${elapsedMinutes % 60}m`
           : `${elapsedMinutes}m`;
 
+        // Show CURRENT device employee is working on (not starting device)
+        // API returns 'currentMode' for current device, fallback to 'mode' for starting device
+        const currentDeviceMode = s.currentMode || s.mode;
+        const isPhone = currentDeviceMode === 'PHONE';
+        
         return {
           id: s.sessionId || s.employeeId,
           employeeId: s.employeeId,
@@ -67,9 +100,10 @@ export const LiveTeamPage = () => {
           breakStatus: s.breakStatus || (s.state === 'PAUSED' ? 'On Break' : 'Working'),
           connectionStatus: s.connectionStatus || (s.state === 'ACTIVE' ? 'Connected' : 'Disconnected / Not Monitored'),
           durationDisplay,
+          // Show current device - the one employee is actively using NOW
           activeDevice: {
-            type: s.mode === 'PHONE' ? 'phone' : 'laptop',
-            name: s.deviceName || s.deviceId || (s.mode === 'PHONE' ? 'Mobile Phone' : `${s.manufacturer || 'Acer'} ${s.model || 'Nitro AN515-57'}`),
+            type: isPhone ? 'phone' : 'laptop',
+            name: s.currentDeviceName || s.currentDeviceId || s.deviceName || s.deviceId || (isPhone ? 'Mobile Phone' : `${s.manufacturer || 'Acer'} ${s.model || 'Nitro AN515-57'}`),
           },
           currentCategory: s.primaryCategory || 'NEUTRAL',
           currentApplication: s.currentApplication || (s.state === 'PAUSED' ? '[On Break]' : 'System Idle'),
@@ -79,6 +113,8 @@ export const LiveTeamPage = () => {
         };
       });
       setBackendTeam(mapped);
+      // Store in cache
+      setCachedData(cacheKey, mapped);
     } catch (err) {
       console.error('[LiveTeamPage] Failed to fetch live team:', err);
       setBackendTeam([]);
@@ -142,11 +178,13 @@ export const LiveTeamPage = () => {
       setBackendTeam((prev) =>
         prev.map((m) => {
           if (m.id === payload.sessionId || m.employeeId === payload.employeeId) {
+            // Update to show the CURRENT device after switch
+            const isPhone = payload.toMode === 'PHONE';
             return {
               ...m,
               activeDevice: {
-                type: payload.toMode === 'PHONE' ? 'phone' : 'laptop',
-                name: payload.toDevice || (payload.toMode === 'PHONE' ? 'Mobile Phone' : 'Windows PC'),
+                type: isPhone ? 'phone' : 'laptop',
+                name: payload.toDevice || (isPhone ? 'Mobile Phone' : 'Windows PC'),
               },
             };
           }
@@ -226,7 +264,7 @@ export const LiveTeamPage = () => {
             variant="outline"
             size="sm"
             icon={RefreshCw}
-            onClick={fetchLiveTeam}
+            onClick={() => fetchLiveTeam(true)}
             className={`text-xs ${loading ? 'animate-spin' : ''}`}
             title="Refresh Live Fleet"
           >

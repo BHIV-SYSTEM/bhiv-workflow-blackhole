@@ -6,7 +6,7 @@
  * Zero mock fallbacks.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Card, { CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card.jsx';
 import Tabs from '../../components/ui/Tabs.jsx';
 import Table, { TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/ui/Table.jsx';
@@ -14,6 +14,22 @@ import ActivityBarChart from '../../components/charts/ActivityBarChart.jsx';
 import MetricCard from '../../components/ui/MetricCard.jsx';
 import monitoringV2Api from '../../services/monitoringV2Api.js';
 import { Calendar, Clock, TrendingUp, BarChart2 } from 'lucide-react';
+
+// Simple in-memory cache
+const dailyCache = new Map();
+const DAILY_CACHE_TTL = 10000; // 10 seconds for daily page
+
+const getDailyCachedData = (key) => {
+  const cached = dailyCache.get(key);
+  if (cached && Date.now() - cached.timestamp < DAILY_CACHE_TTL) {
+    return cached.data;
+  }
+  return null;
+};
+
+const setDailyCachedData = (key, data) => {
+  dailyCache.set(key, { data, timestamp: Date.now() });
+};
 
 const PERIOD_OPTIONS = [
   { label: 'Today (Hourly)', value: 'today' },
@@ -34,8 +50,20 @@ export const DailyMonthlyPage = () => {
 
   useEffect(() => {
     let mounted = true;
+    const cacheKey = `daily_${period}`;
+    
+    // Check cache first
+    const cachedData = getDailyCachedData(cacheKey);
+    if (cachedData) {
+      setTrends(cachedData.trends);
+      setDepartments(cachedData.departments);
+      setMetrics(cachedData.metrics);
+      return;
+    }
+    
     async function loadTrends() {
       try {
+        // Fetch data in parallel for better performance
         const [sumRes, liveRes] = await Promise.all([
           monitoringV2Api.getTeamSummary(),
           monitoringV2Api.getLiveTeam(),
@@ -97,6 +125,17 @@ export const DailyMonthlyPage = () => {
             };
           });
           setDepartments(deptRows);
+          // Cache the results
+          setDailyCachedData(cacheKey, {
+            trends: sumRes?.data?.hourlyTrends || [],
+            departments: deptRows,
+            metrics: {
+              avgFocus: `${Math.floor(avgActiveMinutes / 60)}h ${avgActiveMinutes % 60}m`,
+              avgIdle: `${avgIdleMinutes}m`,
+              fleetActiveRatio: `${ratio}%`,
+              alignment: '100%',
+            }
+          });
         } else {
           setMetrics({
             avgFocus: '0h 00m',
