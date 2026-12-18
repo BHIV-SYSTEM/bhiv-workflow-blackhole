@@ -54,6 +54,12 @@ const { applyDailyProgress } = require('../utils/dailyProgress');
 const teamSummaryCache = new Map();
 const TEAM_SUMMARY_CACHE_TTL_MS = 10000;
 
+// Stale-while-revalidate window: an expired snapshot younger than this is
+// served immediately while the same request recomputes it, so opening the
+// monitoring page never blocks on a full day-score pass. Anything older than
+// this waits for a fresh computation (same behaviour as before).
+const TEAM_SUMMARY_STALE_MS = 120000;
+
 // Concurrent identical requests share one computation. Without this, a cold
 // cache plus the initial load, 15s poll and manual refresh all run the heavy
 // day-score pass in parallel and multiply the very latency we are reducing.
@@ -1875,15 +1881,33 @@ router.get('/team-summary', async (req, res) => {
       return res.json(cachedTeamSummary.body);
     }
 
+    // Stale-while-revalidate: an expired snapshot inside the stale window is
+    // sent right away and this same request keeps going to recompute it, so a
+    // page open (or a poll that lands just after the TTL) answers instantly
+    // instead of waiting seconds for the day-score pass. The next poll picks
+    // up the refreshed body.
+    const staleBody = (cachedTeamSummary
+      && typeof cachedTeamSummary.at === 'number'
+      && Date.now() - cachedTeamSummary.at <= TEAM_SUMMARY_STALE_MS)
+      ? cachedTeamSummary.body
+      : null;
+    let servedStale = false;
+
     // If another request is already computing this exact snapshot, wait for
-    // its result instead of starting a second full day-score pass.
+    // its result instead of starting a second full day-score pass — unless we
+    // can answer instantly from the stale snapshot.
     const inflight = teamSummaryInflight.get(cacheKey);
     if (inflight) {
+      if (staleBody) return res.json(staleBody);
       try {
         return res.json(await inflight);
       } catch (error) {
         return res.status(500).json({ success: false, error: 'Failed to fetch team summary' });
       }
+    }
+    if (staleBody) {
+      servedStale = true;
+      res.json(staleBody);
     }
     let resolveInflight;
     const inflightPromise = new Promise((resolve, reject) => {
@@ -1900,14 +1924,6 @@ router.get('/team-summary', async (req, res) => {
     if (department && department !== 'all') {
       baseUserQuery.department = department;
     }
-
-    // Global counts independent of statusTab filter. A single cast-safe query
-    // (Mongoose applies the same casting as countDocuments) replaces three
-    // separate collection scans; only stillExist is materialized.
-    const countUsers = await User.find(baseUserQuery).select('stillExist').lean();
-    const totalEmployeesCount = countUsers.length;
-    const globalActiveCount = countUsers.filter((u) => u.stillExist === 1).length;
-    const globalExitedCount = countUsers.filter((u) => u.stillExist === 0).length;
 
     // Build user filter query for current statusTab view
     let userQuery = { ...baseUserQuery };
@@ -1926,29 +1942,46 @@ router.get('/team-summary', async (req, res) => {
       ];
     }
 
-    const employees = await User.find(userQuery)
-      .select('name email department stillExist role')
-      .populate('department', 'name')
-      .lean();
+    // Global counts (a single cast-safe query — Mongoose applies the same
+    // casting as countDocuments — instead of three separate collection scans)
+    // and the filtered employee list are independent, so both run together:
+    // one round trip instead of two sequential ones on the page's cold path.
+    const [countUsers, employees] = await Promise.all([
+      User.find(baseUserQuery).select('stillExist').lean(),
+      User.find(userQuery)
+        .select('name email department stillExist role')
+        .populate('department', 'name')
+        .lean()
+    ]);
+    const totalEmployeesCount = countUsers.length;
+    const globalActiveCount = countUsers.filter((u) => u.stillExist === 1).length;
+    const globalExitedCount = countUsers.filter((u) => u.stillExist === 0).length;
 
     // Define today's IST time window
     const { start: startOfDay, end: endOfDay } = getIstDayBounds(new Date());
 
     const empIds = employees.map(emp => emp._id);
 
-    // Single batch query for all activities today across all matching employees
-    const allTodayActivities = await EmployeeActivity.find({
-      employee: { $in: empIds },
-      timestamp: { $gte: startOfDay, $lte: endOfDay }
-    })
-    .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
-    // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
-    // blocking sort the old global {timestamp:1} required over every sample.
-    .sort({ employee: 1, timestamp: -1 })
-    // Safety valve against pathological volume (one IST day bounds this in
-    // practice; the cap only stops an unbounded scan from eating memory).
-    .limit(1000000)
-    .lean();
+    // Single batch query for all activities today across all matching
+    // employees, fetched together with the work-session map (both only need
+    // empIds) so the cold path pays one round trip instead of two.
+    const [allTodayActivities, sessionsMap] = await Promise.all([
+      EmployeeActivity.find({
+        employee: { $in: empIds },
+        timestamp: { $gte: startOfDay, $lte: endOfDay }
+      })
+      .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
+      // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
+      // blocking sort the old global {timestamp:1} required over every sample.
+      .sort({ employee: 1, timestamp: -1 })
+      // Safety valve against pathological volume (one IST day bounds this in
+      // practice; the cap only stops an unbounded scan from eating memory).
+      .limit(1000000)
+      .lean(),
+
+      // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
+      resolveSessionsMap(empIds, startOfDay, endOfDay)
+    ]);
 
     // Group today's activities by employee string ID. Each group arrives
     // newest-first from the index-friendly sort; reversing it is O(n) and
@@ -1994,7 +2027,6 @@ router.get('/team-summary', async (req, res) => {
 
     // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
     const todayDateKey = getLocalDateKey(startOfDay);
-    const sessionsMap = await resolveSessionsMap(empIds, startOfDay, endOfDay);
     // Cached idle policy (admin-configurable via TRINETRA Policy).
     const idlePolicy = getIdlePolicy();
 
@@ -2152,19 +2184,29 @@ router.get('/team-summary', async (req, res) => {
     };
 
     pruneTeamSummaryCache();
+    const computedAt = Date.now();
     teamSummaryCache.set(cacheKey, {
-      expires: Date.now() + TEAM_SUMMARY_CACHE_TTL_MS,
+      expires: computedAt + TEAM_SUMMARY_CACHE_TTL_MS,
+      at: computedAt,
       body: responseBody
     });
     teamSummaryInflight.delete(cacheKey);
     resolveInflight(responseBody);
 
-    res.json(responseBody);
+    // The stale snapshot was already sent at the top of the handler; the
+    // freshly computed body lands in the cache for the next poll instead.
+    if (!servedStale) {
+      res.json(responseBody);
+    }
   } catch (error) {
     if (cacheKey) teamSummaryInflight.delete(cacheKey);
     if (rejectInflight) rejectInflight(error);
     console.error('Error fetching team summary:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch team summary' });
+    // A stale snapshot may already have been sent — never write the error
+    // response after the headers are out.
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, error: 'Failed to fetch team summary' });
+    }
   }
 });
 
@@ -2174,6 +2216,16 @@ router.get('/daily-summary', async (req, res) => {
   try {
     const { date, department = 'all', statusTab = 'active' } = req.query;
     const { start: startOfDay, end: endOfDay } = getIstDayBounds(date || new Date());
+
+    // Short-lived response cache: the Daily view recomputes the identical
+    // snapshot on every tab open / revisit. Today's data gets a short TTL
+    // (agents keep streaming); a past date is final and caches much longer.
+    const dailyCacheKey = `daily|${date || ''}|${department}|${statusTab}`;
+    const cachedDailySummary = teamSummaryCache.get(dailyCacheKey);
+    if (cachedDailySummary && cachedDailySummary.expires > Date.now()) {
+      return res.json(cachedDailySummary.body);
+    }
+    const isTodayDaily = getLocalDateKey(startOfDay) === getLocalDateKey(new Date());
 
     let userQuery = { role: { $nin: ['admin', 'Admin'] } };
 
@@ -2360,7 +2412,7 @@ router.get('/daily-summary', async (req, res) => {
     const overallEfficiency = efficiencyLabelForDay(avgDayProductivity, activeEmployeeCount > 0);
 
     const responseDateStr = date || getLocalDateKey(startOfDay);
-    res.json({
+    const responseBody = {
       success: true,
       date: responseDateStr,
       teamMetrics: {
@@ -2373,7 +2425,15 @@ router.get('/daily-summary', async (req, res) => {
         overallProductivityEfficiency: overallEfficiency
       },
       employees: employeeDailyData
+    };
+
+    pruneTeamSummaryCache();
+    teamSummaryCache.set(dailyCacheKey, {
+      expires: Date.now() + (isTodayDaily ? TEAM_SUMMARY_CACHE_TTL_MS : 600000),
+      at: Date.now(),
+      body: responseBody
     });
+    res.json(responseBody);
   } catch (error) {
     console.error('Error fetching daily summary:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch daily summary' });

@@ -111,7 +111,9 @@ export function ReportsGenerator({
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const response = await axios.get(`${API_URL}/monitoring/team-summary?statusTab=active`, {
+      // Identity-only list: the dropdown needs names, not a full day-score
+      // pass, and team-summary is the slowest endpoint on the page.
+      const response = await axios.get(`${API_URL}/monitoring/employee-list`, {
         headers: {
           'x-auth-token': token,
           Authorization: `Bearer ${token}`,
