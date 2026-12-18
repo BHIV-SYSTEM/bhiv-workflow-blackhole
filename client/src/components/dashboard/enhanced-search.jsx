@@ -36,21 +36,40 @@ export function EnhancedSearch({ onUserSelect }) {
       const el = searchRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      // Calculate position with offset from top of viewport
-      const scrollTop = window.scrollY || document.documentElement.scrollTop;
-      const scrollLeft = window.scrollX || document.documentElement.scrollLeft;
+      // The panel is `position: fixed`, so its offsets are viewport-relative:
+      // adding window.scrollX/Y here pushed the panel off-screen by exactly the
+      // scroll amount (most visible horizontally, which read as "the dropdown is
+      // too wide / runs off the screen").
+      const margin = 8;
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      // Never wider than the space actually available to the right of the input.
+      const width = Math.round(
+        Math.min(Math.max(rect.width, 260), Math.max(240, viewportWidth - margin * 2))
+      );
+      let left = Math.round(rect.left);
+      if (left + width > viewportWidth - margin) {
+        left = viewportWidth - margin - width;
+      }
+      if (left < margin) left = margin;
+      const top = Math.round(rect.bottom + 12);
       setDropdownPos({
-        top: Math.round(rect.bottom + 12 + scrollTop),
-        left: Math.round(rect.left + scrollLeft),
-        width: Math.round(rect.width),
-        // Also calculate maxHeight to prevent overflow at bottom
-        maxHeight: Math.round(window.innerHeight - rect.bottom - 40)
+        top,
+        left,
+        width,
+        // Clamp so the panel can never spill past the bottom of the viewport.
+        maxHeight: Math.round(Math.max(240, viewportHeight - top - margin))
       });
     };
     measure();
-    // Add scroll listener to reposition on scroll
+    // Re-measure on resize and on ANY scroll (capture phase catches the
+    // scrolling ancestors of the header, not just the window).
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
   }, [isOpen]);
 
   // Search users function
@@ -269,7 +288,10 @@ export function EnhancedSearch({ onUserSelect }) {
             flexDirection: 'column'
           }}
           className={cn(
-            "min-w-full w-auto z-[9999]",
+            // No min-w-full here: the panel is portalled to document.body, so
+            // min-width:100% resolves against the viewport and forces the panel
+            // wider than the search input, overflowing the screen.
+            "w-auto z-[9999]",
             "bg-gradient-to-br from-card/98 via-card/95 to-card/98",
             "dark:bg-gradient-to-br dark:from-card/98 dark:via-card/90 dark:to-card/95",
             "backdrop-blur-3xl",
