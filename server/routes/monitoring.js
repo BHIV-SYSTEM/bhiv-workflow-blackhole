@@ -2272,7 +2272,9 @@ router.get('/daily-summary', async (req, res) => {
       });
 
       // ── Device Type + Agent Status (Daily View) ─────────────────────────
-      // Device: from the actual start-day connection record (Mobile/PC).
+      // Device: the CURRENT device (DeviceSession.activeDevice reflects any
+      // Mobile↔PC handover, so a day that started on Mobile but was switched
+      // to PC shows Desktop).
       // Agent status: desktop-agent heartbeat (<2 min = Running) for today's
       // view, or whether the agent actually produced telemetry on a past date.
       const deviceType = sessionInfo?.deviceType || null;

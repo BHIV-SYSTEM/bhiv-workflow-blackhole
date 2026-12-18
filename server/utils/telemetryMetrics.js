@@ -10,6 +10,7 @@
 const WorkSession = require('../models/WorkSession');
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
+const DeviceSession = require('../models/DeviceSession');
 const TrinetraConfig = require('../models/TrinetraConfig');
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -550,7 +551,7 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
     return new Map();
   }
 
-  const [workSessions, attendances, dailyAttendances] = await Promise.all([
+  const [workSessions, attendances, dailyAttendances, deviceSessions] = await Promise.all([
     WorkSession.find({
       employee: { $in: empIds },
       $or: [
@@ -604,7 +605,19 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
       ]
     })
       .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt deviceInfo.deviceType')
-      .sort({ startDayTime: -1, createdAt: -1 }).lean()
+      .sort({ startDayTime: -1, createdAt: -1 }).lean(),
+
+    // Current-device ownership per employee-day. DeviceSession.activeDevice is
+    // rewritten on every Mobile↔PC handover, so it answers "what device is the
+    // employee working on NOW" instead of "what did the day start with".
+    // `history` is kept because the day-close flow nulls activeDevice, while
+    // the switch history still records the last device the employee used.
+    DeviceSession.find({
+      user: { $in: empIds },
+      date: { $gte: startDate, $lte: endDate }
+    })
+      .select('user date activeDevice.deviceType history')
+      .lean()
   ]);
 
   const sessionsMap = new Map();
@@ -619,7 +632,8 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
     if (!raw) return;
     const mapKey = `${empId}_${dKey}`;
     const normalized = raw.toLowerCase() === 'mobile' ? 'Mobile' : 'Desktop';
-    // A Mobile start-day always wins over a later Desktop re-start.
+    // The start-day record is the fallback; the DeviceSession current-device
+    // pass below overrides it for switched days.
     if (normalized === 'Mobile' || !deviceByDay.has(mapKey)) {
       deviceByDay.set(mapKey, normalized);
     }
@@ -705,6 +719,43 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
   for (const [mapKey, deviceType] of deviceByDay) {
     const entry = sessionsMap.get(mapKey);
     if (entry) entry.deviceType = deviceType;
+  }
+
+  // Feature: the Daily View's Device column shows the CURRENT device, not the
+  // one the day started on. An employee who began on Mobile and later switched
+  // to PC must read "Desktop" (and vice versa). DeviceSession tracks the live
+  // switch state (activeDevice while the workday is open; the last history
+  // `to` after the day closes), so it overrides the start-day fallback above.
+  const deviceStatesByEmp = new Map(); // empId -> [{ dKey, deviceType }]
+  for (const ds of deviceSessions || []) {
+    const empId = ds.user ? String(ds.user) : null;
+    if (!empId) continue;
+    let raw = String(ds.activeDevice?.deviceType || '').trim();
+    if (!raw && Array.isArray(ds.history) && ds.history.length > 0) {
+      raw = String(ds.history[ds.history.length - 1]?.to || '').trim();
+    }
+    if (!raw) continue;
+    const deviceType = raw.toLowerCase() === 'mobile' ? 'Mobile' : 'Desktop';
+    const dKey = getLocalDateKey(ds.date);
+    if (!dKey) continue;
+    let list = deviceStatesByEmp.get(empId);
+    if (!list) {
+      list = [];
+      deviceStatesByEmp.set(empId, list);
+    }
+    list.push({ dKey, deviceType });
+  }
+  for (const entry of sessionsMap.values()) {
+    if (!entry.empId || !entry.dateKey) continue;
+    const list = deviceStatesByEmp.get(entry.empId);
+    if (!list || list.length === 0) continue;
+    // The device in effect for an entry's day is the latest DeviceSession
+    // state whose workday started on or before that day.
+    let best = null;
+    for (const st of list) {
+      if (st.dKey <= entry.dateKey && (!best || st.dKey > best.dKey)) best = st;
+    }
+    if (best) entry.deviceType = best.deviceType;
   }
 
   return sessionsMap;

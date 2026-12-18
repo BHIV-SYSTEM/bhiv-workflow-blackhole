@@ -9,10 +9,12 @@
 jest.mock('../models/WorkSession', () => ({ find: jest.fn() }));
 jest.mock('../models/Attendance', () => ({ find: jest.fn() }));
 jest.mock('../models/DailyAttendance', () => ({ find: jest.fn() }));
+jest.mock('../models/DeviceSession', () => ({ find: jest.fn() }));
 
 const WorkSession = require('../models/WorkSession');
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
+const DeviceSession = require('../models/DeviceSession');
 const {
   splitSecondsAcrossIstDays,
   resolveSessionsMap
@@ -31,6 +33,7 @@ const chainable = (rows) => {
 const stubEmpty = () => {
   Attendance.find.mockImplementation(() => chainable([]));
   DailyAttendance.find.mockImplementation(() => chainable([]));
+  DeviceSession.find.mockImplementation(() => chainable([]));
 };
 
 beforeEach(() => {
@@ -215,5 +218,76 @@ describe('resolveSessionsMap — overnight WorkSession', () => {
 
     // 18h bound ends 12 Dec 16:30 IST — well before day 17 → nothing emitted.
     expect(map.size).toBe(0);
+  });
+});
+
+describe('resolveSessionsMap — CURRENT device (switch-aware Device column)', () => {
+  const dayKey = '2026-12-16';
+  const attendanceRow = (startDevice) => ({
+    user: 'emp1',
+    date: new Date('2026-12-15T18:30:00Z'), // 16 Dec IST midnight
+    startDayTime: new Date('2026-12-16T04:30:00Z'), // 10:00 IST
+    endDayTime: new Date('2026-12-16T12:30:00Z'), // 18:00 IST
+    totalHoursWorked: 8,
+    deviceInfo: { deviceType: startDevice }
+  });
+
+  const resolve = async () => {
+    WorkSession.find.mockImplementation(() => chainable([]));
+    DailyAttendance.find.mockImplementation(() => chainable([]));
+    return resolveSessionsMap(
+      ['emp1'],
+      new Date('2026-12-15T00:00:00Z'),
+      new Date('2026-12-18T00:00:00Z'),
+      new Date('2026-12-16T13:00:00Z')
+    );
+  };
+
+  it('shows Desktop when the employee started on Mobile but switched to PC', async () => {
+    Attendance.find.mockImplementation(() => chainable([attendanceRow('Mobile')]));
+    DeviceSession.find.mockImplementation(() =>
+      chainable([{ user: 'emp1', date: new Date('2026-12-15T18:30:00Z'), activeDevice: { deviceType: 'Desktop', switchedAt: new Date('2026-12-16T06:00:00Z') } }])
+    );
+
+    const map = await resolve();
+    expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Desktop');
+  });
+
+  it('shows Mobile when the employee started on PC but switched to Mobile', async () => {
+    Attendance.find.mockImplementation(() => chainable([attendanceRow('Desktop')]));
+    DeviceSession.find.mockImplementation(() =>
+      chainable([{ user: 'emp1', date: new Date('2026-12-15T18:30:00Z'), activeDevice: { deviceType: 'Mobile', switchedAt: new Date('2026-12-16T06:00:00Z') } }])
+    );
+
+    const map = await resolve();
+    expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Mobile');
+  });
+
+  it('falls back to the start-day device when no DeviceSession exists (legacy days)', async () => {
+    Attendance.find.mockImplementation(() => chainable([attendanceRow('Mobile')]));
+    DeviceSession.find.mockImplementation(() => chainable([]));
+
+    const map = await resolve();
+    expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Mobile');
+  });
+
+  it('uses the last switch history entry when the day is closed (activeDevice nulled)', async () => {
+    Attendance.find.mockImplementation(() => chainable([attendanceRow('Mobile')]));
+    DeviceSession.find.mockImplementation(() =>
+      chainable([{ user: 'emp1', date: new Date('2026-12-15T18:30:00Z'), activeDevice: null, history: [{ from: 'Mobile', to: 'Desktop', switchedAt: new Date('2026-12-16T06:00:00Z') }] }])
+    );
+
+    const map = await resolve();
+    expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Desktop');
+  });
+
+  it('keeps the start-day device for a closed day with no switch history', async () => {
+    Attendance.find.mockImplementation(() => chainable([attendanceRow('Mobile')]));
+    DeviceSession.find.mockImplementation(() =>
+      chainable([{ user: 'emp1', date: new Date('2026-12-15T18:30:00Z'), activeDevice: null, history: [] }])
+    );
+
+    const map = await resolve();
+    expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Mobile');
   });
 });
