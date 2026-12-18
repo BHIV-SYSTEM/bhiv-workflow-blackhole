@@ -50,7 +50,7 @@ const Department = require('../models/Department');
 const { formatEmployeeId } = require('../utils/employeeId');
 const { isPrivacyWindow } = require('../utils/privacyPatterns');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
-const { getIstDayBounds } = require('../utils/telemetryMetrics');
+const { getIstDayBounds, getIdlePolicy } = require('../utils/telemetryMetrics');
 const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
 
 const router = express.Router();
@@ -1054,7 +1054,9 @@ router.get('/telemetry/live', auth, async (req, res) => {
       recentByEmployee.get(empKey).push(sample);
     }
 
-    const idleThreshold = settings.scoring.idle_threshold_seconds || 120;
+    // One threshold everywhere: the TRINETRA Policy's Idle Time Configuration,
+    // the same value /team-summary and /daily-summary classify idle with.
+    const idleThreshold = getIdlePolicy().thresholdSeconds;
     const awayMinutes = Math.max(5, Math.round(idleThreshold / 60));
 
     const employees = users.map((user) => {
@@ -1341,7 +1343,7 @@ router.get('/productivity/summary', auth, async (req, res) => {
         focus_weight: settings.scoring.focus_weight,
         intensity_weight: settings.scoring.intensity_weight,
         deliverable_weight: settings.scoring.deliverable_weight,
-        idle_threshold_seconds: settings.scoring.idle_threshold_seconds
+        idle_threshold_seconds: getIdlePolicy().thresholdSeconds
       },
       team: {
         employees: rows.length,
@@ -1522,7 +1524,7 @@ router.get('/verification/matrix', auth, async (req, res) => {
       for (const activity of employeeActivities) {
         if (!activity.task_id) continue;
         const seconds = engine.intervalSeconds(activity);
-        const isIdle = engine.isIdleInterval(activity, settings.scoring.idle_threshold_seconds || 120);
+        const isIdle = engine.isIdleInterval(activity);
         if (isIdle) continue;
         const taskKey = String(activity.task_id);
         taskSeconds[taskKey] = (taskSeconds[taskKey] || 0) + seconds;

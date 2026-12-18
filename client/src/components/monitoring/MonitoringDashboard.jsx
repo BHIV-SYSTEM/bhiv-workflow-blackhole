@@ -20,6 +20,15 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 
+// Canonical idle for one sample, in seconds, exactly as the server's shared
+// evaluator classified it (TRINETRA Policy idle threshold, AI exemption,
+// real input is never idle). Raw agent idle_duration is only a fallback.
+const idleSecondsOf = (activity) => {
+  const canonical = Number(activity?.idle_seconds);
+  if (Number.isFinite(canonical)) return canonical;
+  return Number(activity?.idle_duration) || 0;
+};
+
 
 export function MonitoringDashboard({ employee, monitoringStatus }) {
   const [activityData, setActivityData] = useState([]);
@@ -123,7 +132,7 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         hourlyData[hour].mouse_samples++;
       }
       hourlyData[hour].productivity_score += (activity.productivity_score || 0);
-      hourlyData[hour].idle_duration += (activity.idle_duration || 0);
+      hourlyData[hour].idle_duration += idleSecondsOf(activity);
       hourlyData[hour].count++;
     });
 
@@ -140,7 +149,9 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         productivity_score: canonicalByHour
           ? (canonicalByHour.get(parseInt(data.hour)) ?? 0)
           : Math.round(data.productivity_score / data.count),
-        idle_duration: Math.round(data.idle_duration / data.count)
+        // Idle minutes actually idle in this hour (this used to divide the
+        // summed seconds by the sample count too, crushing every bar to ~0).
+        idle_duration: Math.round(data.idle_duration / 60)
       }))
       .sort((a, b) => parseInt(a.hour) - parseInt(b.hour));
   };
@@ -152,7 +163,13 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         avgMouseActivity: summary.mouseActivity || 0,
         avgProductivityScore: summary.dayProductivity?.score ?? summary.productivityScore ?? 0,
         dayProductivity: summary.dayProductivity || null,
-        totalIdleTime: Math.round((summary.idleSeconds || 0) / 60),
+        // Counted idle (post 1-hour grace) matches the Daily View headline;
+        // fall back to raw canonical idle on older payloads.
+        totalIdleTime: Math.round(
+          (Number.isFinite(Number(summary.countedIdleSeconds))
+            ? Number(summary.countedIdleSeconds)
+            : (Number(summary.totalIdleSeconds) || Number(summary.idleSeconds) || 0)) / 60
+        ),
         activeHours: Math.round(((summary.activeSeconds || 0) / 3600) * 100) / 100,
         totalActivities: summary.logCount || (activities?.length || 0)
       };
@@ -175,7 +192,7 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
       ? activeMouseEntries.reduce((sum, a) => sum + (a.mouse_activity_score || 0), 0) / activeMouseEntries.length
       : 0;
     const avgProductivityScore = activities.reduce((sum, a) => sum + (a.productivity_score || 0), 0) / activities.length;
-    const totalIdleTime = activities.reduce((sum, a) => sum + Math.min(Number(a.interval_seconds || 30), Math.max(0, Number(a.idle_duration || 0))), 0);
+    const totalIdleTime = activities.reduce((sum, a) => sum + Math.min(Number(a.interval_seconds || 30), idleSecondsOf(a)), 0);
     
     // Calculate active hours from interval spans minus idle
     const totalSpanSec = activities.reduce((sum, a) => sum + Math.min(60, Math.max(1, Number(a.interval_seconds || 30))), 0);

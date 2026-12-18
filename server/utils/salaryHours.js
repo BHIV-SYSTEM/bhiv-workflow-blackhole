@@ -74,28 +74,6 @@ const applyIdleToDays = (days) => {
 };
 
 /**
- * Build a `${employee}|YYYY-MM-DD` → idle-minutes map from lean WorkSession
- * documents (the monitoring system's per-day idle record). Sessions without
- * monitoring data simply contribute nothing, so absence of data can never
- * become a deduction.
- *
- * @param {Array} sessions - lean WorkSession documents
- * @returns {Map<string, number>}
- */
-const idleMinutesFromSessions = (sessions) => {
-  const byKey = new Map();
-  (sessions || []).forEach((session) => {
-    if (!session || !session.employee || !session.date) return;
-    const key = dateKey(session.date);
-    if (!key) return;
-    const idle = Number(session.productivity?.idleTime) || 0;
-    const mapKey = `${session.employee}|${key}`;
-    byKey.set(mapKey, (byKey.get(mapKey) || 0) + idle);
-  });
-  return byKey;
-};
-
-/**
  * Split a raw hours total into regular and overtime using the workflow's
  * own 8-hour rule. Mirrors DailyAttendance's pre-save hook so a salary
  * calculation always agrees with what the attendance record stored.
@@ -418,7 +396,6 @@ module.exports = {
   hoursFromRecord,
   applyIdleGrace,
   applyIdleToDays,
-  idleMinutesFromSessions,
   dateKey,
   aggregateDailyAttendance,
   deriveRegularOvertimeSplit,

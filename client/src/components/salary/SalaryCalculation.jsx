@@ -868,7 +868,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                                           <span className="text-right text-amber-600 dark:text-amber-400">{(userData.overtimeHours || 0).toFixed(2)}</span>
                                           <span className="text-right text-muted-foreground font-normal">—</span>
                                           <span className="text-right text-muted-foreground font-normal">
-                                            {((days.reduce((s, d) => s + (d.idleMinutes || 0), 0)) / 60).toFixed(1)}h idle
+                                            {((days.reduce((s, d) => s + (Number(d.countedIdleMinutes) || Number(d.idleMinutes) || 0), 0)) / 60).toFixed(1)}h idle
                                           </span>
                                         </div>
                                       </div>

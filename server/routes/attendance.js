@@ -37,7 +37,10 @@ const {
 } = require('../utils/liveLocationView');
 // The daily idle-grace equation (1 free idle hour per day) shared with the
 // salary calculation and the monitoring report, so all three agree.
-const { applyIdleGrace, splitHours } = require('../utils/salaryHours');
+const { applyIdleGrace, splitHours, dateKey } = require('../utils/salaryHours');
+// Canonical idle for the end-of-day summary — the same evaluator the Daily
+// View, Trinetra and the salary engine use (TRINETRA Policy threshold).
+const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -1271,9 +1274,22 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     // was idle, and the payable figure after the daily 1-hour idle
     // concession — the exact equation the salary calculation and the
     // monitoring report's Actual Working Hours column use. Idle comes from
-    // this day's monitoring session; with no monitoring data there is no
-    // deduction at all.
-    const idleMinutesToday = Number(workSession?.productivity?.idleTime) || 0;
+    // the canonical monitoring evaluator over this day's telemetry (the same
+    // number the Daily View shows), keyed to this attendance date; with no
+    // monitoring data there is no deduction at all.
+    let idleMinutesToday = 0;
+    try {
+      const canonicalIdle = await canonicalIdleByEmployeeDay(
+        [userId],
+        sessionDate,
+        new Date(sessionDateEnd.getTime() - 1),
+        { dateKeyFn: dateKey }
+      );
+      const dayIdle = canonicalIdle.get(`${userId}|${dateKey(sessionDate)}`);
+      idleMinutesToday = dayIdle ? dayIdle.idleSeconds / 60 : 0;
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for end-day summary:', idleErr.message);
+    }
     const idleGrace = applyIdleGrace(hoursWorked, idleMinutesToday);
     // 8h regular / 1.5x overtime, split from the SAME payable figure the
     // salary engine prices — so the overtime reported at end of day is the

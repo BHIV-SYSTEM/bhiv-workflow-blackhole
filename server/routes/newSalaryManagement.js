@@ -10,8 +10,10 @@ const NewSalaryRecord = require('../models/NewSalaryRecord');
 const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
-const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, idleMinutesFromSessions, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
-const WorkSession = require('../models/WorkSession');
+const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, dateKey, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
+// Canonical idle: the exact evaluator the monitoring page uses, so Salary
+// Management, the Daily View and Trinetra can never report different idle.
+const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -620,32 +622,31 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     // Attach idle/active time from the monitoring system. This is display-only
     // information — it never reduces payable hours — but it lets the admin see
     // how much of the recorded day was actually spent working.
+    //
+    // Source of truth: canonicalIdleByEmployeeDay() runs the SAME
+    // evaluateSample() pipeline as /daily-summary and /team-summary (TRINETRA
+    // Policy idle threshold, AI-assisted-work exemption, background-browser
+    // exclusion, 1-hour daily grace). It replaces
+    // WorkSession.productivity.idleTime, which was written by an unrelated
+    // 30-second window rule and made Salary disagree with the monitoring page.
+    // Days are keyed with dateKey() — the same local-date key the hours above
+    // use — so idle can never be attributed to a different row than the hours.
     try {
-      const sessions = await WorkSession.find({
-        employee: { $in: Array.from(userHoursMap.keys()) },
-        date: { $gte: startDate, $lte: endDate }
-      }).select('employee date productivity').lean();
-
-      const idleByKey = new Map();
-      sessions.forEach((s) => {
-        if (!s.employee || !s.date) return;
-        const d = new Date(s.date);
-        if (Number.isNaN(d.getTime())) return;
-        const key = `${s.employee}|${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const idle = Number(s.productivity?.idleTime) || 0;
-        const active = Number(s.productivity?.activeTime) || 0;
-        const prev = idleByKey.get(key) || { idleMinutes: 0, activeMinutes: 0 };
-        idleByKey.set(key, { idleMinutes: prev.idleMinutes + idle, activeMinutes: prev.activeMinutes + active });
-      });
+      const idleByKey = await canonicalIdleByEmployeeDay(
+        Array.from(userHoursMap.keys()),
+        startDate,
+        endDate,
+        { dateKeyFn: dateKey }
+      );
 
       userHoursMap.forEach((userData, userId) => {
         userData.days.forEach((day) => {
           const stats = idleByKey.get(`${userId}|${day.date}`);
-          day.idleMinutes = stats ? stats.idleMinutes : 0;
-          day.activeMinutes = stats ? stats.activeMinutes : 0;
+          day.idleMinutes = stats ? stats.idleSeconds / 60 : 0;
+          day.activeMinutes = stats ? stats.activeSeconds / 60 : 0;
         });
       });
-      console.log(`⏱️  Merged monitoring idle/active time for ${sessions.length} work sessions`);
+      console.log(`⏱️  Merged canonical monitoring idle/active time for ${idleByKey.size} employee-days`);
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle/active time (non-fatal):', idleErr.message);
       userHoursMap.forEach((userData) => {
@@ -1273,15 +1274,17 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
 
     // Daily idle concession: only idle minutes beyond the first hour of a
     // day reduce pay — the same rule the monitoring report shows as Actual
-    // Working Hours. A day with no monitoring record has no idle data and
-    // is therefore never deducted.
+    // Working Hours. Idle comes from the canonical monitoring evaluator (the
+    // TRINETRA Policy threshold), grouped by the same local-date key the
+    // attendance rows above use. A day with no monitoring record has no idle
+    // data and is therefore never deducted.
     let idleByKey = new Map();
     try {
-      const idleSessions = await WorkSession.find({
-        employee: userId,
-        date: { $gte: start, $lte: end }
-      }).select('employee date productivity').lean();
-      idleByKey = idleMinutesFromSessions(idleSessions);
+      const canonicalIdle = await canonicalIdleByEmployeeDay([userId], start, end, {
+        dateKeyFn: dateKey
+      });
+      idleByKey = new Map();
+      canonicalIdle.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle time for salary calculation (no deduction applied):', idleErr.message);
     }

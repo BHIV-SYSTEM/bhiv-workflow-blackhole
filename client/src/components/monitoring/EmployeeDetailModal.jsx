@@ -114,7 +114,10 @@ export function EmployeeDetailModal({ employee, onClose }) {
         const isLogActive = keys > 0 || mouseScore >= 10 || Number(log.mouse_event_count || 0) >= 3;
         let idleVal = 0;
         if (!isLogActive) {
-          let raw = Number(log.idle_duration || 0);
+          // Canonical server-classified idle first; raw agent value only as
+          // a fallback for older payloads.
+          let raw = Number(log.idle_seconds);
+          if (!Number.isFinite(raw)) raw = Number(log.idle_duration || 0);
           if (raw > 10000) raw = Math.round(raw / 1000);
           idleVal = Math.min(intervalSec, Math.max(0, raw));
         }

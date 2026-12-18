@@ -761,6 +761,138 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
   return sessionsMap;
 }
 
+/**
+ * Canonical idle/active seconds for a set of employees over a date range,
+ * grouped by employee + IST day.
+ *
+ * This is THE single source of truth for every surface that cannot afford to
+ * re-read telemetry on every monitoring poll — the salary calculation, the
+ * salary list and the end-of-day summary all call it instead of reading the
+ * legacy `WorkSession.productivity.idleTime` rollup (which was written by a
+ * completely separate 30-second window rule and therefore disagreed with the
+ * monitoring page).
+ *
+ * It runs the exact same evaluateSample() → summarizeActivitiesWithSession()
+ * pipeline as /team-summary, /daily-summary and /monthly-summary, so the
+ * TRINETRA Policy idle threshold, the AI-assisted-work exemption, the
+ * background-browser exclusion and the 1-hour daily grace all apply here too.
+ *
+ * One employee is streamed at a time and flushed one IST day at a time, so
+ * memory stays bounded by a single employee-day regardless of the range.
+ *
+ * @param {Array<string>} employeeIds
+ * @param {Date|string} start inclusive range start (IST day when a YYYY-MM-DD)
+ * @param {Date|string} end   inclusive range end
+ * @param {object} [options]
+ * @param {(date:Date)=>string|null} [options.dateKeyFn]
+ *   Groups samples into days. Defaults to the canonical IST day key used by
+ *   every monitoring view. Consumers whose day rows are keyed by the server's
+ *   local date (the salary and attendance modules) pass their own key function
+ *   so an employee's idle always lands on the SAME day row as their hours —
+ *   the evaluation itself stays canonical either way.
+ * @returns {Promise<Map<string, {idleSeconds:number, countedIdleSeconds:number, activeSeconds:number}>>}
+ *   keyed `${employeeId}|YYYY-MM-DD`
+ */
+async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {}) {
+  const result = new Map();
+  const toDateKey = typeof options.dateKeyFn === 'function' ? options.dateKeyFn : getLocalDateKey;
+  const ids = Array.isArray(employeeIds) ? employeeIds : [employeeIds];
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (!id) continue;
+    const key = String(id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0) return result;
+
+  const EmployeeActivity = require('../models/EmployeeActivity');
+  // No DB (unit tests, CLI tools): return an empty map instead of letting a
+  // buffered query wait for the 10s driver timeout.
+  if (!EmployeeActivity.db || EmployeeActivity.db.readyState !== 1) return result;
+  const { start: from, end: to } = getIstRangeBounds(start, end);
+  const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 4));
+  const docLimit = Math.max(1, Number(options.limit) || 1000000);
+
+  // Session wall-time feeds activeSeconds, exactly as the monitoring views do.
+  let sessionsMap = new Map();
+  try {
+    sessionsMap = await resolveSessionsMap(uniqueIds, from, to, new Date());
+  } catch (err) {
+    console.warn('⚠️ canonicalIdleByEmployeeDay: sessions unavailable:', err.message);
+  }
+
+  let nextIndex = 0;
+  const runEmployee = async (employeeId) => {
+    const empKey = String(employeeId);
+    let dayKey = null;
+    let bucket = [];
+
+    const flush = () => {
+      if (!dayKey || bucket.length === 0) return;
+      const mapKey = `${empKey}|${dayKey}`;
+      if (!result.has(mapKey)) {
+        const sessionInfo = sessionsMap.get(`${empKey}_${dayKey}`) || null;
+        const metrics = summarizeActivitiesWithSession(bucket, sessionInfo, null, {
+          skipAppDetails: true
+        });
+        result.set(mapKey, {
+          idleSeconds: metrics.totalIdleSeconds,
+          countedIdleSeconds: metrics.countedIdleSeconds,
+          activeSeconds: metrics.activeSeconds
+        });
+      }
+      bucket = [];
+    };
+
+    try {
+      // Sort newest-first so every sample of one IST day arrives contiguously
+      // and can be evaluated as a group (the same shape /daily-summary uses).
+      const cursor = EmployeeActivity.find({
+        employee: employeeId,
+        timestamp: { $gte: from, $lte: to }
+      })
+        .select(
+          'employee timestamp keystroke_count mouse_activity_score mouse_event_count ' +
+          'idle_duration aiEngaged interval_seconds app_category productivity_score ' +
+          'active_application.name metadata.source'
+        )
+        .sort({ timestamp: -1 })
+        .limit(docLimit)
+        .lean()
+        .cursor();
+
+      for await (const doc of cursor) {
+        const key = toDateKey(doc.timestamp);
+        if (!key) continue;
+        if (key !== dayKey) {
+          flush();
+          dayKey = key;
+        }
+        bucket.push(doc);
+      }
+      flush();
+    } catch (err) {
+      console.warn(`⚠️ canonicalIdleByEmployeeDay failed for ${empKey}:`, err.message);
+    }
+  };
+
+  const worker = async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= uniqueIds.length) return;
+      await runEmployee(uniqueIds[index]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, uniqueIds.length) }, () => worker())
+  );
+
+  return result;
+}
+
 module.exports = {
   IST_OFFSET_MS,
   getLocalDateKey,
@@ -775,6 +907,7 @@ module.exports = {
   normalizeAiEngaged,
   evaluateSample,
   summarizeActivitiesWithSession,
+  canonicalIdleByEmployeeDay,
   resolveSessionsMap,
   splitSecondsAcrossIstDays,
   getIdlePolicy,

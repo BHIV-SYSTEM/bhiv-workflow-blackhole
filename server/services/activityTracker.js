@@ -315,7 +315,12 @@ class ActivityTracker {
   }
 
   /**
-   * Get detailed activity logs
+   * Get detailed activity logs.
+   *
+   * `.lean()` matters: /employees/:id/activity spreads each row into a plain
+   * object before returning it, and spreading a Mongoose document yields only
+   * its internals ($__, _doc) — no timestamp, no idle_duration — which made the
+   * week/month range view render nothing.
    */
   async getActivityLogs(employeeId, startDate, endDate, limit = 1000) {
     return await EmployeeActivity.find({
@@ -327,7 +332,8 @@ class ActivityTracker {
     })
     .sort({ timestamp: -1 })
     .limit(limit)
-    .populate('employee', 'name email');
+    .populate('employee', 'name email')
+    .lean();
   }
 
   /**

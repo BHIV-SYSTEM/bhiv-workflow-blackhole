@@ -12,10 +12,16 @@
  */
 
 const { APP_CATEGORIES, DEFAULT_APP_RULES } = require('../models/TrinetraConfig');
+// Idle is NOT decided here. Every surface (Daily View, Monthly View, Trinetra,
+// salary, end-of-day) classifies a sample through the one canonical
+// evaluateSample(), which reads the admin-configurable idle threshold from the
+// TRINETRA Policy (Idle Time Configuration) and honours the AI-assisted-work
+// exemption. Keeping a second threshold here made Trinetra report a different
+// idle number than the rest of the monitoring page.
+const { evaluateSample } = require('../utils/telemetryMetrics');
 
 const PRODUCTIVE_CATEGORIES = ['FOCUS', 'DOCUMENTATION'];
 const DEFAULT_INTERVAL_SECONDS = 30;
-const DEFAULT_IDLE_THRESHOLD_SECONDS = 120;
 
 const TASK_OPEN_STATUSES = ['Pending', 'In Progress', 'Submitted for Review', 'Pending Validation', 'Returned'];
 const TASK_CLOSED_STATUSES = ['Approved', 'Completed', 'Closed'];
@@ -131,11 +137,10 @@ function categorizeActivity(activity, rules) {
   };
 }
 
-function isIdleInterval(activity, idleThresholdSeconds) {
-  // AI-assisted work often produces no keystrokes while the assistant runs.
-  // The agent flags those samples explicitly; they are working time here too.
-  if (activity?.aiEngaged === true) return false;
-  return num(activity.idle_duration) >= idleThresholdSeconds;
+function isIdleInterval(activity) {
+  // Delegates to the shared evaluator: policy threshold, aiEngaged exemption
+  // and "an interval with real input is never idle" all come from there.
+  return evaluateSample(activity).isIdleSample;
 }
 
 function hasInput(activity) {
@@ -155,8 +160,9 @@ function intervalSeconds(activity) {
  * Core aggregation for one employee over one window.
  */
 function summarizeActivities(activities, settings) {
+  // Scoring weights stay admin-configurable; only IDLE moved to the shared
+  // policy-driven evaluator (see isIdleInterval).
   const scoring = (settings && settings.scoring) || {};
-  const idleThresholdSeconds = num(scoring.idle_threshold_seconds, DEFAULT_IDLE_THRESHOLD_SECONDS);
   const rules = (settings && settings.app_rules) || DEFAULT_APP_RULES;
 
   const categorySeconds = {};
@@ -181,7 +187,7 @@ function summarizeActivities(activities, settings) {
   for (const activity of activities) {
     const seconds = intervalSeconds(activity);
     const categoryInfo = categorizeActivity(activity, rules);
-    const idle = isIdleInterval(activity, idleThresholdSeconds);
+    const idle = isIdleInterval(activity);
     const active = !idle && hasInput(activity);
 
     spanSeconds += seconds;
@@ -452,8 +458,6 @@ function componentValue(components, key) {
  * Coalesce raw 30s telemetry into readable workday segments.
  */
 function buildTimeline(activities, settings) {
-  const scoring = (settings && settings.scoring) || {};
-  const idleThresholdSeconds = num(scoring.idle_threshold_seconds, DEFAULT_IDLE_THRESHOLD_SECONDS);
   const rules = (settings && settings.app_rules) || DEFAULT_APP_RULES;
 
   const ordered = [...activities]
@@ -468,7 +472,7 @@ function buildTimeline(activities, settings) {
     const seconds = intervalSeconds(activity);
     const end = new Date(start.getTime() + seconds * 1000);
     const categoryInfo = categorizeActivity(activity, rules);
-    const idle = isIdleInterval(activity, idleThresholdSeconds);
+    const idle = isIdleInterval(activity);
     const app = (activity.active_application && activity.active_application.name) || 'Unknown';
     const label = idle ? 'Idle / Away' : `${app} — ${categoryInfo.label}`;
     const previous = segments[segments.length - 1];
@@ -509,17 +513,14 @@ function buildTimeline(activities, settings) {
 }
 
 /** Merge consecutive idle intervals into explicit break blocks. */
-function buildIdleClusters(activities, settings) {
-  const scoring = (settings && settings.scoring) || {};
-  const idleThresholdSeconds = num(scoring.idle_threshold_seconds, DEFAULT_IDLE_THRESHOLD_SECONDS);
-
+function buildIdleClusters(activities) {
   const ordered = [...activities]
     .filter((activity) => activity.timestamp)
     .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
   const clusters = [];
   for (const activity of ordered) {
-    if (!isIdleInterval(activity, idleThresholdSeconds)) continue;
+    if (!isIdleInterval(activity)) continue;
 
     const start = new Date(activity.timestamp);
     if (Number.isNaN(start.getTime())) continue;

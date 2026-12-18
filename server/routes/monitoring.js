@@ -554,15 +554,21 @@ router.get('/employees/:id/activity', async (req, res) => {
       const evaluated = evaluateSample(normalized);
       evalCache.set(normalized, evaluated);
       normalized.productivity_score = evaluated.qualityScore;
+      // Canonical idle for this sample (seconds) — 0 unless the shared
+      // evaluator (TRINETRA Policy threshold, AI exemption, input check)
+      // classifies it as idle. Clients plot this instead of re-deriving idle
+      // from the raw agent-reported idle_duration.
+      normalized.idle_seconds = evaluated.idleSec;
       if (normalized.active_application) {
         normalized.active_application = safeLiveApplication(normalized.active_application);
       }
       return normalized;
     });
 
-    // Canonical day scores for range charts only. Today/default loads already
-    // send one summary score, so skip this extra pass on the hot path.
+    // Canonical day scores + idle for range charts only. Today/default loads
+    // already send one summary score, so skip this extra pass on the hot path.
     const dayScoresByDate = {};
+    const countedIdleSecondsByDate = {};
     if (startDate && endDate) {
       const activitiesByDate = new Map();
       normalizedActivities.forEach((act) => {
@@ -573,6 +579,12 @@ router.get('/employees/:id/activity', async (req, res) => {
       });
       activitiesByDate.forEach((dayLogs, key) => {
         dayScoresByDate[key] = dayProductivityFor(dayLogs, { reverseInput: true, evalCache }).score;
+        // Same evaluator as /daily-summary (including the 1-hour daily grace),
+        // so a week/month bar and the Daily View row for that date report the
+        // identical idle number.
+        countedIdleSecondsByDate[key] = summarizeActivitiesWithSession(dayLogs, null, evalCache, {
+          skipAppDetails: true
+        }).countedIdleSeconds;
       });
     }
 
@@ -610,6 +622,7 @@ router.get('/employees/:id/activity', async (req, res) => {
       activities: normalizedActivities,
       summary,
       dayScoresByDate,
+      countedIdleSecondsByDate,
       realtimeStatus,
       totalCount: normalizedActivities.length,
       lastActiveTimestamp: lastActiveLog?.timestamp || null,

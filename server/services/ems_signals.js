@@ -776,13 +776,19 @@ class EMSSignalLayer extends EventEmitter {
         activityDoc.calculateProductivityScore();
         await activityDoc.save();
 
-        // 2. Update WorkSession productivity rollup
+        // 2. Update WorkSession productivity rollup.
+        // productivity.idleTime is intentionally NOT written any more. Idle
+        // time has exactly one source — the canonical evaluator in
+        // utils/telemetryMetrics, driven by the TRINETRA Policy idle
+        // threshold — which salary, the end-of-day summary and every
+        // monitoring view read straight from telemetry. This browser-only
+        // 30-second window rule produced a different number and made the
+        // surfaces disagree.
         const session = await WorkSession.getTodaySession(employeeId);
         if (session) {
           await session.updateProductivity({
             keystrokeCount: (session.productivity.keystrokeCount || 0) + intervalKeystrokes,
-            mouseActivity: Math.round(((session.productivity.mouseActivity || 0) + intervalMouseScore) / 2),
-            idleTime: (session.productivity.idleTime || 0) + Math.floor(intervalIdleSec / 60),
+            mouseActivity: Math.round(((session.productivity.mouseActivity || 0) + intervalMouseScore) / 2)
           });
         }
 

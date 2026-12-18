@@ -2,7 +2,10 @@ const express = require('express');
 const router = express.Router();
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
-const { applyIdleGrace, splitHours } = require('../utils/salaryHours');
+const { applyIdleGrace, splitHours, dateKey } = require('../utils/salaryHours');
+// Canonical idle for the end-of-day summary — the same evaluator the Daily
+// View, Trinetra and the salary engine use (TRINETRA Policy threshold).
+const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
 const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
@@ -499,18 +502,22 @@ router.post('/end-day', auth, async (req, res) => {
     // End-of-day summary for the employee — same equation as the salary
     // calculation and the monitoring report: the first idle hour of the day
     // is free, only the excess reduces payable hours, and a day with no
-    // monitoring data is never deducted.
+    // monitoring data is never deducted. Idle is read from the canonical
+    // monitoring evaluator, so the summary matches the Daily View exactly.
     let idleMinutesToday = 0;
     try {
-      const WorkSession = require('../models/WorkSession');
-      const sessionStart = attendanceRecord.date || today;
+      const sessionStart = new Date(attendanceRecord.date || today);
+      sessionStart.setHours(0, 0, 0, 0);
       const sessionEnd = new Date(sessionStart);
       sessionEnd.setDate(sessionEnd.getDate() + 1);
-      const workSession = await WorkSession.findOne({
-        employee: userId,
-        date: { $gte: sessionStart, $lt: sessionEnd }
-      }).select('productivity').lean();
-      idleMinutesToday = Number(workSession?.productivity?.idleTime) || 0;
+      const canonicalIdle = await canonicalIdleByEmployeeDay(
+        [userId],
+        sessionStart,
+        new Date(sessionEnd.getTime() - 1),
+        { dateKeyFn: dateKey }
+      );
+      const dayIdle = canonicalIdle.get(`${userId}|${dateKey(sessionStart)}`);
+      idleMinutesToday = dayIdle ? dayIdle.idleSeconds / 60 : 0;
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle time for end-day summary:', idleErr.message);
     }
