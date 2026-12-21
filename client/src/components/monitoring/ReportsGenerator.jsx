@@ -139,6 +139,11 @@ export function ReportsGenerator({
     null;
   const empId = activeEmployee?._id || activeEmployee?.id || activeEmployee?.employeeId;
 
+  const reportCacheRef = React.useRef(new Map());
+  const teamReportCacheRef = React.useRef(new Map());
+  const reportControllerRef = React.useRef(null);
+  const teamReportControllerRef = React.useRef(null);
+
   // Re-generate individual report data
   useEffect(() => {
     if (reportMode === 'individual' && empId) {
@@ -153,14 +158,26 @@ export function ReportsGenerator({
     }
   }, [reportMode, startDate, endDate, selectedDepartment, statusFilter]);
 
-  const generateReport = async () => {
+  const generateReport = async (forceRefresh = false) => {
     if (!empId) return;
-    setLoading(true);
+    const startStr = format(startDate, 'yyyy-MM-dd');
+    const endStr = format(endDate, 'yyyy-MM-dd');
+    const cacheKey = `${empId}|${startStr}|${endStr}`;
+    const cached = !forceRefresh ? reportCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setReportData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    if (reportControllerRef.current) reportControllerRef.current.abort();
+    const controller = new AbortController();
+    reportControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const startStr = format(startDate, 'yyyy-MM-dd');
-      const endStr = format(endDate, 'yyyy-MM-dd');
 
       const response = await axios.get(
         `${API_URL}/monitoring/reports/${empId}?startDate=${startStr}&endDate=${endStr}`,
@@ -169,32 +186,49 @@ export function ReportsGenerator({
             'x-auth-token': token,
             Authorization: `Bearer ${token}`,
             ...(branch && branch !== 'all' ? { 'x-branch': branch } : {})
-          }
+          },
+          signal: controller.signal
         }
       );
 
       if (response.data) {
+        reportCacheRef.current.set(cacheKey, response.data);
         setReportData(response.data);
       }
     } catch (error) {
+      if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error generating report:', error);
-      toast({
-        title: 'Error Fetching Report',
-        description: error.response?.data?.error || 'Failed to retrieve telemetry report for selected employee.',
-        variant: 'destructive'
-      });
+      if (!cached) {
+        toast({
+          title: 'Error Fetching Report',
+          description: error.response?.data?.error || 'Failed to retrieve telemetry report for selected employee.',
+          variant: 'destructive'
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
-  const fetchTeamReport = async () => {
-    setTeamLoading(true);
+  const fetchTeamReport = async (forceRefresh = false) => {
+    const startStr = format(startDate, 'yyyy-MM-dd');
+    const endStr = format(endDate, 'yyyy-MM-dd');
+    const cacheKey = `${startStr}|${endStr}|${selectedDepartment || 'all'}`;
+    const cached = !forceRefresh ? teamReportCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setTeamReportData(cached);
+      setTeamLoading(false);
+    } else {
+      setTeamLoading(true);
+    }
+
+    if (teamReportControllerRef.current) teamReportControllerRef.current.abort();
+    const controller = new AbortController();
+    teamReportControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const startStr = format(startDate, 'yyyy-MM-dd');
-      const endStr = format(endDate, 'yyyy-MM-dd');
       const deptParam = selectedDepartment && selectedDepartment !== 'all' ? `&department=${selectedDepartment}` : '';
 
       const response = await axios.get(
@@ -204,22 +238,27 @@ export function ReportsGenerator({
             'x-auth-token': token,
             Authorization: `Bearer ${token}`,
             ...(branch && branch !== 'all' ? { 'x-branch': branch } : {})
-          }
+          },
+          signal: controller.signal
         }
       );
 
       if (response.data && response.data.success) {
+        teamReportCacheRef.current.set(cacheKey, response.data);
         setTeamReportData(response.data);
       }
     } catch (err) {
+      if (controller.signal.aborted || err.code === 'ERR_CANCELED') return;
       console.error('Error fetching team report summary:', err);
-      toast({
-        title: 'Error Fetching Team Report',
-        description: 'Could not load consolidated team telemetry data.',
-        variant: 'destructive'
-      });
+      if (!cached) {
+        toast({
+          title: 'Error Fetching Team Report',
+          description: 'Could not load consolidated team telemetry data.',
+          variant: 'destructive'
+        });
+      }
     } finally {
-      setTeamLoading(false);
+      if (!controller.signal.aborted) setTeamLoading(false);
     }
   };
 

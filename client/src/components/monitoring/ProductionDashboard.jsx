@@ -42,9 +42,7 @@ export function ProductionDashboard({ employee }) {
   useEffect(() => {
     if (employee) {
       fetchDashboardData();
-      fetchKeystrokeData();
       fetchProductivitySummary();
-      fetchOCRStatus();
     }
   }, [employee, timeRange]);
 

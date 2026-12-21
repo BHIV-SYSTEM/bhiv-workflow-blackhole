@@ -65,14 +65,15 @@ const TEAM_SUMMARY_STALE_MS = 120000;
 // day-score pass in parallel and multiply the very latency we are reducing.
 const teamSummaryInflight = new Map();
 
-// Prune expired keys and bound the cache without discarding still-fresh
-// snapshots of other filters/tabs (the old clear() threw away everything).
+// Prune expired keys and bound the cache without discarding still-fresh or
+// still-usable stale-while-revalidate snapshots of other filters/tabs.
 function pruneTeamSummaryCache() {
   const now = Date.now();
   for (const [key, entry] of teamSummaryCache) {
-    if (entry.expires <= now) teamSummaryCache.delete(key);
+    const evictAt = entry.staleExpires || entry.expires;
+    if (evictAt <= now) teamSummaryCache.delete(key);
   }
-  const MAX_CACHE_KEYS = 50;
+  const MAX_CACHE_KEYS = 80;
   if (teamSummaryCache.size > MAX_CACHE_KEYS) {
     let excess = teamSummaryCache.size - MAX_CACHE_KEYS;
     for (const key of teamSummaryCache.keys()) {
@@ -80,6 +81,73 @@ function pruneTeamSummaryCache() {
       if (--excess <= 0) break;
     }
   }
+}
+
+/**
+ * Shared stale-while-revalidate + inflight-deduplication wrapper for heavy
+ * monitoring aggregation endpoints.
+ */
+async function respondWithSwrCache(res, { cacheKey, ttlMs, staleMs = 0, errorMessage = 'Request failed' }, computeFn) {
+  const cached = teamSummaryCache.get(cacheKey);
+  const now = Date.now();
+  if (cached && cached.expires > now) {
+    return res.json(cached.body);
+  }
+
+  const staleBody = (cached && staleMs > 0 && typeof cached.at === 'number' && now - cached.at <= staleMs)
+    ? cached.body
+    : null;
+
+  const inflight = teamSummaryInflight.get(cacheKey);
+  if (inflight) {
+    if (staleBody) return res.json(staleBody);
+    try {
+      return res.json(await inflight);
+    } catch (err) {
+      if (!res.headersSent) return res.status(500).json({ success: false, error: errorMessage });
+      return undefined;
+    }
+  }
+
+  let servedStale = false;
+  if (staleBody) {
+    servedStale = true;
+    res.json(staleBody);
+  }
+
+  const computePromise = (async () => {
+    const body = await computeFn();
+    pruneTeamSummaryCache();
+    const computedAt = Date.now();
+    teamSummaryCache.set(cacheKey, {
+      expires: computedAt + ttlMs,
+      staleExpires: computedAt + Math.max(ttlMs, staleMs),
+      at: computedAt,
+      body
+    });
+    return body;
+  })();
+
+  // Prevent unhandled rejection when serving stale while background refresh fails.
+  computePromise.catch(() => {});
+  teamSummaryInflight.set(cacheKey, computePromise);
+
+  try {
+    const body = await computePromise;
+    if (!servedStale && !res.headersSent) {
+      res.json(body);
+    }
+  } catch (error) {
+    console.error(errorMessage, error);
+    if (!servedStale && !res.headersSent) {
+      res.status(500).json({ success: false, error: errorMessage });
+    }
+  } finally {
+    if (teamSummaryInflight.get(cacheKey) === computePromise) {
+      teamSummaryInflight.delete(cacheKey);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -741,7 +809,8 @@ router.get('/alerts', async (req, res) => {
       .limit(safeLimit)
       .populate('employee', 'name email department')
       .populate('acknowledged_by', 'name email')
-      .populate('resolved_by', 'name email');
+      .populate('resolved_by', 'name email')
+      .lean();
 
     res.json({
       alerts: alerts.map(safeAlert),
@@ -924,15 +993,20 @@ router.get('/intelligent/stats', async (req, res) => {
     };
 
     let screenshots = await ScreenCapture.find(violationQuery)
+      .select('employee timestamp is_flagged capture_trigger active_application metadata.ai_analysis')
       .populate('employee', 'name email')
-      .sort({ timestamp: -1 });
+      .sort({ timestamp: -1 })
+      .limit(300)
+      .lean();
 
     // Fall back to all screen captures for the employee if no violations are found
     if (screenshots.length === 0) {
       screenshots = await ScreenCapture.find(baseFilter)
+        .select('employee timestamp is_flagged capture_trigger active_application metadata.ai_analysis')
         .populate('employee', 'name email')
         .sort({ timestamp: -1 })
-        .limit(100);
+        .limit(100)
+        .lean();
     }
 
     // Aggregate statistics
@@ -971,7 +1045,11 @@ router.get('/intelligent/stats', async (req, res) => {
       if (startDate && endDate) {
         actFilter.timestamp = { $gte: new Date(startDate), $lte: new Date(endDate) };
       }
-      const activities = await EmployeeActivity.find(actFilter).limit(100);
+      const activities = await EmployeeActivity.find(actFilter)
+        .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name')
+        .sort({ timestamp: -1 })
+        .limit(100)
+        .lean();
 
       if (activities.length > 0) {
         const activitiesByDate = new Map();
@@ -1105,140 +1183,156 @@ router.get('/reports/:employeeId', async (req, res) => {
       start.setTime(end.getTime() - MAX_REPORT_RANGE_MS);
     }
 
-    const [activities, screenshots, alerts, sessionsMap, aims, progresses] = await Promise.all([
-      EmployeeActivity.find({
-        employee: resolvedEmpId,
-        timestamp: { $gte: start, $lte: end }
-      })
-        .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata')
-        .sort({ timestamp: 1 })
-        .limit(300000) // safety valve — never engages for a ≤180-day range at realistic cadence
-        .lean(),
-      ScreenCapture.find({
-        employee: resolvedEmpId,
-        timestamp: { $gte: start, $lte: end }
-      }).select('timestamp trigger_type is_violation').lean(),
-      MonitoringAlert.find({
-        employee: resolvedEmpId,
-        timestamp: { $gte: start, $lte: end }
-      }).select('timestamp alert_type severity description').lean(),
-      resolveSessionsMap([resolvedEmpId], start, end),
-      Aim.find({
-        user: resolvedEmpId,
-        date: { $gte: start, $lte: end }
-      }).select('date aims blockers achievements').sort({ date: -1 }).lean(),
-      Progress.find({
-        user: resolvedEmpId,
-        date: { $gte: start, $lte: end }
-      }).select('date notes blockers achievements').sort({ date: -1 }).lean()
-    ]);
+    const cacheKey = `report_emp|${resolvedEmpId}|${start.toISOString()}|${end.toISOString()}`;
+    const todayKey = getLocalDateKey(new Date());
+    const includesToday = getLocalDateKey(end) >= todayKey;
 
-    const { aimMap, blockerMap, achievementMap } = reportGenerator.collectGoalFieldsMap(
-      aims,
-      progresses,
-      (docItem) => getLocalDateKey(docItem.date)
+    return await respondWithSwrCache(
+      res,
+      {
+        cacheKey,
+        ttlMs: includesToday ? 20000 : 300000,
+        staleMs: includesToday ? 120000 : 600000,
+        errorMessage: 'Failed to fetch employee report'
+      },
+      async () => {
+        const [activities, screenshots, alerts, sessionsMap, aims, progresses] = await Promise.all([
+          EmployeeActivity.find({
+            employee: resolvedEmpId,
+            timestamp: { $gte: start, $lte: end }
+          })
+            .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application metadata')
+            .sort({ timestamp: 1 })
+            .limit(300000) // safety valve — never engages for a ≤180-day range at realistic cadence
+            .lean(),
+          ScreenCapture.find({
+            employee: resolvedEmpId,
+            timestamp: { $gte: start, $lte: end }
+          }).select('timestamp trigger_type is_violation').lean(),
+          MonitoringAlert.find({
+            employee: resolvedEmpId,
+            timestamp: { $gte: start, $lte: end }
+          }).select('timestamp alert_type severity description').lean(),
+          resolveSessionsMap([resolvedEmpId], start, end),
+          Aim.find({
+            user: resolvedEmpId,
+            date: { $gte: start, $lte: end }
+          }).select('date aims blockers achievements').sort({ date: -1 }).lean(),
+          Progress.find({
+            user: resolvedEmpId,
+            date: { $gte: start, $lte: end }
+          }).select('date notes blockers achievements').sort({ date: -1 }).lean()
+        ]);
+
+        const { aimMap, blockerMap, achievementMap } = reportGenerator.collectGoalFieldsMap(
+          aims,
+          progresses,
+          (docItem) => getLocalDateKey(docItem.date)
+        );
+
+        const activitiesByDate = {};
+        activities.forEach(act => {
+          if (!act || !act.timestamp) return;
+          const dateKey = getLocalDateKey(act.timestamp);
+          if (!dateKey) return;
+          if (!activitiesByDate[dateKey]) activitiesByDate[dateKey] = [];
+          activitiesByDate[dateKey].push(act);
+        });
+
+        const dailyMetricsMap = {};
+        for (const dateKey of eachIstDateKey(start, end)) {
+          const dayLogs = activitiesByDate[dateKey] || [];
+          const sessionInfo = sessionsMap.get(`${resolvedEmpId}_${dateKey}`) || null;
+          const evalCache = new Map();
+          const metrics = summarizeActivitiesWithSession(dayLogs, sessionInfo, evalCache, { skipAppDetails: true });
+          const dayProductivity = dayProductivityFor(dayLogs, { alreadySorted: true, evalCache, details: false });
+          const hNum = Math.floor(metrics.activeSeconds / 3600);
+          const mNum = Math.floor((metrics.activeSeconds % 3600) / 60);
+          const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
+          const effH = Math.floor(effSec / 3600);
+          const effM = Math.floor((effSec % 3600) / 60);
+          const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
+          dailyMetricsMap[dateKey] = {
+            date: dateKey,
+            aim: aimMap.get(dateKey) || '-',
+            blocker: blockerMap.get(dateKey) || '-',
+            achievement: achievementMap.get(dateKey) || '-',
+            totalActivities: metrics.logCount,
+            avgProductivityScore: dayProductivity.score,
+            legacyAvgProductivityScore: metrics.legacyAvgProductivityScore,
+            dayProductivity,
+            activeHours: Math.round((metrics.activeSeconds / 3600) * 10) / 10,
+            activeHoursFormatted: `${hNum}h ${mNum}m`,
+            activeSeconds: metrics.activeSeconds,
+            effectiveActiveHours: Math.round((effSec / 3600) * 10) / 10,
+            effectiveActiveHoursFormatted: metrics.effectiveActiveHoursFormatted || `${effH}h ${effM}m`,
+            effectiveActiveSeconds: effSec,
+            idleSeconds: countedIdleSec,
+            rawIdleSeconds: metrics.totalIdleSeconds,
+            idleTimeFormatted: metrics.countedIdleTimeFormatted || metrics.idleTimeFormatted,
+            totalKeystroke: metrics.totalKeystrokes,
+            avgMouseActivity: metrics.avgMouseActivity
+          };
+        }
+
+        const dailyMetrics = Object.values(dailyMetricsMap);
+
+        // Screenshot statistics
+        const byTrigger = {};
+        let flaggedScreenshots = 0;
+        screenshots.forEach(sc => {
+          const trigger = sc.trigger_type || 'periodic';
+          byTrigger[trigger] = (byTrigger[trigger] || 0) + 1;
+          if (sc.is_violation) flaggedScreenshots++;
+        });
+
+        // Alert statistics
+        const alertMap = {};
+        alerts.forEach(al => {
+          const type = al.alert_type || al.severity || 'general_alert';
+          alertMap[type] = (alertMap[type] || 0) + 1;
+        });
+        const alertStats = Object.entries(alertMap).map(([type, totalCount]) => ({
+          _id: type,
+          totalCount
+        }));
+
+        // Overall summary
+        const daysWithActivities = dailyMetrics.filter(d => d.totalActivities > 0);
+        const avgScore = daysWithActivities.length > 0
+          ? Math.round(daysWithActivities.reduce((acc, d) => acc + d.dayProductivity.score, 0) / daysWithActivities.length)
+          : 0;
+
+        return {
+          success: true,
+          employee: {
+            _id: employee._id,
+            name: employee.name,
+            email: employee.email,
+            employeeId: employee.employeeId || formatEmployeeId(employee.email),
+            department: employee.department?.name || 'General',
+            stillExist: employee.stillExist
+          },
+          period: {
+            startDate: start.toISOString().split('T')[0],
+            endDate: end.toISOString().split('T')[0]
+          },
+          summary: {
+            totalActivities: activities.length,
+            avgProductivityScore: avgScore,
+            totalScreenshots: screenshots.length,
+            totalAlerts: alerts.length
+          },
+          dailyMetrics,
+          screenshots: {
+            total: screenshots.length,
+            flagged: flaggedScreenshots,
+            byTrigger
+          },
+          alertStats
+        };
+      }
     );
-
-    const activitiesByDate = {};
-    activities.forEach(act => {
-      if (!act || !act.timestamp) return;
-      const dateKey = getLocalDateKey(act.timestamp);
-      if (!dateKey) return;
-      if (!activitiesByDate[dateKey]) activitiesByDate[dateKey] = [];
-      activitiesByDate[dateKey].push(act);
-    });
-
-    const dailyMetricsMap = {};
-    for (const dateKey of eachIstDateKey(start, end)) {
-      const dayLogs = activitiesByDate[dateKey] || [];
-      const sessionInfo = sessionsMap.get(`${resolvedEmpId}_${dateKey}`) || null;
-      const metrics = summarizeActivitiesWithSession(dayLogs, sessionInfo);
-      const dayProductivity = dayProductivityFor(dayLogs);
-      const hNum = Math.floor(metrics.activeSeconds / 3600);
-      const mNum = Math.floor((metrics.activeSeconds % 3600) / 60);
-      const effSec = metrics.effectiveActiveSeconds ?? metrics.activeSeconds;
-      const effH = Math.floor(effSec / 3600);
-      const effM = Math.floor((effSec % 3600) / 60);
-      const countedIdleSec = metrics.countedIdleSeconds ?? metrics.totalIdleSeconds;
-      dailyMetricsMap[dateKey] = {
-        date: dateKey,
-        aim: aimMap.get(dateKey) || '-',
-        blocker: blockerMap.get(dateKey) || '-',
-        achievement: achievementMap.get(dateKey) || '-',
-        totalActivities: metrics.logCount,
-        avgProductivityScore: dayProductivity.score,
-        legacyAvgProductivityScore: metrics.legacyAvgProductivityScore,
-        dayProductivity,
-        activeHours: Math.round((metrics.activeSeconds / 3600) * 10) / 10,
-        activeHoursFormatted: `${hNum}h ${mNum}m`,
-        activeSeconds: metrics.activeSeconds,
-        effectiveActiveHours: Math.round((effSec / 3600) * 10) / 10,
-        effectiveActiveHoursFormatted: metrics.effectiveActiveHoursFormatted || `${effH}h ${effM}m`,
-        effectiveActiveSeconds: effSec,
-        idleSeconds: countedIdleSec,
-        rawIdleSeconds: metrics.totalIdleSeconds,
-        idleTimeFormatted: metrics.countedIdleTimeFormatted || metrics.idleTimeFormatted,
-        totalKeystroke: metrics.totalKeystrokes,
-        avgMouseActivity: metrics.avgMouseActivity
-      };
-    }
-
-    const dailyMetrics = Object.values(dailyMetricsMap);
-
-    // Screenshot statistics
-    const byTrigger = {};
-    let flaggedScreenshots = 0;
-    screenshots.forEach(sc => {
-      const trigger = sc.trigger_type || 'periodic';
-      byTrigger[trigger] = (byTrigger[trigger] || 0) + 1;
-      if (sc.is_violation) flaggedScreenshots++;
-    });
-
-    // Alert statistics
-    const alertMap = {};
-    alerts.forEach(al => {
-      const type = al.alert_type || al.severity || 'general_alert';
-      alertMap[type] = (alertMap[type] || 0) + 1;
-    });
-    const alertStats = Object.entries(alertMap).map(([type, totalCount]) => ({
-      _id: type,
-      totalCount
-    }));
-
-    // Overall summary
-    const daysWithActivities = dailyMetrics.filter(d => d.totalActivities > 0);
-    const avgScore = daysWithActivities.length > 0
-      ? Math.round(daysWithActivities.reduce((acc, d) => acc + d.dayProductivity.score, 0) / daysWithActivities.length)
-      : 0;
-
-    res.json({
-      success: true,
-      employee: {
-        _id: employee._id,
-        name: employee.name,
-        email: employee.email,
-        employeeId: employee.employeeId || formatEmployeeId(employee.email),
-        department: employee.department?.name || 'General',
-        stillExist: employee.stillExist
-      },
-      period: {
-        startDate: start.toISOString().split('T')[0],
-        endDate: end.toISOString().split('T')[0]
-      },
-      summary: {
-        totalActivities: activities.length,
-        avgProductivityScore: avgScore,
-        totalScreenshots: screenshots.length,
-        totalAlerts: alerts.length
-      },
-      dailyMetrics,
-      screenshots: {
-        total: screenshots.length,
-        flagged: flaggedScreenshots,
-        byTrigger
-      },
-      alertStats
-    });
   } catch (error) {
     console.error('Error fetching employee report:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch employee report' });
@@ -1470,12 +1564,22 @@ router.get('/work-session/:employeeId', async (req, res) => {
       ]
     }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
 
+    // Guard against overnight sessions started before midnight (e.g. 23:00 -> 03:00)
+    const overnightStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+    if (!session) {
+      session = await WorkSession.findOne({
+        employee: employeeId,
+        status: { $in: ['active', 'paused'] },
+        startTime: { $gte: overnightStart, $lt: today }
+      }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
+    }
+
     // Guard against split-brain when Attendance was restarted/started directly without touching WorkSession
     const openAttendance = await Attendance.findOne({
       user: employeeId,
       startDayTime: { $exists: true, $ne: null },
       $and: [
-        { $or: [{ date: { $gte: today, $lt: tomorrow } }, { startDayTime: { $gte: today, $lt: tomorrow } }] },
+        { $or: [{ date: { $gte: today, $lt: tomorrow } }, { startDayTime: { $gte: overnightStart, $lt: tomorrow } }] },
         { $or: [{ endDayTime: { $exists: false } }, { endDayTime: null }] }
       ]
     }).sort({ startDayTime: -1 });
@@ -1841,38 +1945,52 @@ router.post('/work-session/end', async (req, res) => {
 // can and always returns every employee regardless of the active status tab.
 router.get('/employee-list', async (req, res) => {
   try {
-    const cached = teamSummaryCache.get('employee-list');
-    if (cached && cached.expires > Date.now()) {
-      return res.json(cached.body);
-    }
+    return await respondWithSwrCache(
+      res,
+      {
+        cacheKey: 'employee-list',
+        ttlMs: 30000,
+        staleMs: 120000,
+        errorMessage: 'Failed to fetch employee list'
+      },
+      async () => {
+        const baseQuery = { role: { $nin: ['admin', 'Admin'] } };
+        const employees = await User.find(baseQuery)
+          .select('_id name email department stillExist role')
+          .populate('department', 'name')
+          .sort({ name: 1 })
+          .lean();
 
-    const baseQuery = { role: { $nin: ['admin', 'Admin'] } };
-    const employees = await User.find(baseQuery)
-      .select('_id name email department stillExist role')
-      .populate('department', 'name')
-      .sort({ name: 1 })
-      .lean();
+        let activeCount = 0;
+        let exitedCount = 0;
+        const mapped = employees.map((emp) => {
+          if (emp.stillExist === 1) activeCount += 1;
+          else if (emp.stillExist === 0) exitedCount += 1;
+          return {
+            _id: emp._id,
+            name: emp.name,
+            email: emp.email,
+            department: emp.department?.name || 'General',
+            departmentId: emp.department?._id ? String(emp.department._id) : null,
+            stillExist: emp.stillExist,
+            role: emp.role
+          };
+        });
 
-    const body = {
-      success: true,
-      employees: employees.map((emp) => ({
-        _id: emp._id,
-        name: emp.name,
-        email: emp.email,
-        department: emp.department?.name || 'General',
-        stillExist: emp.stillExist,
-        role: emp.role
-      }))
-    };
-
-    teamSummaryCache.set('employee-list', {
-      expires: Date.now() + TEAM_SUMMARY_CACHE_TTL_MS,
-      body
-    });
-    res.json(body);
+        return {
+          success: true,
+          counts: {
+            totalEmployees: mapped.length,
+            activeCount,
+            exitedCount
+          },
+          employees: mapped
+        };
+      }
+    );
   } catch (error) {
     console.error('Error fetching monitoring employee list:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch employee list' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to fetch employee list' });
   }
 });
 
@@ -1973,28 +2091,34 @@ router.get('/team-summary', async (req, res) => {
     // Define today's IST time window
     const { start: startOfDay, end: endOfDay } = getIstDayBounds(new Date());
 
-    const empIds = employees.map(emp => emp._id);
+    // Exited employees never have active telemetry; skip querying activity &
+    // session collections for them so statusTab='exited' responds in ~15ms.
+    const activeEmpIds = employees
+      .filter((emp) => emp.stillExist !== 0)
+      .map((emp) => emp._id);
 
-    // Single batch query for all activities today across all matching
+    // Single batch query for all activities today across active matching
     // employees, fetched together with the work-session map (both only need
-    // empIds) so the cold path pays one round trip instead of two.
-    const [allTodayActivities, sessionsMap] = await Promise.all([
-      EmployeeActivity.find({
-        employee: { $in: empIds },
-        timestamp: { $gte: startOfDay, $lte: endOfDay }
-      })
-      .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
-      // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
-      // blocking sort the old global {timestamp:1} required over every sample.
-      .sort({ employee: 1, timestamp: -1 })
-      // Safety valve against pathological volume (one IST day bounds this in
-      // practice; the cap only stops an unbounded scan from eating memory).
-      .limit(1000000)
-      .lean(),
+    // activeEmpIds) so the cold path pays one round trip instead of two.
+    const [allTodayActivities, sessionsMap] = activeEmpIds.length > 0
+      ? await Promise.all([
+          EmployeeActivity.find({
+            employee: { $in: activeEmpIds },
+            timestamp: { $gte: startOfDay, $lte: endOfDay }
+          })
+          .select('employee keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category active_application.name active_application.title metadata.source timestamp')
+          // {employee:1,timestamp:-1} is an existing index; sorting by it avoids the
+          // blocking sort the old global {timestamp:1} required over every sample.
+          .sort({ employee: 1, timestamp: -1 })
+          // Safety valve against pathological volume (one IST day bounds this in
+          // practice; the cap only stops an unbounded scan from eating memory).
+          .limit(1000000)
+          .lean(),
 
-      // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
-      resolveSessionsMap(empIds, startOfDay, endOfDay)
-    ]);
+          // Synchronize working hours across WorkSession, Attendance, and DailyAttendance
+          resolveSessionsMap(activeEmpIds, startOfDay, endOfDay)
+        ])
+      : [[], new Map()];
 
     // Group today's activities by employee string ID. Each group arrives
     // newest-first from the index-friendly sort; reversing it is O(n) and
@@ -2016,8 +2140,9 @@ router.get('/team-summary', async (req, res) => {
 
     const latestHistoricalLogByEmp = new Map();
     if (empsNeedingLatestLog.length > 0) {
+      const lookbackStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const latestLogs = await EmployeeActivity.aggregate([
-        { $match: { employee: { $in: empsNeedingLatestLog } } },
+        { $match: { employee: { $in: empsNeedingLatestLog }, timestamp: { $gte: lookbackStart } } },
         // Sorting by the indexed (employee, timestamp) prefix lets MongoDB
         // stream the groups instead of block-sorting all historical rows.
         { $sort: { employee: 1, timestamp: -1 } },
@@ -2200,6 +2325,7 @@ router.get('/team-summary', async (req, res) => {
     const computedAt = Date.now();
     teamSummaryCache.set(cacheKey, {
       expires: computedAt + TEAM_SUMMARY_CACHE_TTL_MS,
+      staleExpires: computedAt + TEAM_SUMMARY_STALE_MS,
       at: computedAt,
       body: responseBody
     });
@@ -2230,32 +2356,36 @@ router.get('/daily-summary', async (req, res) => {
     const { date, department = 'all', statusTab = 'active' } = req.query;
     const { start: startOfDay, end: endOfDay } = getIstDayBounds(date || new Date());
 
-    // Short-lived response cache: the Daily view recomputes the identical
-    // snapshot on every tab open / revisit. Today's data gets a short TTL
-    // (agents keep streaming); a past date is final and caches much longer.
+    // Short-lived response cache + SWR + inflight deduplication:
+    // Today's data gets a short TTL; a past date is final and caches much longer.
     const dailyCacheKey = `daily|${date || ''}|${department}|${statusTab}`;
-    const cachedDailySummary = teamSummaryCache.get(dailyCacheKey);
-    if (cachedDailySummary && cachedDailySummary.expires > Date.now()) {
-      return res.json(cachedDailySummary.body);
-    }
     const isTodayDaily = getLocalDateKey(startOfDay) === getLocalDateKey(new Date());
 
-    let userQuery = { role: { $nin: ['admin', 'Admin'] } };
+    return await respondWithSwrCache(
+      res,
+      {
+        cacheKey: dailyCacheKey,
+        ttlMs: isTodayDaily ? TEAM_SUMMARY_CACHE_TTL_MS : 600000,
+        staleMs: isTodayDaily ? TEAM_SUMMARY_STALE_MS : 600000,
+        errorMessage: 'Failed to fetch daily summary'
+      },
+      async () => {
+        let userQuery = { role: { $nin: ['admin', 'Admin'] } };
 
-    if (department && department !== 'all') {
-      userQuery.department = department;
-    }
+        if (department && department !== 'all') {
+          userQuery.department = department;
+        }
 
-    if (statusTab === 'active') {
-      userQuery.stillExist = 1;
-    } else if (statusTab === 'exited') {
-      userQuery.stillExist = 0;
-    }
+        if (statusTab === 'active') {
+          userQuery.stillExist = 1;
+        } else if (statusTab === 'exited') {
+          userQuery.stillExist = 0;
+        }
 
-    const employees = await User.find(userQuery)
-      .select('name email department stillExist role agentInstalled agentLastSeen')
-      .populate('department', 'name')
-      .lean();
+        const employees = await User.find(userQuery)
+          .select('name email department stillExist role agentInstalled agentLastSeen')
+          .populate('department', 'name')
+          .lean();
 
     const activeEmpIds = employees.filter(e => e.stillExist !== 0).map(e => e._id);
 
@@ -2440,16 +2570,12 @@ router.get('/daily-summary', async (req, res) => {
       employees: employeeDailyData
     };
 
-    pruneTeamSummaryCache();
-    teamSummaryCache.set(dailyCacheKey, {
-      expires: Date.now() + (isTodayDaily ? TEAM_SUMMARY_CACHE_TTL_MS : 600000),
-      at: Date.now(),
-      body: responseBody
-    });
-    res.json(responseBody);
+    return responseBody;
+      }
+    );
   } catch (error) {
     console.error('Error fetching daily summary:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch daily summary' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to fetch daily summary' });
   }
 });
 
@@ -2471,6 +2597,18 @@ router.get('/monthly-summary', async (req, res) => {
 
     const daysInMonthCount = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
     const monthPrefix = `${year}-${String(monthIdx + 1).padStart(2, '0')}`;
+    const isCurrentMonth = monthPrefix === nowKey.slice(0, 7);
+    const monthlyCacheKey = `monthly|${monthPrefix}|${department}|${statusTab}`;
+
+    return await respondWithSwrCache(
+      res,
+      {
+        cacheKey: monthlyCacheKey,
+        ttlMs: isCurrentMonth ? 30000 : 600000,
+        staleMs: isCurrentMonth ? 300000 : 1800000,
+        errorMessage: 'Failed to fetch monthly summary'
+      },
+      async () => {
     const { start: startOfMonth, end: endOfMonth } = getIstRangeBounds(
       `${monthPrefix}-01`,
       `${monthPrefix}-${String(daysInMonthCount).padStart(2, '0')}`
@@ -2503,7 +2641,8 @@ router.get('/monthly-summary', async (req, res) => {
         timestamp: { $gte: startOfMonth, $lte: endOfMonth }
       })
       .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration aiEngaged interval_seconds app_category productivity_score active_application.name metadata')
-      .sort({ timestamp: 1 })
+      // Index-friendly sort using {employee: 1, timestamp: -1} compound index.
+      .sort({ employee: 1, timestamp: 1 })
       .lean()
       .limit(300000);
     } catch (dbErr) {
@@ -2549,7 +2688,7 @@ router.get('/monthly-summary', async (req, res) => {
       const sessionInfo = sessionsMap.get(key) || null;
       if (dayLogs.length === 0 && !sessionInfo) continue;
       const evalCache = new Map();
-      const metrics = summarizeActivitiesWithSession(dayLogs, sessionInfo, evalCache);
+      const metrics = summarizeActivitiesWithSession(dayLogs, sessionInfo, evalCache, { skipAppDetails: true });
       const dayScore = metrics.hasActivity
         ? dayProductivityFor(dayLogs, { alreadySorted: true, evalCache, details: false }).score
         : 0;
@@ -2721,7 +2860,7 @@ router.get('/monthly-summary', async (req, res) => {
     const overallAvgDayProductivity = activeEmpCount > 0 ? Math.round(totalTeamDayProdSum / activeEmpCount) : 0;
     const overallProductivityEfficiency = efficiencyLabelForDay(overallAvgDayProductivity, activeEmpCount > 0);
 
-    res.json({
+    return {
       success: true,
       month: `${year}-${String(monthIdx + 1).padStart(2, '0')}`,
       overallSummary: {
@@ -2737,10 +2876,12 @@ router.get('/monthly-summary', async (req, res) => {
       },
       dayByDayBreakdown,
       employeePerformance
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('Error fetching monthly summary:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch monthly summary' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to fetch monthly summary' });
   }
 });
 
@@ -2771,6 +2912,18 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
 
     const daysInMonthCount = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
     const monthPrefix = `${year}-${String(monthIdx + 1).padStart(2, '0')}`;
+    const isCurrentMonth = monthPrefix === nowKey.slice(0, 7);
+    const empCacheKey = `monthly_emp|${employeeId}|${monthPrefix}`;
+
+    return await respondWithSwrCache(
+      res,
+      {
+        cacheKey: empCacheKey,
+        ttlMs: isCurrentMonth ? 20000 : 600000,
+        staleMs: isCurrentMonth ? 180000 : 1800000,
+        errorMessage: 'Failed to fetch employee monthly breakdown'
+      },
+      async () => {
     const { start: startOfMonth, end: endOfMonth } = getIstRangeBounds(
       `${monthPrefix}-01`,
       `${monthPrefix}-${String(daysInMonthCount).padStart(2, '0')}`
@@ -2952,7 +3105,7 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
     if (isExited) overallEfficiency = 'Exited';
     else overallEfficiency = efficiencyLabelForDay(avgMonthlyDayProd, workedDaysCount > 0);
 
-    res.json({
+    return {
       success: true,
       employee: {
         _id: employee._id,
@@ -2983,10 +3136,12 @@ router.get('/monthly-employee-breakdown', async (req, res) => {
       },
       month: `${year}-${String(monthIdx + 1).padStart(2, '0')}`,
       dailyBreakdown
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('Error fetching employee monthly breakdown:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch employee monthly breakdown' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to fetch employee monthly breakdown' });
   }
 });
 

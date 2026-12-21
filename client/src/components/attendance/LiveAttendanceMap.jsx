@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'framer-motion';
 import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -7,8 +6,6 @@ import {
   MapPin, 
   Users, 
   Navigation, 
-  Wifi, 
-  WifiOff,
   Clock,
   Building,
   Smartphone,
@@ -18,13 +15,22 @@ import {
   XCircle,
   AlertCircle,
   Search,
-  X
+  X,
+  Plus,
+  Minus,
+  Crosshair,
+  Maximize2,
+  Sun,
+  Moon,
+  Layers,
+  Radar
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { Input } from '../ui/input';
+import { useTheme } from '../theme-provider';
 import { formatDate } from '../../lib/dateFormat';
 import { api, getAuthToken } from '@/lib/api';
 // Fix for default markers in react-leaflet
@@ -99,21 +105,37 @@ function MapCenter({ center, zoom }) {
   return null;
 }
 
-// Component to handle map centering from parent
-function MapController({ onMapReady, targetLocation }) {
+// Component to handle map centering and zoom sync from parent
+function MapController({ onMapReady, targetLocation, onZoomChange }) {
   const map = useMap();
+  const onMapReadyRef = useRef(onMapReady);
+  const onZoomChangeRef = useRef(onZoomChange);
+  onMapReadyRef.current = onMapReady;
+  onZoomChangeRef.current = onZoomChange;
   
   useEffect(() => {
-    if (onMapReady) {
-      onMapReady(map);
+    if (onMapReadyRef.current) {
+      onMapReadyRef.current(map);
     }
-  }, [map, onMapReady]);
+    if (onZoomChangeRef.current) {
+      onZoomChangeRef.current(map.getZoom());
+    }
+    const handleZoomEnd = () => {
+      if (onZoomChangeRef.current) {
+        onZoomChangeRef.current(map.getZoom());
+      }
+    };
+    map.on('zoomend', handleZoomEnd);
+    return () => {
+      map.off('zoomend', handleZoomEnd);
+    };
+  }, [map]);
   
   useEffect(() => {
     if (targetLocation && map) {
-      map.setView([targetLocation.lat, targetLocation.lng], 15, {
+      map.flyTo([targetLocation.lat, targetLocation.lng], targetLocation.zoom || 15, {
         animate: true,
-        duration: 0.5
+        duration: 0.6
       });
     }
   }, [map, targetLocation]);
@@ -204,6 +226,7 @@ const getDetailedAddress = async (lat, lng) => {
 };
 
 const LiveAttendanceMap = ({ attendance }) => {
+  const { theme } = useTheme();
   const [selectedEmployee, setSelectedEmployee] = useState(null);
   const [locationDiscrepancies, setLocationDiscrepancies] = useState([]);
   const [showDiscrepancies, setShowDiscrepancies] = useState(false);
@@ -214,7 +237,23 @@ const LiveAttendanceMap = ({ attendance }) => {
   const [loadingAddress, setLoadingAddress] = useState({});
   const [officeConfig, setOfficeConfig] = useState(null);
   const [officeConfigError, setOfficeConfigError] = useState(null);
+  const [zoomLevel, setZoomLevel] = useState(13);
+  const [showGeofence, setShowGeofence] = useState(true);
+  const [mapStyleMode, setMapStyleMode] = useState('auto'); // 'auto' | 'dark' | 'light'
   const mapInstanceRef = useRef(null);
+
+  const isDarkAppTheme =
+    theme === 'dark' ||
+    theme === 'universe' ||
+    (theme === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  const useDarkTiles =
+    mapStyleMode === 'dark' || (mapStyleMode === 'auto' && isDarkAppTheme);
+
+  const MIN_ZOOM = 3;
+  const MAX_ZOOM = 19;
 
   // Office location
   const officeLocation = {
@@ -455,42 +494,101 @@ const LiveAttendanceMap = ({ attendance }) => {
     });
   };
 
+  const handleZoomIn = (e) => {
+    e.stopPropagation();
+    const map = mapInstanceRef.current;
+    if (map && zoomLevel < MAX_ZOOM) {
+      map.zoomIn();
+    }
+  };
+
+  const handleZoomOut = (e) => {
+    e.stopPropagation();
+    const map = mapInstanceRef.current;
+    if (map && zoomLevel > MIN_ZOOM) {
+      map.zoomOut();
+    }
+  };
+
+  const handleCenterOffice = (e) => {
+    e.stopPropagation();
+    const map = mapInstanceRef.current;
+    if (map && officeLocation.lat != null && officeLocation.lng != null) {
+      map.flyTo([officeLocation.lat, officeLocation.lng], 15, {
+        animate: true,
+        duration: 0.6
+      });
+    }
+  };
+
+  const handleFitAll = (e) => {
+    e.stopPropagation();
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const points = [];
+    if (officeLocation.lat != null && officeLocation.lng != null) {
+      points.push([officeLocation.lat, officeLocation.lng]);
+    }
+    filteredEmployees.forEach((emp) => {
+      if (emp.location?.latitude != null && emp.location?.longitude != null) {
+        points.push([emp.location.latitude, emp.location.longitude]);
+      }
+    });
+    if (points.length <= 1) {
+      handleCenterOffice(e);
+      return;
+    }
+    const bounds = L.latLngBounds(points);
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 16, animate: true });
+  };
+
+  const handleCycleMapStyle = (e) => {
+    e.stopPropagation();
+    setMapStyleMode((prev) =>
+      prev === 'auto' ? (isDarkAppTheme ? 'light' : 'dark') : prev === 'dark' ? 'light' : 'auto'
+    );
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Map Header */}
       <Card className="bg-card border-border/70 shadow-sm">
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-          <CardTitle className="flex items-center gap-2 text-foreground">
-            <MapPin className="w-5 h-5 text-primary" />
-            Live Location Map
-          </CardTitle>
-          <CardDescription>
-            Real-time employee locations and office proximity
-          </CardDescription>
+        <CardContent className="p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
+                <MapPin className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-semibold text-foreground leading-tight">
+                  Live Location Map
+                </h2>
+                <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+                  Real-time employee check-in coordinates and {officeConfig.radius || 500}m office geofence
+                </p>
+              </div>
             </div>
-            {locationDiscrepancies.length > 0 && (
-              <Button
-                variant={showDiscrepancies ? "default" : "outline"}
-                onClick={() => setShowDiscrepancies(!showDiscrepancies)}
-                className="flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4" />
-                Location Alerts ({locationDiscrepancies.length})
-              </Button>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
-            <div className="flex items-center gap-2">
-              <Building className="w-4 h-4 text-primary" />
-              <span>Office Location: Mumbai, Maharashtra</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-primary" />
-              <span className="tabular-nums">{employeesWithLocation.length} employees with location data</span>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted/50 border border-border/60 text-xs font-medium text-muted-foreground">
+                <Building className="w-3.5 h-3.5 text-primary" />
+                <span>{officeConfig.name || 'Mumbai Office'}</span>
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted/50 border border-border/60 text-xs font-medium text-foreground tabular-nums">
+                <Users className="w-3.5 h-3.5 text-emerald-500" />
+                <span>{employeesWithLocation.length} active pins</span>
+              </div>
+              {locationDiscrepancies.length > 0 && (
+                <Button
+                  size="sm"
+                  variant={showDiscrepancies ? "default" : "outline"}
+                  onClick={() => setShowDiscrepancies(!showDiscrepancies)}
+                  className="flex items-center gap-1.5 h-8 text-xs"
+                >
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  Location Alerts ({locationDiscrepancies.length})
+                </Button>
+              )}
             </div>
           </div>
         </CardContent>
@@ -547,26 +645,30 @@ const LiveAttendanceMap = ({ attendance }) => {
       )}
 
       {/* Map Visualization */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {/* Interactive Map */}
         <div className="lg:col-span-2">
-          <Card className="h-[600px]">
-            <CardContent className="p-0 h-full">
+          <Card className="relative h-[540px] lg:h-[620px] overflow-hidden border-border/80 shadow-md rounded-xl">
+            <CardContent className={`relative p-0 h-full ${useDarkTiles ? 'map-tiles-dark' : ''}`}>
               {typeof window !== 'undefined' && (
                 <MapContainer
                   center={[officeLocation.lat, officeLocation.lng]}
                   zoom={13}
+                  minZoom={MIN_ZOOM}
+                  maxZoom={MAX_ZOOM}
+                  zoomControl={false}
                   style={{ height: '100%', width: '100%', zIndex: 0 }}
                 >
                   <TileLayer
-                    attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                    attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                   />
                   
-                  {/* Map Controller for centering */}
+                  {/* Map Controller for centering & zoom sync */}
                   <MapController 
                     onMapReady={(map) => { mapInstanceRef.current = map; }}
-                    targetLocation={targetLocation} 
+                    targetLocation={targetLocation}
+                    onZoomChange={setZoomLevel}
                   />
                   
                   {/* Office Location Marker */}
@@ -575,25 +677,33 @@ const LiveAttendanceMap = ({ attendance }) => {
                     icon={officeIcon}
                   >
                     <Popup>
-                      <div className="text-center">
-                        <Building className="w-5 h-5 mx-auto mb-1 text-red-500" />
-                        <strong>Office Location</strong>
-                        <p className="text-xs mt-1">{officeConfig.name}</p>
-                    </div>
+                      <div className="text-center min-w-[180px] p-1">
+                        <div className="w-8 h-8 rounded-full bg-red-500/15 text-red-500 flex items-center justify-center mx-auto mb-2">
+                          <Building className="w-4 h-4" />
+                        </div>
+                        <strong className="text-sm font-semibold text-foreground block">Office Location</strong>
+                        <p className="text-xs text-muted-foreground mt-1">{officeConfig.name}</p>
+                        <p className="text-[11px] text-primary mt-1 font-medium tabular-nums">
+                          Geofence Radius: {officeConfig.radius}m
+                        </p>
+                      </div>
                     </Popup>
                   </Marker>
 
                   {/* Office Radius Circle */}
-                  <Circle
-                    center={[officeLocation.lat, officeLocation.lng]}
-                    radius={officeConfig.radius}
-                    pathOptions={{
-                      color: '#3b82f6',
-                      fillColor: '#3b82f6',
-                      fillOpacity: 0.1,
-                      weight: 2
-                    }}
-                  />
+                  {showGeofence && (
+                    <Circle
+                      center={[officeLocation.lat, officeLocation.lng]}
+                      radius={officeConfig.radius}
+                      pathOptions={{
+                        color: '#3b82f6',
+                        fillColor: '#3b82f6',
+                        fillOpacity: useDarkTiles ? 0.16 : 0.1,
+                        weight: 2,
+                        dashArray: '6 4'
+                      }}
+                    />
+                  )}
 
                 {/* Employee Markers */}
                   {filteredEmployees.map((employee) => {
@@ -615,35 +725,35 @@ const LiveAttendanceMap = ({ attendance }) => {
                           click: () => {
                             setSelectedEmployee(employee);
                             setHighlightedEmployee(employee);
-                            // Center map on employee location
                             setTargetLocation({
                               lat: employee.location.latitude,
-                              lng: employee.location.longitude
+                              lng: employee.location.longitude,
+                              zoom: Math.max(zoomLevel, 15)
                             });
                           }
                         }}
                       >
                         <Popup>
-                          <div className="min-w-[250px]">
+                          <div className="min-w-[250px] p-0.5">
                             <div className="flex items-center gap-3 mb-3">
-                              <Avatar className="w-12 h-12 border-2 border-gray-200">
+                              <Avatar className="w-11 h-11 border border-border">
                                 <AvatarImage src={employee.avatar} />
-                                <AvatarFallback className="text-sm font-semibold">
-                                  {employee.name?.split(' ').map(n => n[0]).join('')}
+                                <AvatarFallback className="text-xs font-semibold">
+                                  {(employee.name || employee.user?.name || 'U').split(' ').map(n => n[0]).join('').substring(0, 2)}
                                 </AvatarFallback>
                               </Avatar>
-                              <div className="flex-1">
-                                <p className="font-semibold text-sm text-gray-900">
+                              <div className="flex-1 min-w-0">
+                                <p className="font-semibold text-sm text-foreground truncate">
                                   {employee.name || employee.user?.name || 'Unknown Employee'}
                                 </p>
                                 {employee.employeeId && (
-                                  <p className="text-xs text-gray-500 font-mono">{employee.employeeId}</p>
+                                  <p className="text-xs text-muted-foreground font-mono">{employee.employeeId}</p>
                                 )}
-                                <Badge className={`mt-1 text-xs ${getStatusColor(employee.status)}`}>
+                                <Badge className={`mt-1 text-xs text-white border-0 ${getStatusColor(employee.status)}`}>
                                   {getStatusIcon(employee.status)}
                                   <span className="ml-1">{employee.status}</span>
                                 </Badge>
-                        </div>
+                              </div>
                             </div>
                             
                             <div className="space-y-2 text-xs">
@@ -651,16 +761,16 @@ const LiveAttendanceMap = ({ attendance }) => {
                               {employee.location?.latitude && employee.location?.longitude && (() => {
                                 const key = `${employee.location.latitude}_${employee.location.longitude}`;
                                 const details = addressDetails[key];
-                                const isWFH = isRemoteClassification(employee);
+                                const isWFHPopup = isRemoteClassification(employee);
                                 
                                 return (
-                                  <div className={`rounded-md p-2 ${isWFH ? 'bg-purple-50 border border-purple-200' : 'bg-gray-50'}`}>
+                                  <div className={`rounded-lg p-2.5 border ${isWFHPopup ? 'bg-purple-500/10 border-purple-500/25' : 'bg-muted/50 border-border/60'}`}>
                                     <div className="flex items-start gap-2">
-                                      <MapPin className={`w-4 h-4 mt-0.5 flex-shrink-0 ${isWFH ? 'text-purple-600' : 'text-gray-500'}`} />
-                                      <div className="flex-1">
-                                        {isWFH && (
-                                          <div className="mb-2">
-                                            <Badge className="bg-purple-100 text-purple-700 text-xs mb-1">
+                                      <MapPin className={`w-4 h-4 mt-0.5 flex-shrink-0 ${isWFHPopup ? 'text-purple-500 dark:text-purple-400' : 'text-muted-foreground'}`} />
+                                      <div className="flex-1 min-w-0">
+                                        {isWFHPopup && (
+                                          <div className="mb-1.5">
+                                            <Badge variant="outline" className="bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-500/30 text-[11px]">
                                               🏠 Work From Home
                                             </Badge>
                                           </div>
@@ -668,45 +778,45 @@ const LiveAttendanceMap = ({ attendance }) => {
                                         {details ? (
                                           <>
                                             {details.road !== 'N/A' && details.houseNumber !== 'N/A' && (
-                                              <p className="text-gray-800 font-semibold mb-1">
+                                              <p className="text-foreground font-semibold mb-0.5">
                                                 {details.houseNumber} {details.road}
                                               </p>
                                             )}
                                             {details.area !== 'N/A' && (
-                                              <p className="text-gray-700 font-semibold mb-1">
+                                              <p className="text-foreground/90 font-semibold mb-0.5">
                                                 {details.area}
                                                 {details.pincode !== 'N/A' && ` - ${details.pincode}`}
                                               </p>
                                             )}
                                             {details.city !== 'N/A' && details.city !== details.area && (
-                                              <p className="text-gray-600 text-xs mb-1">{details.city}, {details.state !== 'N/A' ? details.state : ''}</p>
+                                              <p className="text-muted-foreground text-xs mb-0.5">{details.city}, {details.state !== 'N/A' ? details.state : ''}</p>
                                             )}
                                             {details.pincode !== 'N/A' && (
-                                              <p className="text-gray-600 text-xs mb-2">
-                                                Pincode: <span className="font-semibold">{details.pincode}</span>
+                                              <p className="text-muted-foreground text-xs mb-1.5">
+                                                Pincode: <span className="font-semibold text-foreground">{details.pincode}</span>
                                               </p>
                                             )}
                                           </>
                                         ) : (
-                                          <p className="text-gray-700 font-medium mb-1 break-words">
+                                          <p className="text-foreground/90 font-medium mb-1 break-words">
                                             {employee.location?.address || 'Location not available'}
                                           </p>
                                         )}
-                                        {!isWFH && (
-                                          <div className="flex items-center gap-2">
-                                            <Navigation className={`w-3 h-3 ${isWithinRadius ? 'text-green-600' : 'text-orange-600'}`} />
-                                            <span className={`font-semibold ${isWithinRadius ? 'text-green-600' : 'text-orange-600'}`}>
+                                        {!isWFHPopup && (
+                                          <div className="flex items-center gap-1.5">
+                                            <Navigation className={`w-3 h-3 ${isWithinRadius ? 'text-emerald-500 dark:text-emerald-400' : 'text-orange-500 dark:text-orange-400'}`} />
+                                            <span className={`font-semibold tabular-nums ${isWithinRadius ? 'text-emerald-600 dark:text-emerald-400' : 'text-orange-600 dark:text-orange-400'}`}>
                                               {distance <= 1000 
                                                 ? `${distance.toFixed(0)}m` 
                                                 : `${(distance / 1000).toFixed(2)}km`} from office
                                               {isWithinRadius && <span className="ml-1">✓</span>}
                                             </span>
-                      </div>
+                                          </div>
                                         )}
-                                        {isWFH && (
-                                          <div className="flex items-center gap-2 mt-2">
-                                            <Navigation className="w-3 h-3 text-purple-600" />
-                                            <span className="font-semibold text-purple-600">
+                                        {isWFHPopup && (
+                                          <div className="flex items-center gap-1.5 mt-1.5">
+                                            <Navigation className="w-3 h-3 text-purple-500 dark:text-purple-400" />
+                                            <span className="font-semibold tabular-nums text-purple-600 dark:text-purple-400">
                                               {distance <= 1000 
                                                 ? `${distance.toFixed(0)}m` 
                                                 : `${(distance / 1000).toFixed(2)}km`} from office (WFH)
@@ -721,40 +831,40 @@ const LiveAttendanceMap = ({ attendance }) => {
                               
                               {/* Fallback for employees without coordinates */}
                               {(!employee.location?.latitude || !employee.location?.longitude) && (
-                                <div className="bg-gray-50 rounded-md p-2">
+                                <div className="bg-muted/50 border border-border/60 rounded-lg p-2">
                                   <div className="flex items-start gap-2">
-                                    <MapPin className="w-4 h-4 text-gray-500 mt-0.5 flex-shrink-0" />
+                                    <MapPin className="w-4 h-4 text-muted-foreground mt-0.5 flex-shrink-0" />
                                     <div className="flex-1">
-                                      <p className="text-gray-700 font-medium mb-1">
+                                      <p className="text-foreground font-medium mb-1">
                                         {employee.location?.address || 'Location not available'}
                                       </p>
-                    </div>
-                    </div>
-                    </div>
+                                    </div>
+                                  </div>
+                                </div>
                               )}
                               
                               {/* Time Info */}
-                              <div className="flex items-center justify-between pt-2 border-t">
-                    <div className="flex items-center gap-2">
+                              <div className="flex items-center justify-between pt-2 border-t border-border/60">
+                                <div className="flex items-center gap-1.5">
                                   {employee.source === 'StartDay' ? (
                                     <Smartphone className="w-3 h-3 text-blue-500" />
                                   ) : employee.source === 'Biometric' ? (
-                                    <Monitor className="w-3 h-3 text-green-500" />
+                                    <Monitor className="w-3 h-3 text-emerald-500" />
                                   ) : (
-                                    <Building className="w-3 h-3 text-gray-500" />
+                                    <Building className="w-3 h-3 text-muted-foreground" />
                                   )}
-                                  <span className="text-gray-600">Check In:</span>
-                    </div>
-                                <span className="font-medium">{formatTime(employee.startTime)}</span>
-                  </div>
+                                  <span className="text-muted-foreground">Check In:</span>
+                                </div>
+                                <span className="font-medium text-foreground tabular-nums">{formatTime(employee.startTime)}</span>
+                              </div>
                               
                               {employee.hoursWorked > 0 && (
-                                <div className="flex items-center justify-between pt-2 border-t">
-                                  <span className="text-gray-600">Hours Worked:</span>
-                                  <span className="font-semibold text-gray-900">{employee.hoursWorked.toFixed(1)}h</span>
-                </div>
+                                <div className="flex items-center justify-between pt-2 border-t border-border/60">
+                                  <span className="text-muted-foreground">Hours Worked:</span>
+                                  <span className="font-semibold text-foreground tabular-nums">{employee.hoursWorked.toFixed(1)}h</span>
+                                </div>
                               )}
-              </div>
+                            </div>
                             
                             <Button
                               variant="outline"
@@ -764,14 +874,13 @@ const LiveAttendanceMap = ({ attendance }) => {
                                 e.stopPropagation();
                                 setSelectedEmployee(employee);
                                 setHighlightedEmployee(employee);
-                                // Center map on employee location
                                 if (employee.location) {
                                   setTargetLocation({
                                     lat: employee.location.latitude,
-                                    lng: employee.location.longitude
+                                    lng: employee.location.longitude,
+                                    zoom: Math.max(zoomLevel, 15)
                                   });
                                 }
-                                // Close the popup
                                 if (mapInstanceRef.current) {
                                   mapInstanceRef.current.closePopup();
                                 }
@@ -786,37 +895,168 @@ const LiveAttendanceMap = ({ attendance }) => {
                   })}
                 </MapContainer>
               )}
+
+              {/* Floating Top-Left Zoom & Navigation Controls */}
+              <div
+                className="absolute top-3 left-3 z-[400] flex flex-col gap-2"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {/* Zoom In / Zoom Readout / Zoom Out */}
+                <div className="flex flex-col rounded-xl bg-card/90 backdrop-blur-md border border-border/80 shadow-lg overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={handleZoomIn}
+                    disabled={zoomLevel >= MAX_ZOOM}
+                    aria-label="Zoom in"
+                    title="Zoom in"
+                    className="w-9 h-9 flex items-center justify-center text-foreground hover:bg-primary/15 hover:text-primary active:scale-95 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                  <div
+                    className="w-9 py-1 text-center text-[10px] font-mono font-semibold text-muted-foreground bg-muted/40 border-y border-border/70 select-none tabular-nums"
+                    title={`Zoom level ${zoomLevel}`}
+                  >
+                    {zoomLevel}x
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleZoomOut}
+                    disabled={zoomLevel <= MIN_ZOOM}
+                    aria-label="Zoom out"
+                    title="Zoom out"
+                    className="w-9 h-9 flex items-center justify-center text-foreground hover:bg-primary/15 hover:text-primary active:scale-95 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Quick Map Actions: Center Office / Fit All / Geofence */}
+                <div className="flex flex-col rounded-xl bg-card/90 backdrop-blur-md border border-border/80 shadow-lg overflow-hidden divide-y divide-border/70">
+                  <button
+                    type="button"
+                    onClick={handleCenterOffice}
+                    aria-label="Center on office"
+                    title="Center on Office"
+                    className="w-9 h-9 flex items-center justify-center text-foreground hover:bg-primary/15 hover:text-primary active:scale-95 transition-colors"
+                  >
+                    <Crosshair className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFitAll}
+                    aria-label="Fit all locations"
+                    title="Fit All Pins"
+                    className="w-9 h-9 flex items-center justify-center text-foreground hover:bg-primary/15 hover:text-primary active:scale-95 transition-colors"
+                  >
+                    <Maximize2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowGeofence((prev) => !prev);
+                    }}
+                    aria-label="Toggle office geofence circle"
+                    title={showGeofence ? 'Hide Office Geofence' : 'Show Office Geofence'}
+                    className={`w-9 h-9 flex items-center justify-center active:scale-95 transition-colors ${
+                      showGeofence
+                        ? 'text-blue-500 bg-blue-500/10 hover:bg-blue-500/20'
+                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                    }`}
+                  >
+                    <Radar className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Floating Top-Right Map Style & Status Pill */}
+              <div
+                className="absolute top-3 right-3 z-[400] flex items-center gap-2"
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-card/90 backdrop-blur-md border border-border/80 shadow-lg text-xs font-medium text-foreground">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="tabular-nums">{filteredEmployees.length} Active Pins</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCycleMapStyle}
+                  title="Switch map appearance (Auto / Dark / Light)"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card/90 backdrop-blur-md border border-border/80 shadow-lg text-xs font-medium text-foreground hover:border-primary/60 hover:text-primary transition-colors"
+                >
+                  {useDarkTiles ? <Moon className="w-3.5 h-3.5 text-primary" /> : <Sun className="w-3.5 h-3.5 text-amber-500" />}
+                  <span>
+                    {mapStyleMode === 'auto' ? 'Auto Map' : mapStyleMode === 'dark' ? 'Dark Map' : 'Light Map'}
+                  </span>
+                  <Layers className="w-3 h-3 text-muted-foreground" />
+                </button>
+              </div>
+
+              {/* Floating Bottom-Left Legend Pill */}
+              <div
+                className="absolute bottom-3 left-3 z-[400] hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-card/90 backdrop-blur-md border border-border/80 shadow-lg text-[11px] font-medium text-foreground"
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white/80" />
+                  Office
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white/80" />
+                  On-Site
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-purple-500 ring-2 ring-white/80" />
+                  WFH
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white/80" />
+                  Late
+                </span>
+                {showGeofence && (
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground border-l border-border/70 pl-2.5 tabular-nums">
+                    <span className="w-2.5 h-2.5 rounded-full border-2 border-dashed border-blue-500" />
+                    {officeConfig.radius}m radius
+                  </span>
+                )}
+              </div>
             </CardContent>
           </Card>
         </div>
 
         {/* Employee List */}
         <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-lg flex items-center justify-between">
-                <span>Employee Locations</span>
-                <Badge variant="outline" className="text-xs">
+          <Card className={`bg-card border-border/80 shadow-md rounded-xl flex flex-col overflow-hidden ${selectedEmployee ? 'max-h-[380px]' : 'h-[540px] lg:h-[620px]'}`}>
+            <CardHeader className="pb-3 border-b border-border/60 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Users className="w-4 h-4 text-primary" />
+                  <span>Employee Locations</span>
+                </CardTitle>
+                <Badge variant="outline" className="text-xs font-mono tabular-nums bg-muted/40">
                   {filteredEmployees.length} / {employeesWithLocation.length}
                 </Badge>
-              </CardTitle>
+              </div>
             </CardHeader>
-            <CardContent className="space-y-3">
+            <CardContent className="p-4 flex-1 min-h-0 flex flex-col gap-3">
               {/* Search Bar */}
-              <div className="relative mb-4">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <div className="relative shrink-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                 <Input
                   type="text"
-                  placeholder="Search by name, email, ID, or location..."
+                  placeholder="Search name, ID, location..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10 pr-10 bg-background/70 border-border/70"
+                  className="pl-9 pr-9 h-9 bg-background/70 border-border/70 text-sm"
                 />
                 {searchQuery && (
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="absolute right-1 top-1/2 transform -translate-y-1/2 h-7 w-7"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7"
                     onClick={() => setSearchQuery('')}
                   >
                     <X className="w-4 h-4" />
@@ -824,16 +1064,25 @@ const LiveAttendanceMap = ({ attendance }) => {
                 )}
               </div>
 
-              <div className="max-h-96 overflow-y-auto custom-scrollbar space-y-3 pr-1">
+              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-2.5 pr-1">
                 {filteredEmployees.length === 0 ? (
-                <div className="text-center py-8 text-muted-foreground">
-                    <Search className="w-8 h-8 mx-auto mb-2 opacity-50" />
-                    <p>{searchQuery ? 'No employees found' : 'No location data available'}</p>
+                <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center px-4 py-8 text-muted-foreground">
+                    <div className="w-12 h-12 rounded-full bg-muted/60 border border-border/60 flex items-center justify-center mb-3">
+                      <MapPin className="w-5 h-5 opacity-60" />
+                    </div>
+                    <p className="text-sm font-medium text-foreground/80">
+                      {searchQuery ? 'No matching employees' : 'No location data available'}
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1 max-w-[240px]">
+                      {searchQuery
+                        ? 'Try another name, employee ID, or area.'
+                        : 'Employees who check in with GPS coordinates will appear here and on the map.'}
+                    </p>
                     {searchQuery && (
                       <Button
-                        variant="ghost"
+                        variant="outline"
                         size="sm"
-                        className="mt-2"
+                        className="mt-3 h-8 text-xs"
                         onClick={() => setSearchQuery('')}
                       >
                         Clear search
@@ -853,24 +1102,23 @@ const LiveAttendanceMap = ({ attendance }) => {
                     const isHighlighted = highlightedEmployee?.userId === employee.userId || highlightedEmployee?._id === employee._id;
                   
                   return (
-                    <motion.div
+                    <div
                         key={employee.userId || employee._id}
-                      whileHover={{ scale: 1.01 }}
-                        className={`p-4 border rounded-xl cursor-pointer transition-all ${
+                        className={`p-3.5 border rounded-xl cursor-pointer transition-[border-color,background-color,box-shadow] duration-150 ${
                           isSelected
                             ? 'border-blue-500 bg-blue-500/10 shadow-md ring-1 ring-blue-500/30'
                             : isHighlighted
                             ? 'border-emerald-500 bg-emerald-500/10 shadow-sm'
                             : 'border-border/70 bg-muted/20 hover:border-border hover:bg-muted/40 hover:shadow-sm'
-                      }`}
+                        }`}
                         onClick={() => {
                           setSelectedEmployee(employee);
                           setHighlightedEmployee(employee);
-                          // Center map on employee location
                           if (employee.location) {
                             setTargetLocation({
                               lat: employee.location.latitude,
-                              lng: employee.location.longitude
+                              lng: employee.location.longitude,
+                              zoom: Math.max(zoomLevel, 15)
                             });
                           }
                         }}
@@ -1018,7 +1266,7 @@ const LiveAttendanceMap = ({ attendance }) => {
                             )}
                         </div>
                       </div>
-                    </motion.div>
+                    </div>
                   );
                 })
               )}

@@ -41,12 +41,21 @@ const {
  * chart, and reports). Samples are ordered oldest-first before the recurrence
  * runs, so a report can never disagree with the live monitoring surface.
  */
-function dayProductivityFor(activities) {
+function dayProductivityFor(activities, options = {}) {
   try {
-    const chronological = Array.isArray(activities)
-      ? [...activities].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-      : [];
-    const result = computeDayProductivity(chronological);
+    const opts = options || {};
+    let chronological;
+    if (!Array.isArray(activities)) {
+      chronological = [];
+    } else if (opts.alreadySorted) {
+      chronological = activities;
+    } else {
+      chronological = [...activities].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    }
+    const result = computeDayProductivity(chronological, {
+      evalCache: opts.evalCache,
+      details: opts.details !== false
+    });
     return { score: result.score, zone: result.zone };
   } catch (error) {
     return { score: 0, zone: 'none' };
@@ -136,7 +145,32 @@ class ReportGenerator {
       backgroundColour: 'white'
     });
     this.reportsDir = process.env.REPORTS_STORAGE_PATH || './uploads/reports';
+    this.teamReportCache = new Map();
+    this.teamReportInflight = new Map();
+    this.employeeReportCache = new Map();
+    this.employeeReportInflight = new Map();
     this.ensureReportsDirectory();
+  }
+
+  _getCached(cacheMap, key) {
+    const entry = cacheMap.get(key);
+    if (entry && entry.expires > Date.now()) {
+      return entry.data;
+    }
+    if (entry) cacheMap.delete(key);
+    return null;
+  }
+
+  _setCached(cacheMap, key, data, ttlMs) {
+    const now = Date.now();
+    for (const [k, v] of cacheMap) {
+      if (v.expires <= now) cacheMap.delete(k);
+    }
+    if (cacheMap.size >= 30) {
+      const oldestKey = cacheMap.keys().next().value;
+      if (oldestKey) cacheMap.delete(oldestKey);
+    }
+    cacheMap.set(key, { data, expires: now + ttlMs });
   }
 
   parseDateRange(startDate, endDate) {
@@ -218,82 +252,67 @@ class ReportGenerator {
    */
   async gatherReportData(employeeId, startDate, endDate) {
     const { start, end } = this.parseDateRange(startDate, endDate);
+    const cacheKey = `${employeeId}|${start.toISOString()}|${end.toISOString()}`;
+    const cached = this._getCached(this.employeeReportCache, cacheKey);
+    if (cached) return cached;
 
-    const [screenshots, activities, alerts, attendances, sessionsMap, aims, progresses] = await Promise.all([
-      ScreenCapture.find({
-        employee: employeeId,
-        timestamp: { $gte: start, $lte: end }
-      }).select('timestamp trigger_type is_violation').sort({ timestamp: -1 }).lean(),
+    if (this.employeeReportInflight.has(cacheKey)) {
+      return this.employeeReportInflight.get(cacheKey);
+    }
 
-      EmployeeActivity.find({
-        employee: employeeId,
-        timestamp: { $gte: start, $lte: end }
-      }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score aiEngaged active_application metadata').sort({ timestamp: -1 }).lean(),
+    const promise = (async () => {
+      const [screenshots, activities, alerts, sessionsMap, aims, progresses] = await Promise.all([
+        ScreenCapture.find({
+          employee: employeeId,
+          timestamp: { $gte: start, $lte: end }
+        }).select('timestamp trigger_type is_violation').sort({ timestamp: -1 }).lean(),
 
-      MonitoringAlert.find({
-        employee: employeeId,
-        timestamp: { $gte: start, $lte: end }
-      }).select('timestamp alert_type severity title description').sort({ timestamp: -1 }).lean(),
+        EmployeeActivity.find({
+          employee: employeeId,
+          timestamp: { $gte: start, $lte: end }
+        }).select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category productivity_score aiEngaged active_application metadata').sort({ timestamp: -1 }).lean(),
 
-      (async () => {
-        try {
-          const [attList, dailyList] = await Promise.all([
-            Attendance.find({
-              user: employeeId,
-              $or: [
-                { date: { $gte: start, $lte: end } },
-                { startDayTime: { $gte: start, $lte: end } }
-              ]
-            }).lean(),
-            DailyAttendance.find({
-              user: employeeId,
-              $or: [
-                { date: { $gte: start, $lte: end } },
-                { startDayTime: { $gte: start, $lte: end } }
-              ]
-            }).lean()
-          ]);
-          const combined = [...(attList || [])];
-          const seen = new Set(combined.map(r => getLocalDateKey(r.startDayTime || r.date)));
-          (dailyList || []).forEach(d => {
-            const key = getLocalDateKey(d.startDayTime || d.date);
-            if (key && !seen.has(key)) {
-              combined.push({
-                ...d,
-                hoursWorked: d.totalHoursWorked || d.hoursWorked || 0
-              });
-              seen.add(key);
-            }
-          });
-          return combined;
-        } catch (e) {
-          return [];
-        }
-      })(),
+        MonitoringAlert.find({
+          employee: employeeId,
+          timestamp: { $gte: start, $lte: end }
+        }).select('timestamp alert_type severity title description').sort({ timestamp: -1 }).lean(),
 
-      resolveSessionsMap([employeeId], start, end),
+        resolveSessionsMap([employeeId], start, end),
 
-      Aim.find({
-        user: employeeId,
-        date: { $gte: start, $lte: end }
-      }).select('date aims blockers achievements progressPercentage').sort({ date: -1 }).lean(),
+        Aim.find({
+          user: employeeId,
+          date: { $gte: start, $lte: end }
+        }).select('date aims blockers achievements progressPercentage').sort({ date: -1 }).lean(),
 
-      Progress.find({
-        user: employeeId,
-        date: { $gte: start, $lte: end }
-      }).select('date notes blockers achievements progressPercentage').sort({ date: -1 }).lean()
-    ]);
+        Progress.find({
+          user: employeeId,
+          date: { $gte: start, $lte: end }
+        }).select('date notes blockers achievements progressPercentage').sort({ date: -1 }).lean()
+      ]);
 
-    return {
-      screenshots: screenshots || [],
-      activities: activities || [],
-      alerts: alerts || [],
-      attendances: attendances || [],
-      sessionsMap: sessionsMap || new Map(),
-      aims: aims || [],
-      progresses: progresses || [],
-      period: { startDate, endDate }
-    };
+      const result = {
+        screenshots: screenshots || [],
+        activities: activities || [],
+        alerts: alerts || [],
+        attendances: [],
+        sessionsMap: sessionsMap || new Map(),
+        aims: aims || [],
+        progresses: progresses || [],
+        period: { startDate, endDate }
+      };
+
+      const todayKey = getLocalDateKey(new Date());
+      const includesToday = getLocalDateKey(end) >= todayKey;
+      this._setCached(this.employeeReportCache, cacheKey, result, includesToday ? 20000 : 300000);
+      return result;
+    })();
+
+    this.employeeReportInflight.set(cacheKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.employeeReportInflight.delete(cacheKey);
+    }
   }
 
   async getEmployeeInfo(employeeId) {
@@ -1243,6 +1262,31 @@ class ReportGenerator {
    */
   async gatherTeamReportData(startDate, endDate, options = {}) {
     const { start, end } = this.parseDateRange(startDate, endDate);
+    const empFilterKey = Array.isArray(options.employeeIds) && options.employeeIds.length > 0
+      ? options.employeeIds.map(String).sort().join(',')
+      : '';
+    const cacheKey = `${start.toISOString()}|${end.toISOString()}|${options.department || 'all'}|${Boolean(options.includeExited)}|${empFilterKey}`;
+    const cached = this._getCached(this.teamReportCache, cacheKey);
+    if (cached) return cached;
+
+    if (this.teamReportInflight.has(cacheKey)) {
+      return this.teamReportInflight.get(cacheKey);
+    }
+
+    const computePromise = this._computeTeamReportData(startDate, endDate, start, end, options);
+    this.teamReportInflight.set(cacheKey, computePromise);
+    try {
+      const result = await computePromise;
+      const todayKey = getLocalDateKey(new Date());
+      const includesToday = getLocalDateKey(end) >= todayKey;
+      this._setCached(this.teamReportCache, cacheKey, result, includesToday ? 30000 : 300000);
+      return result;
+    } finally {
+      this.teamReportInflight.delete(cacheKey);
+    }
+  }
+
+  async _computeTeamReportData(startDate, endDate, start, end, options = {}) {
 
     let userQuery = { role: { $nin: ['admin', 'Admin'] } };
     if (!options.includeExited) {
@@ -1294,7 +1338,8 @@ class ReportGenerator {
         timestamp: { $gte: start, $lte: end }
       })
       .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds app_category aiEngaged active_application metadata')
-      .sort({ timestamp: 1 })
+      // Index-friendly sort using {employee: 1, timestamp: -1} compound index.
+      .sort({ employee: 1, timestamp: 1 })
       .lean(),
 
       // Team alert categories breakdown
@@ -1420,10 +1465,11 @@ class ReportGenerator {
       allDayKeys.forEach(dKey => {
         const dayLogs = empDays.get(dKey) || [];
         const daySession = empSessions.get(dKey) || null;
-        const dayMetrics = summarizeActivitiesWithSession(dayLogs, daySession);
+        const evalCache = new Map();
+        const dayMetrics = summarizeActivitiesWithSession(dayLogs, daySession, evalCache, { skipAppDetails: true });
         if (!dayMetrics.hasActivity) return;
 
-        const dayProductivity = dayProductivityFor(dayLogs);
+        const dayProductivity = dayProductivityFor(dayLogs, { alreadySorted: true, evalCache, details: false });
         workedDays++;
         totalActivities += dayMetrics.logCount;
         keystrokes += dayMetrics.totalKeystrokes;

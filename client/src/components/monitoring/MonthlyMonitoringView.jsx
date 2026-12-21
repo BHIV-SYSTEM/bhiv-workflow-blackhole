@@ -112,6 +112,11 @@ export function MonthlyMonitoringView({
   // Table filter inside individual day breakdown (all | worked | weekend)
   const [dayFilter, setDayFilter] = useState('all');
 
+  const teamCacheRef = useRef(new Map());
+  const empCacheRef = useRef(new Map());
+  const teamControllerRef = useRef(null);
+  const empControllerRef = useRef(null);
+
   // Sync external search query
   useEffect(() => {
     if (externalSearch !== undefined && externalSearch !== null) {
@@ -127,32 +132,37 @@ export function MonthlyMonitoringView({
   }, [initialSelectedEmployee]);
 
   // The parent page already fetches team-summary for the employee combobox;
-  // only fetch it here when no list was provided (this avoids loading the
-  // heaviest monitoring endpoint twice just to open the Monthly tab).
+  // only fetch the lightweight employee-list when no list was provided.
   useEffect(() => {
     if (Array.isArray(propEmployees) && propEmployees.length > 0) return;
     fetchDirectEmployees();
-  }, [statusTab, departmentFilter, propEmployees]);
+  }, [propEmployees]);
 
   const fetchDirectEmployees = async () => {
     try {
       const token = getAuthToken();
       const response = await axios.get(
-        `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${departmentFilter}`,
+        `${API_URL}/monitoring/employee-list`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (response.data.success && Array.isArray(response.data.employees) && response.data.employees.length > 0) {
         setDirectEmployees(response.data.employees);
+        if (!selectedEmp) {
+          const active = response.data.employees.find((e) => e.stillExist === 1) || response.data.employees[0];
+          if (active) setSelectedEmp(active);
+        }
       }
     } catch (e) {
       console.warn('Direct employees fetch error:', e);
     }
   };
 
-  // Fetch Team Monthly Summary when month, department, or statusTab changes
+  // Only fetch Team Monthly Summary when Team view is active (avoids blocking Individual view on 176-employee aggregation)
   useEffect(() => {
-    fetchTeamMonthlySummary();
-  }, [selectedMonth, departmentFilter, statusTab]);
+    if (subView === 'team') {
+      fetchTeamMonthlySummary();
+    }
+  }, [subView, selectedMonth, departmentFilter, statusTab]);
 
   // Fetch Individual Employee Breakdown when selectedEmp or selectedMonth changes
   useEffect(() => {
@@ -161,23 +171,38 @@ export function MonthlyMonitoringView({
     }
   }, [selectedEmp?._id, selectedEmp?.employeeId, selectedMonth]);
 
-  const fetchTeamMonthlySummary = async () => {
-    setLoadingTeam(true);
+  const fetchTeamMonthlySummary = async (forceRefresh = false) => {
+    const cacheKey = `${selectedMonth}|${departmentFilter}|${statusTab}`;
+    const cached = !forceRefresh ? teamCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setTeamMonthlyData(cached);
+      setTeamError(null);
+      setLoadingTeam(false);
+    } else {
+      setLoadingTeam(true);
+    }
+
+    if (teamControllerRef.current) teamControllerRef.current.abort();
+    const controller = new AbortController();
+    teamControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-summary?month=${selectedMonth}&department=${departmentFilter}&statusTab=${statusTab}`,
-        { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+        { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, timeout: 45000 }
       );
 
       if (response.data.success) {
         setTeamError(null);
         const perf = response.data.employeePerformance || [];
-        setTeamMonthlyData({
+        const payload = {
           overallSummary: response.data.overallSummary || {},
           dayByDayBreakdown: response.data.dayByDayBreakdown || [],
           employeePerformance: perf
-        });
+        };
+        teamCacheRef.current.set(cacheKey, payload);
+        setTeamMonthlyData(payload);
 
         // Automatically select first matching employee if none selected
         if (perf.length > 0) {
@@ -191,43 +216,63 @@ export function MonthlyMonitoringView({
         }
       }
     } catch (error) {
+      if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error fetching monthly summary:', error);
-      setTeamError(
-        error.response?.data?.error
-        || 'Could not load monthly data. Please try again.'
-      );
+      if (!cached) {
+        setTeamError(
+          error.response?.data?.error
+          || 'Could not load monthly data. Please try again.'
+        );
+      }
     } finally {
-      setLoadingTeam(false);
+      if (!controller.signal.aborted) setLoadingTeam(false);
     }
   };
 
-  const fetchEmployeeMonthlyBreakdown = async (empId, empObj = null) => {
+  const fetchEmployeeMonthlyBreakdown = async (empId, empObj = null, forceRefresh = false) => {
     if (!empId) return;
     if (empObj) {
       setSelectedEmp(empObj);
-      setEmpMonthlyData(prev => ({
-        ...prev,
-        employee: empObj
-      }));
     }
-    setLoadingEmpBreakdown(true);
+    const cacheKey = `${empId}|${selectedMonth}`;
+    const cached = !forceRefresh ? empCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setEmpMonthlyData(cached);
+      setLoadingEmpBreakdown(false);
+    } else {
+      if (empObj) {
+        setEmpMonthlyData(prev => ({
+          ...prev,
+          employee: empObj
+        }));
+      }
+      setLoadingEmpBreakdown(true);
+    }
+
+    if (empControllerRef.current) empControllerRef.current.abort();
+    const controller = new AbortController();
+    empControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const response = await axios.get(
         `${API_URL}/monitoring/monthly-employee-breakdown?employeeId=${empId}&month=${selectedMonth}`,
-        { headers: { Authorization: `Bearer ${token}` }, timeout: 30000 }
+        { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, timeout: 45000 }
       );
 
       if (response.data.success) {
-        setEmpMonthlyData({
+        const payload = {
           employee: response.data.employee || empObj || selectedEmp,
           dailyBreakdown: response.data.dailyBreakdown || []
-        });
+        };
+        empCacheRef.current.set(cacheKey, payload);
+        setEmpMonthlyData(payload);
       }
     } catch (error) {
+      if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error fetching employee monthly breakdown:', error);
     } finally {
-      setLoadingEmpBreakdown(false);
+      if (!controller.signal.aborted) setLoadingEmpBreakdown(false);
     }
   };
 
@@ -333,7 +378,7 @@ export function MonthlyMonitoringView({
 
   const getEfficiencyBadge = (efficiency, emp = null) => {
     if (emp && (emp.stillExist === 0 || emp.currentStatus === 'Exited')) {
-      return <Badge className="bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs px-2.5 py-0.5">Account Exited</Badge>;
+      return <Badge className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-[11px] px-2 py-0.5 whitespace-nowrap">Account Exited</Badge>;
     }
     const score = emp ? dayScore(emp) : 0;
     const serverZone = emp?.dayProductivity?.zone || emp?.zone || null;
@@ -341,47 +386,47 @@ export function MonthlyMonitoringView({
       ? dayEfficiencyLabel(score, serverZone)
       : efficiency;
     if (emp && score === 0) {
-      return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 font-medium text-xs px-2.5 py-0.5">💤 No Activity</Badge>;
+      return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900/40 font-medium text-[11px] px-2 py-0.5 whitespace-nowrap">💤 No Activity</Badge>;
     }
 
     switch (label) {
       case 'High Efficiency':
-        return <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-xs px-2.5 py-0.5">⚡ High Efficiency</Badge>;
+        return <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 font-bold text-[11px] px-2 py-0.5 whitespace-nowrap">⚡ High Efficiency</Badge>;
       case 'Moderate Efficiency':
-        return <Badge className="bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold text-xs px-2.5 py-0.5">⚖️ Moderate Efficiency</Badge>;
+        return <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-[11px] px-2 py-0.5 whitespace-nowrap">⚖️ Moderate Efficiency</Badge>;
       case 'Low Efficiency':
-        return <Badge className="bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs px-2.5 py-0.5">🔻 Low Efficiency</Badge>;
+        return <Badge className="bg-rose-500/15 text-rose-700 dark:text-rose-400 border border-rose-500/30 font-bold text-[11px] px-2 py-0.5 whitespace-nowrap">🔻 Low Efficiency</Badge>;
       case 'Weekend Off':
       case 'Weekend':
       case 'Off':
-        return <Badge variant="outline" className="text-zinc-500 border-zinc-800 bg-zinc-900/60 font-medium text-xs px-2.5 py-0.5">☕ Weekend Off</Badge>;
+        return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/60 font-medium text-[11px] px-2 py-0.5 whitespace-nowrap">☕ Weekend Off</Badge>;
       case 'Upcoming':
-        return <Badge variant="outline" className="text-blue-400 border-blue-500/30 bg-blue-500/10 font-medium text-xs px-2.5 py-0.5">⏳ Upcoming</Badge>;
+        return <Badge variant="outline" className="text-blue-600 dark:text-blue-400 border-blue-500/30 bg-blue-500/10 font-medium text-[11px] px-2 py-0.5 whitespace-nowrap">⏳ Upcoming</Badge>;
       case 'No Activity':
       case 'No Logs Today':
       case 'No Logs Recorded':
-        return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 font-medium text-xs px-2.5 py-0.5">💤 No Activity</Badge>;
+        return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900/40 font-medium text-[11px] px-2 py-0.5 whitespace-nowrap">💤 No Activity</Badge>;
       case 'Exited':
-        return <Badge className="bg-rose-500/15 text-rose-400 border border-rose-500/30 font-bold text-xs px-2.5 py-0.5">Account Exited</Badge>;
+        return <Badge className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-[11px] px-2 py-0.5 whitespace-nowrap">Account Exited</Badge>;
       default:
-        return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 font-medium text-xs px-2.5 py-0.5">💤 No Activity</Badge>;
+        return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900/40 font-medium text-[11px] px-2 py-0.5 whitespace-nowrap">💤 No Activity</Badge>;
     }
   };
 
   const getDayStatusBadge = (status, activeSeconds) => {
     if (status === 'Exited') {
-      return <Badge variant="outline" className="text-rose-400 border-rose-500/30 bg-rose-500/10 text-[10px]">Exited</Badge>;
+      return <Badge variant="outline" className="text-rose-600 dark:text-rose-400 border-rose-500/30 bg-rose-500/10 text-[10px] whitespace-nowrap">Exited</Badge>;
     }
     if (status === 'Weekend' || status === 'Weekend Off') {
-      return <Badge variant="outline" className="text-zinc-500 border-zinc-800 bg-zinc-900/60 text-[10px]">Weekend Off</Badge>;
+      return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/60 text-[10px] whitespace-nowrap">Weekend Off</Badge>;
     }
     if (status === 'Upcoming') {
-      return <Badge variant="outline" className="text-blue-400 border-blue-500/30 bg-blue-500/10 text-[10px]">Upcoming</Badge>;
+      return <Badge variant="outline" className="text-blue-600 dark:text-blue-400 border-blue-500/30 bg-blue-500/10 text-[10px] whitespace-nowrap">Upcoming</Badge>;
     }
     if (activeSeconds > 0 || status === 'Worked' || status === 'Completed Workday') {
-      return <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 text-[10px]">Workday Active</Badge>;
+      return <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-[10px] whitespace-nowrap">Workday Active</Badge>;
     }
-    return <Badge variant="outline" className="text-zinc-400 border-zinc-800 bg-zinc-900/40 text-[10px]">No Activity</Badge>;
+    return <Badge variant="outline" className="text-muted-foreground border-border bg-muted/60 dark:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900/40 text-[10px] whitespace-nowrap">No Activity</Badge>;
   };
 
   // Mathematical verification: calculate overall monthly efficiency directly from worked days
@@ -478,11 +523,11 @@ export function MonthlyMonitoringView({
               <CalendarIcon className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h3 className="text-xl font-extrabold tracking-tight text-foreground">
                   Monthly Performance Dashboard
                 </h3>
-                <Badge variant="outline" className="font-bold text-xs border-purple-500/30 text-purple-400 bg-purple-500/10">
+                <Badge variant="outline" className="font-bold text-xs border-purple-500/30 text-purple-600 dark:text-purple-400 bg-purple-500/10 whitespace-nowrap shrink-0">
                   {formatMonthTitle(selectedMonth)}
                 </Badge>
               </div>
@@ -528,15 +573,15 @@ export function MonthlyMonitoringView({
             </Button>
 
             {/* View Mode Toggle: Individual vs All Team */}
-            <div className="flex items-center p-1 bg-zinc-950/80 border border-zinc-800 rounded-xl">
+            <div className="flex items-center p-1 bg-muted/80 dark:bg-zinc-950/80 border border-border dark:border-zinc-800 rounded-xl shrink-0">
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => setSubView('individual')}
-                className={`text-xs font-bold rounded-lg h-7 px-3 transition-all ${
+                className={`text-xs font-bold rounded-lg h-7 px-3 transition-all whitespace-nowrap ${
                   subView === 'individual'
-                    ? 'bg-purple-600 text-white shadow-md shadow-purple-950/50'
-                    : 'text-zinc-400 hover:text-white'
+                    ? 'bg-purple-600 text-white shadow-sm hover:bg-purple-600 hover:text-white'
+                    : 'text-muted-foreground hover:text-foreground dark:text-zinc-400 dark:hover:text-white'
                 }`}
               >
                 <UserIcon className="h-3.5 w-3.5 mr-1.5" />
@@ -546,10 +591,10 @@ export function MonthlyMonitoringView({
                 size="sm"
                 variant="ghost"
                 onClick={() => setSubView('team')}
-                className={`text-xs font-bold rounded-lg h-7 px-3 transition-all ${
+                className={`text-xs font-bold rounded-lg h-7 px-3 transition-all whitespace-nowrap ${
                   subView === 'team'
-                    ? 'bg-purple-600 text-white shadow-md shadow-purple-950/50'
-                    : 'text-zinc-400 hover:text-white'
+                    ? 'bg-purple-600 text-white shadow-sm hover:bg-purple-600 hover:text-white'
+                    : 'text-muted-foreground hover:text-foreground dark:text-zinc-400 dark:hover:text-white'
                 }`}
               >
                 <Users className="h-3.5 w-3.5 mr-1.5" />
@@ -740,7 +785,7 @@ export function MonthlyMonitoringView({
                   className="h-10 px-3.5 text-xs font-semibold flex items-center gap-1.5 rounded-xl flex-shrink-0 shadow-sm"
                   title="Reload monthly breakdown for this employee"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingEmpBreakdown ? 'animate-spin' : ''}`} />
+                  <RefreshCw data-spinner="true" className={`h-3.5 w-3.5 ${loadingEmpBreakdown ? 'animate-spin' : ''}`} />
                   Refresh
                 </Button>
               </div>

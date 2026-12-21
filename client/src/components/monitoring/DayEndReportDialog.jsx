@@ -761,6 +761,11 @@ export function DayEndReportDialog({ isOpen, onClose, reportData, isLoading, pro
                 <p className="text-[11px] text-muted-foreground">
                   First hour of idle is free each day; idle beyond that is deducted from the payable hours. Overtime is hours beyond 8h/day at 1.5x.
                 </p>
+                {Number(metrics.activeSeconds || 0) === 0 && metrics.sessionHoursFormatted && metrics.sessionHoursFormatted !== '0h 0m' && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                    Session wall-time recorded: {metrics.sessionHoursFormatted}. Active working time shows 0h 0m because Desktop Agent telemetry was not detected for this desktop session.
+                  </p>
+                )}
               </div>
 
               {/* Daily Aim Section */}

@@ -56,6 +56,7 @@ const DailyMonitoringView = React.memo(function DailyMonitoringView({
     employees: []
   });
   const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const dailyCacheRef = React.useRef(new Map());
 
   useEffect(() => {
     if (initialSearch !== undefined) {
@@ -65,9 +66,15 @@ const DailyMonitoringView = React.memo(function DailyMonitoringView({
 
   useEffect(() => {
     const controller = new AbortController();
+    const cacheKey = `${selectedDate}|${departmentFilter}|${statusTab}`;
+    const cached = reloadKey === 0 ? dailyCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setDailyData(cached);
+      setLoading(false);
+    }
 
     const loadDailySummary = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       setLoadError(null);
       try {
         const token = getAuthToken();
@@ -81,20 +88,24 @@ const DailyMonitoringView = React.memo(function DailyMonitoringView({
         );
 
         if (response.data.success) {
-          setDailyData({
+          const payload = {
             teamMetrics: response.data.teamMetrics || {},
             employees: response.data.employees || []
-          });
-        } else {
+          };
+          dailyCacheRef.current.set(cacheKey, payload);
+          setDailyData(payload);
+        } else if (!cached) {
           setLoadError(response.data.error || 'Could not load activity data.');
         }
       } catch (error) {
         if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
         console.error('Error fetching daily summary:', error);
-        setLoadError(
-          error.response?.data?.error
-          || 'Could not load activity data. Please try again.'
-        );
+        if (!cached) {
+          setLoadError(
+            error.response?.data?.error
+            || 'Could not load activity data. Please try again.'
+          );
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }

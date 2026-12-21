@@ -200,7 +200,8 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const {
       getLocalDateKey,
       summarizeActivitiesWithSession,
-      resolveSessionsMap
+      resolveSessionsMap,
+      splitSecondsAcrossIstDays
     } = require("../utils/telemetryMetrics");
     const now = new Date();
     const istNow = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
@@ -239,7 +240,11 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
           { startDayTime: { $gte: today, $lt: tomorrow } },
-          { createdAt: { $gte: today, $lt: tomorrow } }
+          { createdAt: { $gte: today, $lt: tomorrow } },
+          {
+            startDayTime: { $lt: today },
+            $or: [{ endDayTime: { $gte: today } }, { endDayTime: null }]
+          }
         ]
       }).sort({ createdAt: -1 }).lean(),
 
@@ -247,7 +252,11 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         user: userId,
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
-          { startDayTime: { $gte: today, $lt: tomorrow } }
+          { startDayTime: { $gte: today, $lt: tomorrow } },
+          {
+            startDayTime: { $lt: today },
+            $or: [{ endDayTime: { $gte: today } }, { endDayTime: null }]
+          }
         ]
       }).sort({ createdAt: -1 }).lean(),
 
@@ -255,7 +264,15 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         employee: userId,
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
-          { startTime: { $gte: today, $lt: tomorrow } }
+          { startTime: { $gte: today, $lt: tomorrow } },
+          {
+            startTime: { $lt: today },
+            $or: [
+              { endTime: { $gte: today } },
+              { endTime: null },
+              { status: { $in: ['active', 'paused'] } }
+            ]
+          }
         ]
       }).sort({ updatedAt: -1, startTime: -1 }).lean(),
 
@@ -274,6 +291,16 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
       .sort((a, b) => new Date(b.startDayTime || b.createdAt || 0) - new Date(a.startDayTime || a.createdAt || 0));
     const latestAttendance = allAttendance[0];
 
+    const todayDateKey = getLocalDateKey(now) || localDateStr;
+    const clipOvernightSeconds = (startDt, endDt, totalSecs) => {
+      const startMs = new Date(startDt).getTime();
+      const endMs = new Date(endDt).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return totalSecs;
+      const segs = splitSecondsAcrossIstDays(startMs, endMs, totalSecs);
+      const todaySeg = segs.find((s) => s.dateKey === todayDateKey);
+      return todaySeg ? todaySeg.seconds : 0;
+    };
+
     if (latestWorkSession && latestWorkSession.startTime) {
       sessionStart = new Date(latestWorkSession.startTime);
       sessionEnd = (latestWorkSession.status === 'completed' && latestWorkSession.endTime)
@@ -285,14 +312,14 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         breakMinutes += Math.max(Math.floor((Date.now() - new Date(latestWorkSession.pausedAt).getTime()) / 60000), 0);
       }
       const activeMinutes = Math.max(totalMinutes - breakMinutes, 0);
-      sessionSeconds = activeMinutes * 60;
+      sessionSeconds = clipOvernightSeconds(sessionStart, sessionEnd, activeMinutes * 60);
     } else if (latestAttendance && latestAttendance.startDayTime) {
       sessionStart = new Date(latestAttendance.startDayTime);
       sessionEnd = latestAttendance.endDayTime ? new Date(latestAttendance.endDayTime) : new Date();
       const totalMinutes = Math.max(Math.floor((sessionEnd - sessionStart) / 60000), 0);
       const breakMinutes = latestAttendance.breakTime || 0;
       const activeMinutes = Math.max(totalMinutes - breakMinutes, 0);
-      sessionSeconds = activeMinutes * 60;
+      sessionSeconds = clipOvernightSeconds(sessionStart, sessionEnd, activeMinutes * 60);
     } else if (latestAttendance && (latestAttendance.totalHoursWorked > 0 || latestAttendance.hoursWorked > 0)) {
       sessionSeconds = Math.round((latestAttendance.totalHoursWorked || latestAttendance.hoursWorked) * 3600);
     }
@@ -300,7 +327,28 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const sessionMapEntry =
       sessionsMap.get(`${userId}_${getLocalDateKey(now)}`) ||
       sessionsMap.get(`${userId}_${localDateStr}`) ||
-      (sessionSeconds > 0 ? { sessionSeconds, startTime: sessionStart } : null);
+      (sessionSeconds > 0 ? { sessionSeconds, startTime: sessionStart, deviceType: latestAttendance?.deviceInfo?.deviceType } : null);
+
+    // If this report is for an overnight shift that began before midnight and
+    // aim/progress were saved pre-midnight under the shift-start date, include them.
+    let resolvedAim = todayAim;
+    let resolvedProgresses = todayProgresses;
+    const shiftStartRef = sessionMapEntry?.startTime || sessionStart;
+    if (shiftStartRef && new Date(shiftStartRef) < today) {
+      const { start: shiftStartDay } = getIstDayBounds(new Date(shiftStartRef));
+      if (!resolvedAim) {
+        resolvedAim = await Aim.findOne({
+          user: userId,
+          date: { $gte: shiftStartDay, $lt: tomorrow }
+        }).sort({ date: -1 }).lean();
+      }
+      if (!resolvedProgresses || resolvedProgresses.length === 0) {
+        resolvedProgresses = await Progress.find({
+          user: userId,
+          date: { $gte: shiftStartDay, $lt: tomorrow }
+        }).populate('task', 'title status priority').sort({ date: -1 }).lean();
+      }
+    }
 
     // 2. Compute unified telemetry metrics via shared telemetryMetrics helper (matches Reports & Monitoring 100%)
     const unified = summarizeActivitiesWithSession(todayActivities || [], sessionMapEntry);
@@ -377,19 +425,19 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const taskCounts = computeUserTaskCounts(userTasks);
 
     // Determine current Aim, Blocker, Achievement
-    const latestProgress = todayProgresses[0] || {};
+    const latestProgress = (resolvedProgresses && resolvedProgresses[0]) || {};
     let aimText = "No aim set for today";
     let blockerText = "No blockers reported";
     let achievementText = "In progress";
     let progressPct = 0;
     let completionStatus = "Not Set";
 
-    if (todayAim?.aims && todayAim.aims.trim() !== '') {
-      aimText = todayAim.aims;
-      completionStatus = todayAim.completionStatus || 'Pending';
-      progressPct = todayAim.progressPercentage || 0;
-      if (todayAim.blockers) blockerText = todayAim.blockers;
-      if (todayAim.achievements) achievementText = todayAim.achievements;
+    if (resolvedAim?.aims && resolvedAim.aims.trim() !== '') {
+      aimText = resolvedAim.aims;
+      completionStatus = resolvedAim.completionStatus || 'Pending';
+      progressPct = resolvedAim.progressPercentage || 0;
+      if (resolvedAim.blockers) blockerText = resolvedAim.blockers;
+      if (resolvedAim.achievements) achievementText = resolvedAim.achievements;
     }
 
     if (latestProgress?.blockers && latestProgress.blockers.trim() !== '') {
@@ -401,7 +449,7 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     if (latestProgress?.progressPercentage !== undefined && latestProgress?.progressPercentage !== null) {
       progressPct = latestProgress.progressPercentage;
     }
-    if ((!todayAim || !todayAim.aims) && latestProgress?.notes && latestProgress.notes.trim() !== '') {
+    if ((!resolvedAim || !resolvedAim.aims) && latestProgress?.notes && latestProgress.notes.trim() !== '') {
       aimText = latestProgress.notes;
       completionStatus = 'Logged in Progress';
     }
@@ -421,9 +469,9 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         achievements: achievementText,
         progressPercentage: progressPct,
         completionStatus,
-        hasAimToday: !!todayAim,
-        hasProgressToday: todayProgresses.length > 0 && !!(latestProgress?.notes || latestProgress?.achievements),
-        updatesCount: todayProgresses.length
+        hasAimToday: !!resolvedAim,
+        hasProgressToday: (resolvedProgresses || []).length > 0 && !!(latestProgress?.notes || latestProgress?.achievements),
+        updatesCount: (resolvedProgresses || []).length
       },
       metrics: {
         activeSeconds: totalActiveSeconds,

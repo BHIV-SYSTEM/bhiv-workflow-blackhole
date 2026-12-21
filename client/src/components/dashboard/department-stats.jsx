@@ -105,14 +105,14 @@ export function DepartmentStats({ onDepartmentSelect }) {
 
   if (isLoading) {
     return (
-      <Card className="col-span-1 border-l-4 border-l-transparent hover:border-l-primary transition-all duration-300 shadow-xl hover:shadow-glow-primary">
-        <CardHeader>
-          <CardTitle className="font-heading">Department Progress</CardTitle>
+      <Card className="h-full flex flex-col bg-card border-border/70 shadow-sm">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base font-semibold">Department Progress</CardTitle>
           <CardDescription>Task distribution by department</CardDescription>
         </CardHeader>
-        <CardContent className="flex justify-center items-center py-10">
+        <CardContent className="flex-1 flex justify-center items-center py-10">
           <div className="flex flex-col items-center gap-2">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <Loader2 className="h-7 w-7 animate-spin text-primary" data-spinner="true" />
             <p className="text-sm text-muted-foreground">Loading chart...</p>
           </div>
         </CardContent>
@@ -122,13 +122,13 @@ export function DepartmentStats({ onDepartmentSelect }) {
 
   if (departments.length === 0) {
     return (
-      <Card className="col-span-1 border-l-4 border-l-transparent hover:border-l-primary transition-all duration-300 shadow-xl">
-        <CardHeader>
-          <CardTitle className="font-heading">Department Progress</CardTitle>
+      <Card className="h-full flex flex-col bg-card border-border/70 shadow-sm">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base font-semibold">Department Progress</CardTitle>
           <CardDescription>Task distribution by department</CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="text-center py-6 text-muted-foreground">
+        <CardContent className="flex-1 flex items-center justify-center">
+          <div className="text-center py-6 text-muted-foreground text-sm">
             <p>No department data available</p>
           </div>
         </CardContent>
@@ -137,63 +137,60 @@ export function DepartmentStats({ onDepartmentSelect }) {
   }
 
   return (
-    <Card className="col-span-1 border-l-4 border-l-transparent hover:border-l-primary transition-all duration-300 shadow-xl hover:shadow-glow-primary">
-      <CardHeader>
-        <CardTitle className="font-heading">Department Progress</CardTitle>
+    <Card className="h-full flex flex-col bg-card border-border/70 shadow-sm hover:shadow-md transition-shadow">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base font-semibold">Department Progress</CardTitle>
         <CardDescription>Click on a section to view department details</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex-1">
         {chartData.length > 0 ? (
-          <>
-            <div className="w-full h-[300px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={chartData}
-                    cx="50%"
-                    cy="45%"
-                    labelLine={false}
-                    label={renderCustomLabel}
-                    outerRadius={90}
-                    innerRadius={55}
-                    dataKey="value"
-                    onClick={handlePieClick}
-                    className="cursor-pointer focus:outline-none"
-                  >
-                    {chartData.map((entry, index) => (
-                      <Cell 
-                        key={`cell-${index}`} 
-                        fill={entry.color}
-                        stroke={activeIndex === index ? '#ffffff' : '#e5e7eb'}
-                        strokeWidth={activeIndex === index ? 3 : 1}
-                        className="transition-all duration-300 hover:opacity-80"
-                      />
-                    ))}
-                  </Pie>
-                  <Tooltip content={<CustomTooltip />} />
-                  <Legend 
-                    verticalAlign="bottom" 
-                    height={45}
-                    iconType="circle"
-                    formatter={(value) => {
-                      const dept = chartData.find(d => d.name === value)
-                      const percentage = dept && dept.value > 0 
-                        ? ((dept.completed / dept.value) * 100).toFixed(0) 
-                        : 0
-                      return `${value} (${percentage}%)`
-                    }}
-                    wrapperStyle={{
-                      fontSize: '10px',
-                      paddingTop: '5px',
-                      paddingBottom: '5px'
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-          </>
+          <div className="w-full h-[280px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={chartData}
+                  cx="50%"
+                  cy="44%"
+                  labelLine={false}
+                  label={renderCustomLabel}
+                  outerRadius={86}
+                  innerRadius={52}
+                  dataKey="value"
+                  onClick={handlePieClick}
+                  className="cursor-pointer focus:outline-none"
+                >
+                  {chartData.map((entry, index) => (
+                    <Cell 
+                      key={`cell-${index}`} 
+                      fill={entry.color}
+                      stroke={activeIndex === index ? 'hsl(var(--foreground))' : 'hsl(var(--card))'}
+                      strokeWidth={activeIndex === index ? 2.5 : 1.5}
+                      className="transition-opacity duration-200 hover:opacity-85"
+                    />
+                  ))}
+                </Pie>
+                <Tooltip content={<CustomTooltip />} />
+                <Legend 
+                  verticalAlign="bottom" 
+                  height={44}
+                  iconType="circle"
+                  formatter={(value) => {
+                    const dept = chartData.find(d => d.name === value)
+                    const percentage = dept && dept.value > 0 
+                      ? ((dept.completed / dept.value) * 100).toFixed(0) 
+                      : 0
+                    return `${value} (${percentage}%)`
+                  }}
+                  wrapperStyle={{
+                    fontSize: '11px',
+                    paddingTop: '4px',
+                  }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
         ) : (
-          <div className="text-center py-10 text-muted-foreground">
+          <div className="text-center py-10 text-muted-foreground text-sm">
             <p>No data to display</p>
           </div>
         )}

@@ -5,29 +5,35 @@
  * payload (latest_version, minimum_supported_version, update_available,
  * update_required, sha256, download_url). This manager:
  *
- *   1. keeps that decision in memory and pushes it to the renderer so the
- *      employee sees "Update available" / a blocking "Update required" prompt,
- *   2. downloads the installer on demand, verifies its sha256 against the
- *      hash the server published (a corrupted or tampered file is refused),
- *   3. runs the installer and restarts the agent.
+ *   1. notifies both the renderer UI and OS desktop notifications as soon as
+ *      a newer version is available ("Please update" / auto-updating),
+ *   2. automatically downloads the installer in the background when running as
+ *      a packaged Windows/desktop build (and on demand via Update Now),
+ *      verifies its SHA-256 against the server-published hash,
+ *   3. silently installs (/S) and restarts the updated agent automatically.
  *
  * Enforcement: when `update_required` is true the main process blocks
  * Start Day and stops active monitoring — the server also refuses ingest
  * with UPDATE_REQUIRED, so this is defense in depth, not the only gate.
  */
 
-const { app, ipcMain } = require('electron');
+const electron = require('electron');
+const app = electron && electron.app;
+const ipcMain = electron && electron.ipcMain;
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+
+const AUTO_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_AUTO_ATTEMPTS_PER_VERSION = 2;
 
 class UpdateManager {
   /**
    * @param {object|Function} apiServiceOrProvider ApiService instance, or a
    *   provider function returning the current instance (main.js creates the
    *   ApiService only at login, so a lazy provider keeps IPC usable always).
-   * @param {{notify?: Function}} options renderer push function
+   * @param {{notify?: Function, onUpdateAvailable?: Function, autoUpdate?: boolean, spawnFn?: Function}} options
    */
   constructor(apiServiceOrProvider, options = {}) {
     this._provider = typeof apiServiceOrProvider === 'function'
@@ -44,7 +50,17 @@ class UpdateManager {
       releaseNotes: ''
     };
     this.downloading = false;
+    this.autoUpdating = false;
+    this.statusPhase = 'idle'; // 'idle' | 'downloading' | 'verifying' | 'installing' | 'error'
+    this.lastError = null;
+    this.notifiedVersion = null;
+    this.attemptsByVersion = new Map();
     this.notify = options.notify || (() => {}); // (channel, payload) => renderer push
+    this.onUpdateAvailable = typeof options.onUpdateAvailable === 'function' ? options.onUpdateAvailable : null;
+    this._spawn = options.spawnFn || spawn;
+    this.autoUpdateEnabled = typeof options.autoUpdate === 'boolean'
+      ? options.autoUpdate
+      : Boolean((app && app.isPackaged) || process.env.AGENT_AUTO_UPDATE === 'true');
   }
 
   get apiService() {
@@ -55,6 +71,8 @@ class UpdateManager {
 
   /**
    * Fold a heartbeat's `update` payload into local state.
+   * Notifies once per version and triggers silent background auto-update
+   * when running as a packaged agent.
    * @returns {boolean} true when the visible state changed
    */
   handleHeartbeatRelease(release) {
@@ -71,11 +89,65 @@ class UpdateManager {
     const changed = JSON.stringify(next) !== JSON.stringify(this.state);
     this.state = next;
     if (changed) this.pushState();
+
+    if (next.updateAvailable && next.latestVersion) {
+      if (this.notifiedVersion !== next.latestVersion) {
+        this.notifiedVersion = next.latestVersion;
+        if (this.onUpdateAvailable) {
+          try {
+            this.onUpdateAvailable(this.getState(), release);
+          } catch (e) { /* best-effort OS notification */ }
+        }
+      }
+
+      if (this.shouldAutoUpdate(release)) {
+        this.scheduleAutoUpdate(next.latestVersion);
+      }
+    }
+
     return changed;
   }
 
+  shouldAutoUpdate(release) {
+    if (!this.autoUpdateEnabled) return false;
+    if (this.downloading) return false;
+    if (!release || release.update_available !== true) return false;
+    if (release.installer_available === false || !release.sha256) return false;
+    const ver = release.latest_version;
+    if (!ver) return false;
+
+    const record = this.attemptsByVersion.get(ver);
+    if (!record) return true;
+    if (record.count >= MAX_AUTO_ATTEMPTS_PER_VERSION) return false;
+    return Date.now() - record.lastAttemptAt >= AUTO_RETRY_COOLDOWN_MS;
+  }
+
+  scheduleAutoUpdate(version) {
+    const prev = this.attemptsByVersion.get(version) || { count: 0, lastAttemptAt: 0 };
+    this.attemptsByVersion.set(version, {
+      count: prev.count + 1,
+      lastAttemptAt: Date.now()
+    });
+    console.log(`🚀 [Agent] Auto-update queued for v${version} (attempt ${prev.count + 1}/${MAX_AUTO_ATTEMPTS_PER_VERSION})`);
+    // Defer slightly so heartbeat state + OS notification flush cleanly first.
+    setTimeout(() => {
+      if (!this.downloading && this.state.updateAvailable && this.state.latestVersion === version) {
+        this.downloadAndInstall({ silent: true, triggeredBy: 'auto' }).catch((err) => {
+          console.warn('[Agent] Background auto-update error:', err && err.message);
+        });
+      }
+    }, 800);
+  }
+
   getState() {
-    return { ...this.state, downloading: this.downloading };
+    return {
+      ...this.state,
+      downloading: this.downloading,
+      autoUpdating: this.autoUpdating,
+      statusPhase: this.statusPhase,
+      lastError: this.lastError,
+      autoUpdateEnabled: this.autoUpdateEnabled
+    };
   }
 
   pushState() {
@@ -96,19 +168,26 @@ class UpdateManager {
   /* -------------------------------------------------------------- install */
 
   /**
-   * Download → verify → run the installer.
+   * Download -> verify -> run the installer (silently + auto-relaunch on Windows when packaged).
+   * @param {{silent?: boolean, triggeredBy?: 'auto'|'manual'}} options
    * @returns {Promise<{success: boolean, error?: string}>}
    */
-  async downloadAndInstall() {
+  async downloadAndInstall(options = {}) {
     if (this.downloading) {
       return { success: false, error: 'An update download is already in progress' };
     }
+    const triggeredBy = options.triggeredBy === 'auto' ? 'auto' : 'manual';
+    const preferSilent = options.silent !== false && Boolean(app && app.isPackaged) && process.platform === 'win32';
+
     this.downloading = true;
+    this.autoUpdating = triggeredBy === 'auto';
+    this.statusPhase = 'downloading';
+    this.lastError = null;
     this.pushState();
 
     try {
       if (!this.apiService) {
-        return { success: false, error: 'Agent is not signed in yet' };
+        throw new Error('Agent is not signed in yet');
       }
       // Prefer the release payload from the heartbeat (it is what the server
       // used to decide update_required); fall back to /installer/info.
@@ -116,18 +195,21 @@ class UpdateManager {
       if (!release || !release.sha256) {
         release = await this.apiService.fetchInstallerInfo();
         if (!release || !release.available) {
-          return { success: false, error: 'No installer is available on the server yet' };
+          throw new Error('No installer is available on the server yet');
         }
       }
       if (!release.sha256) {
-        return { success: false, error: 'Server did not publish a checksum for the installer' };
+        throw new Error('Server did not publish a checksum for the installer');
       }
 
-      console.log(`⬇️  [Agent] Downloading installer v${release.latest_version || '?'}...`);
+      console.log(`⬇️  [Agent] Downloading installer v${release.latest_version || release.version || '?'} (${triggeredBy})...`);
       const download = await this.apiService.downloadInstaller();
       if (!download.success || !download.data) {
-        return { success: false, error: download.error || 'Installer download failed' };
+        throw new Error(download.error || 'Installer download failed');
       }
+
+      this.statusPhase = 'verifying';
+      this.pushState();
 
       // sha256 verification — refuse to run anything that does not match the
       // hash the server published (tamper/corruption guard).
@@ -136,41 +218,67 @@ class UpdateManager {
       const expected = String(release.sha256).toUpperCase();
       if (actual !== expected) {
         console.error(`❌ [Agent] Installer checksum mismatch (expected ${expected}, got ${actual})`);
-        return {
-          success: false,
-          error: 'Installer verification failed: checksum mismatch. The download was discarded.'
-        };
+        throw new Error('Installer verification failed: checksum mismatch. The download was discarded.');
       }
 
+      const targetVersion = release.latest_version || release.version || 'update';
       const fileName = release.file_name ||
-        `Employee Activity Agent Setup ${release.latest_version || 'update'}.exe`;
-      const target = path.join(app.getPath('temp'), fileName);
+        release.fileName ||
+        `Employee Activity Agent Setup ${targetVersion}.exe`;
+      const tempDir = (app && typeof app.getPath === 'function') ? app.getPath('temp') : require('os').tmpdir();
+      const target = path.join(tempDir, fileName);
       fs.writeFileSync(target, buffer);
-      console.log(`✅ [Agent] Installer verified (sha256 ok) → ${target}`);
+      console.log(`✅ [Agent] Installer verified (sha256 ok) -> ${target}`);
 
-      // Launch the installer detached, then quit so it can replace our files.
-      const child = spawn(target, [], { detached: true, stdio: 'ignore' });
-      child.unref();
-
-      setTimeout(() => {
-        try { app.quit(); } catch (e) { /* ignore */ }
-      }, 1500);
-
-      return { success: true, path: target };
-    } catch (error) {
-      console.error('[Agent] Update failed:', error);
-      return { success: false, error: error.message || 'Update failed' };
-    } finally {
-      this.downloading = false;
+      this.statusPhase = 'installing';
       this.pushState();
+
+      if (preferSilent) {
+        // Silent NSIS install (/S) + automatic relaunch of the updated app executable.
+        const escapedInstaller = target.replace(/'/g, "''");
+        const escapedExe = process.execPath.replace(/'/g, "''");
+        const psScript = `Start-Sleep -Milliseconds 1200; Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/S' -Wait; Start-Process -FilePath '${escapedExe}'`;
+        const child = this._spawn('powershell.exe', [
+          '-NoProfile',
+          '-WindowStyle', 'Hidden',
+          '-ExecutionPolicy', 'Bypass',
+          '-Command',
+          psScript
+        ], { detached: true, stdio: 'ignore', windowsHide: true });
+        if (child && typeof child.unref === 'function') child.unref();
+
+        setTimeout(() => {
+          try { if (app) app.quit(); } catch (e) { /* ignore */ }
+        }, 450);
+      } else {
+        // Interactive installer (dev build or non-Windows): launch detached, then quit.
+        const child = this._spawn(target, [], { detached: true, stdio: 'ignore' });
+        if (child && typeof child.unref === 'function') child.unref();
+
+        setTimeout(() => {
+          try { if (app) app.quit(); } catch (e) { /* ignore */ }
+        }, 1200);
+      }
+
+      return { success: true, path: target, silent: preferSilent };
+    } catch (error) {
+      const msg = error.message || 'Update failed';
+      console.error('[Agent] Update failed:', msg);
+      this.statusPhase = 'error';
+      this.lastError = msg;
+      this.downloading = false;
+      this.autoUpdating = false;
+      this.pushState();
+      return { success: false, error: msg };
     }
   }
 
   /* ------------------------------------------------------------------ ipc */
 
   registerIpc() {
+    if (!ipcMain) return;
     ipcMain.handle('get-update-status', () => this.getState());
-    ipcMain.handle('run-agent-update', () => this.downloadAndInstall());
+    ipcMain.handle('run-agent-update', () => this.downloadAndInstall({ silent: true, triggeredBy: 'manual' }));
   }
 }
 

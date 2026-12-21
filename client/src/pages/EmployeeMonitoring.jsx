@@ -61,10 +61,21 @@ export function EmployeeMonitoring() {
 
   // Navigation & Filter States
   const [statusTab, setStatusTab] = useState('active'); // 'active' | 'exited' | 'all'
-  const [viewMode, setViewMode] = useState('live'); // 'live' | 'daily' | 'monthly' | 'legacy' | 'screenshots' | ...
+  const [viewMode, setViewMode] = useState('live'); // 'live' | 'daily' | 'monthly' | 'legacy' | ...
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set(['live']));
   const [searchQuery, setSearchQuery] = useState('');
   const [filterDepartment, setFilterDepartment] = useState('all');
   const [departments, setDepartments] = useState([]);
+
+  const handleTabChange = useCallback((nextTab) => {
+    setViewMode(nextTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(nextTab)) return prev;
+      const next = new Set(prev);
+      next.add(nextTab);
+      return next;
+    });
+  }, []);
 
   // Live Summary State with cached counts/employees so the dropdown is never
   // blank while the first (slow) team-summary request is in flight or fails.
@@ -100,24 +111,25 @@ export function EmployeeMonitoring() {
       employees: []
     };
   });
-  const [loadingTeamSummary, setLoadingTeamSummary] = useState(true);
+  const [loadingTeamSummary, setLoadingTeamSummary] = useState(() => !(teamSummaryData.employees && teamSummaryData.employees.length > 0));
   const [summaryError, setSummaryError] = useState(null);
   const [reloadSummaryKey, setReloadSummaryKey] = useState(0);
 
   // Identity-only fallback list. The team-summary request computes a full day
   // score for every employee and can time out; this lightweight list keeps the
-  // employee selector populated even when that happens.
+  // employee selector and status tab counts populated immediately.
   const [employeeList, setEmployeeList] = useState([]);
-
-  // Debounce search so typing doesn't fire a team-summary request per keystroke
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 350);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  const [employeeListCounts, setEmployeeListCounts] = useState(() => {
+    try {
+      const cached = sessionStorage.getItem('niyantran_monitoring_counts');
+      if (cached) return JSON.parse(cached);
+    } catch (e) {}
+    return null;
+  });
 
   const summaryControllerRef = useRef(null);
   const summaryInFlightRef = useRef(false);
+  const summaryCacheByFilterRef = useRef(new Map());
   // sessionStorage mirror of the summary — written at most once a minute (and
   // always on user-driven loads) instead of on every 15 s background tick.
   // The cache only serves first paint after navigation; React state is the
@@ -152,18 +164,136 @@ export function EmployeeMonitoring() {
   useEffect(() => {
     fetchDepartments();
     fetchEmployeeList();
+
+    // Warm up the most frequently opened lazy tab chunks in the background
+    // so switching to Daily View, Monthly View, or Reports never blocks on chunk fetch.
+    const prefetch = () => {
+      import('@/components/monitoring/DailyMonitoringView');
+      import('@/components/monitoring/MonthlyMonitoringView');
+      import('@/components/monitoring/ReportsGenerator');
+      import('@/components/attendance/LiveLocationPanel');
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(prefetch, { timeout: 2500 });
+      return () => window.cancelIdleCallback(idleId);
+    }
+    const timer = setTimeout(prefetch, 1200);
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
-    fetchTeamSummary();
-  }, [statusTab, filterDepartment, debouncedSearch, reloadSummaryKey]);
+    const filterKey = `${statusTab}|${filterDepartment}`;
+    const cached = summaryCacheByFilterRef.current.get(filterKey);
+    if (cached) {
+      setTeamSummaryData(cached);
+      setLoadingTeamSummary(false);
+      fetchTeamSummary(true);
+      return;
+    }
+
+    // Derive Exited and All tab payloads client-side in 0ms whenever possible
+    // so switching Active <-> Exited <-> All never blocks on a slow network trip.
+    const deptFilteredList = employeeList.filter(
+      (emp) => filterDepartment === 'all' || String(emp.departmentId || '') === String(filterDepartment)
+    );
+    const toExitedRow = (emp) => ({
+      _id: emp._id,
+      name: emp.name,
+      email: emp.email,
+      department: emp.department || 'General',
+      stillExist: 0,
+      currentStatus: 'Exited',
+      hasStartedDay: false,
+      startDayTime: null,
+      productivityScore: 0,
+      dayProductivity: { score: 0, zone: 'none' },
+      activeHours: '0h 0m',
+      activeSeconds: 0,
+      idleTime: '0m',
+      idleSeconds: 0,
+      keystrokesToday: 0,
+      mouseActivity: 0,
+      currentActivity: {
+        appName: 'Account Inactive (Exited)',
+        windowTitle: 'Exited'
+      },
+      productivityEfficiency: 'Exited',
+      lastActiveTimestamp: null
+    });
+
+    if (statusTab === 'exited' && deptFilteredList.length > 0 && reloadSummaryKey === 0) {
+      const exitedRows = deptFilteredList.filter((e) => e.stillExist === 0).map(toExitedRow);
+      const derivedPayload = {
+        counts: employeeListCounts || teamSummaryData.counts || {},
+        summary: {
+          totalEmployees: exitedRows.length,
+          activeCount: 0,
+          idleCount: 0,
+          disconnectedCount: 0,
+          awayCount: exitedRows.length,
+          avgTeamProductivity: 0,
+          avgDayProductivity: 0
+        },
+        employees: exitedRows
+      };
+      summaryCacheByFilterRef.current.set(filterKey, derivedPayload);
+      setTeamSummaryData(derivedPayload);
+      setLoadingTeamSummary(false);
+      return;
+    }
+
+    if (statusTab === 'all' && reloadSummaryKey === 0) {
+      const activeCached = summaryCacheByFilterRef.current.get(`active|${filterDepartment}`);
+      if (activeCached && deptFilteredList.length > 0) {
+        const exitedRows = deptFilteredList.filter((e) => e.stillExist === 0).map(toExitedRow);
+        const activeEmps = activeCached.employees || [];
+        const combinedEmps = [...activeEmps, ...exitedRows];
+        const activeSummary = activeCached.summary || {};
+        const derivedPayload = {
+          counts: activeCached.counts || employeeListCounts || {},
+          summary: {
+            ...activeSummary,
+            totalEmployees: combinedEmps.length,
+            awayCount: (activeSummary.awayCount || 0) + exitedRows.length
+          },
+          employees: combinedEmps
+        };
+        summaryCacheByFilterRef.current.set(filterKey, derivedPayload);
+        setTeamSummaryData(derivedPayload);
+        setLoadingTeamSummary(false);
+        return;
+      }
+    }
+
+    if (statusTab === 'active' && reloadSummaryKey === 0) {
+      const allCached = summaryCacheByFilterRef.current.get(`all|${filterDepartment}`);
+      if (allCached && Array.isArray(allCached.employees)) {
+        const activeRows = allCached.employees.filter((e) => e.stillExist !== 0);
+        const derivedPayload = {
+          counts: allCached.counts || employeeListCounts || {},
+          summary: {
+            ...(allCached.summary || {}),
+            totalEmployees: activeRows.length
+          },
+          employees: activeRows
+        };
+        summaryCacheByFilterRef.current.set(filterKey, derivedPayload);
+        setTeamSummaryData(derivedPayload);
+        setLoadingTeamSummary(false);
+        fetchTeamSummary(true);
+        return;
+      }
+    }
+
+    fetchTeamSummary(false);
+  }, [statusTab, filterDepartment, reloadSummaryKey]);
 
   useEffect(() => {
     // Auto-refresh real-time summary every 15 seconds when on live view mode.
     // Paused while the window is hidden (no requests, no renders, no battery
     // burn for a background tab) and resumed on refocus; an in-flight request
     // also skips overlapping background refreshes inside fetchTeamSummary.
-    if (viewMode !== 'live' || debouncedSearch) return undefined;
+    if (viewMode !== 'live') return undefined;
     let interval = null;
     const start = () => {
       if (!interval) interval = setInterval(() => fetchTeamSummary(true), 15000);
@@ -185,7 +315,7 @@ export function EmployeeMonitoring() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, statusTab, filterDepartment, debouncedSearch]);
+  }, [viewMode, statusTab, filterDepartment]);
 
   const fetchEmployeeList = async () => {
     try {
@@ -199,6 +329,12 @@ export function EmployeeMonitoring() {
       });
       if (response.data?.success && Array.isArray(response.data.employees)) {
         setEmployeeList(response.data.employees);
+        if (response.data.counts) {
+          setEmployeeListCounts(response.data.counts);
+          try {
+            sessionStorage.setItem('niyantran_monitoring_counts', JSON.stringify(response.data.counts));
+          } catch (e) {}
+        }
       }
     } catch (error) {
       console.error('Error fetching monitoring employee list:', error);
@@ -212,7 +348,7 @@ export function EmployeeMonitoring() {
     if (summaryInFlightRef.current && isBackgroundRefresh) return;
     if (isBackgroundRefresh && document.visibilityState === 'hidden') return;
 
-    if (!isBackgroundRefresh) {
+    if (!isBackgroundRefresh && teamSummaryData.employees.length === 0) {
       setLoadingTeamSummary(true);
     }
     // Only a user-driven change supersedes an in-flight request.
@@ -235,7 +371,7 @@ export function EmployeeMonitoring() {
         signal: controller.signal,
         timeout: 60000
       };
-      const url = `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${filterDepartment}&search=${encodeURIComponent(debouncedSearch)}`;
+      const url = `${API_URL}/monitoring/team-summary?statusTab=${statusTab}&department=${filterDepartment}`;
 
       let response;
       try {
@@ -279,11 +415,13 @@ export function EmployeeMonitoring() {
           }
         } catch (e) {}
 
-        setTeamSummaryData({
+        const nextSummaryPayload = {
           counts,
           summary: response.data.summary || {},
           employees: fetchedEmployees
-        });
+        };
+        summaryCacheByFilterRef.current.set(`${statusTab}|${filterDepartment}`, nextSummaryPayload);
+        setTeamSummaryData(nextSummaryPayload);
 
         // Keep unified selected employee synced with fetched list
         if (fetchedEmployees.length > 0) {
@@ -404,12 +542,18 @@ export function EmployeeMonitoring() {
 
   // Filter and sort employees client-side for unified search & selector.
   // When team-summary fails or is still loading, fall back to the lightweight
-  // employee list so the dropdown is never empty just because telemetry is slow.
+  // employee list scoped to statusTab & department so counts/dropdowns are never wrong.
   const filteredEmployeesList = useMemo(() => {
     const q = searchQuery.toLowerCase();
+    const fallbackList = employeeList.filter((emp) => {
+      if (statusTab === 'active' && emp.stillExist !== 1) return false;
+      if (statusTab === 'exited' && emp.stillExist !== 0) return false;
+      if (filterDepartment !== 'all' && String(emp.departmentId || '') !== String(filterDepartment)) return false;
+      return true;
+    });
     const source = teamSummaryData.employees.length > 0
       ? teamSummaryData.employees
-      : employeeList;
+      : fallbackList;
     const list = source.filter((emp) => {
       const matchesSearch =
         (emp.name || '').toLowerCase().includes(q) ||
@@ -428,7 +572,7 @@ export function EmployeeMonitoring() {
 
       return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
     });
-  }, [teamSummaryData.employees, employeeList, searchQuery]);
+  }, [teamSummaryData.employees, employeeList, searchQuery, statusTab, filterDepartment]);
 
   // Filter counts from global backend counts if available
   const visibleTeamEmployees = useMemo(() => {
@@ -439,22 +583,25 @@ export function EmployeeMonitoring() {
     return match.length > 0 ? match : filteredEmployeesList;
   }, [filteredEmployeesList, selectedEmployeeFilter]);
 
-  const hasLoadedCounts = teamSummaryData.counts && typeof teamSummaryData.counts.activeCount === 'number';
-  const activeCount = teamSummaryData.counts?.activeCount ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.filter((e) => e.stillExist === 1).length : null);
-  const exitedCount = teamSummaryData.counts?.exitedCount ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.filter((e) => e.stillExist === 0).length : null);
-  const totalCount = teamSummaryData.counts?.totalEmployees ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.length : null);
+  const deptScopedList = useMemo(() => {
+    if (filterDepartment === 'all') return employeeList;
+    return employeeList.filter((e) => String(e.departmentId || '') === String(filterDepartment));
+  }, [employeeList, filterDepartment]);
+
+  const activeCount = teamSummaryData.counts?.activeCount
+    ?? (filterDepartment === 'all' ? employeeListCounts?.activeCount : undefined)
+    ?? (deptScopedList.length > 0 ? deptScopedList.filter((e) => e.stillExist === 1).length : null)
+    ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.filter((e) => e.stillExist === 1).length : null);
+  const exitedCount = teamSummaryData.counts?.exitedCount
+    ?? (filterDepartment === 'all' ? employeeListCounts?.exitedCount : undefined)
+    ?? (deptScopedList.length > 0 ? deptScopedList.filter((e) => e.stillExist === 0).length : null)
+    ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.filter((e) => e.stillExist === 0).length : null);
+  const totalCount = teamSummaryData.counts?.totalEmployees
+    ?? (filterDepartment === 'all' ? employeeListCounts?.totalEmployees : undefined)
+    ?? (deptScopedList.length > 0 ? deptScopedList.length : null)
+    ?? (teamSummaryData.employees.length > 0 ? teamSummaryData.employees.length : null);
 
   return (
-    <React.Suspense
-      fallback={
-        <div className="min-h-screen bg-background p-4 sm:p-6">
-          <div className="flex items-center justify-center gap-3 py-24 text-sm text-muted-foreground">
-            <RefreshCw className="h-4 w-4 animate-spin" />
-            Loading view…
-          </div>
-        </div>
-      }
-    >
     <div className="min-h-screen bg-background p-4 sm:p-6 space-y-6">
       {/* ========== PAGE HEADER ========== */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-6">
@@ -477,69 +624,87 @@ export function EmployeeMonitoring() {
             onClick={() => fetchTeamSummary()}
             className="flex items-center gap-2 font-semibold"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingTeamSummary ? 'animate-spin' : ''}`} />
+            <RefreshCw data-spinner="true" className={`h-4 w-4 ${loadingTeamSummary ? 'animate-spin' : ''}`} />
             Refresh Telemetry
           </Button>
         </div>
       </div>
 
       {/* ========== SECTION 1: USER STATUS FILTER TABS & SEARCH BAR ========== */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-card p-4 rounded-2xl border border-border shadow-sm">
+      <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-3.5 bg-card p-4 rounded-2xl border border-border shadow-sm">
         {/* User Status Tabs: Active | Exited | All */}
         <div className="flex items-center gap-2 flex-wrap">
           <Button
             variant="ghost"
             onClick={() => setStatusTab('active')}
-            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-10 px-4 flex items-center gap-2 ${
+            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-9 px-3.5 flex items-center gap-2 whitespace-nowrap ${
               statusTab === 'active'
-                ? 'bg-emerald-600 text-white font-extrabold shadow-lg shadow-emerald-950/50 ring-2 ring-emerald-400 border border-emerald-400'
-                : 'bg-zinc-900/80 text-emerald-400 hover:bg-emerald-950/60 border border-emerald-900/50'
+                ? 'bg-emerald-600 text-white font-bold shadow-md shadow-emerald-600/20 ring-2 ring-emerald-500/30 border border-emerald-500 hover:bg-emerald-600 hover:text-white'
+                : 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 hover:text-emerald-800 border border-emerald-500/25 dark:bg-zinc-900/80 dark:text-emerald-400 dark:hover:bg-emerald-950/60 dark:border-emerald-900/50'
             }`}
           >
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
             Active Users {activeCount !== null ? `(${activeCount})` : (loadingTeamSummary ? '(...)' : '(0)')}
           </Button>
 
           <Button
             variant="ghost"
             onClick={() => setStatusTab('exited')}
-            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-10 px-4 flex items-center gap-2 ${
+            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-9 px-3.5 flex items-center gap-2 whitespace-nowrap ${
               statusTab === 'exited'
-                ? 'bg-rose-600 text-white font-extrabold shadow-lg shadow-rose-950/50 ring-2 ring-rose-400 border border-rose-400'
-                : 'bg-zinc-900/80 text-rose-400 hover:bg-rose-950/60 border border-rose-900/50'
+                ? 'bg-rose-600 text-white font-bold shadow-md shadow-rose-600/20 ring-2 ring-rose-500/30 border border-rose-500 hover:bg-rose-600 hover:text-white'
+                : 'bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 hover:text-rose-800 border border-rose-500/25 dark:bg-zinc-900/80 dark:text-rose-400 dark:hover:bg-rose-950/60 dark:border-rose-900/50'
             }`}
           >
-            <span className="h-2 w-2 rounded-full bg-rose-400"></span>
+            <span className="h-2 w-2 rounded-full bg-rose-500"></span>
             Exited Users {exitedCount !== null ? `(${exitedCount})` : (loadingTeamSummary ? '(...)' : '(0)')}
           </Button>
 
           <Button
             variant="ghost"
             onClick={() => setStatusTab('all')}
-            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-10 px-4 flex items-center gap-2 ${
+            className={`font-bold text-xs sm:text-sm rounded-xl transition-all h-9 px-3.5 flex items-center gap-2 whitespace-nowrap ${
               statusTab === 'all'
-                ? 'bg-blue-600 text-white font-extrabold shadow-lg shadow-blue-950/50 ring-2 ring-blue-400 border border-blue-400'
-                : 'bg-zinc-900/80 text-blue-400 hover:bg-blue-950/60 border border-blue-900/50'
+                ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/20 ring-2 ring-blue-500/30 border border-blue-500 hover:bg-blue-600 hover:text-white'
+                : 'bg-blue-500/10 text-blue-700 hover:bg-blue-500/20 hover:text-blue-800 border border-blue-500/25 dark:bg-zinc-900/80 dark:text-blue-400 dark:hover:bg-blue-950/60 dark:border-blue-900/50'
             }`}
           >
-            <span className="h-2 w-2 rounded-full bg-blue-400"></span>
+            <span className="h-2 w-2 rounded-full bg-blue-500"></span>
             All Users {totalCount !== null ? `(${totalCount})` : (loadingTeamSummary ? '(...)' : '(0)')}
           </Button>
         </div>
 
-        {/* Filters: Prominent Search Input & Department Dropdown */}
-        <div className="flex items-center gap-3 flex-wrap w-full lg:w-auto">
-          {/* Search Box */}
-          <div className="relative flex-1 sm:w-72 min-w-[240px]">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        {/* Filters: Search Input, Department Dropdown & Employee Selector */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full 2xl:w-auto">
+          {/* Search Box (autofill-suppressed so browser doesn't pop saved emails over filters) */}
+          <div className="relative flex-1 2xl:w-72 min-w-[220px]">
+            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
             <Input
-              placeholder="Search by employee name or email..."
+              type="text"
+              role="searchbox"
+              name="monitoring-employee-filter"
+              autoComplete="off"
+              aria-autocomplete="none"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
+              readOnly
+              onFocus={(e) => {
+                e.currentTarget.readOnly = false;
+              }}
+              onBlur={(e) => {
+                if (!e.currentTarget.value) {
+                  e.currentTarget.readOnly = true;
+                }
+              }}
+              placeholder="Filter employees by name or contact..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 pr-8 h-10 text-xs sm:text-sm bg-background border-border rounded-xl focus-visible:ring-2 focus-visible:ring-primary"
+              className="pl-9 pr-8 h-9 text-xs sm:text-sm bg-background border-border rounded-xl focus-visible:ring-2 focus-visible:ring-primary"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery('')}
                 className="absolute right-2.5 top-1/2 transform -translate-y-1/2 text-xs text-muted-foreground hover:text-foreground font-bold p-1"
               >
@@ -550,7 +715,7 @@ export function EmployeeMonitoring() {
 
           {/* Department Filter */}
           <Select value={filterDepartment} onValueChange={setFilterDepartment}>
-            <SelectTrigger className="w-full sm:w-44 h-10 text-xs sm:text-sm bg-background border-border rounded-xl">
+            <SelectTrigger className="w-full sm:w-44 h-9 text-xs sm:text-sm bg-background border-border rounded-xl shrink-0">
               <SelectValue placeholder="All Departments" />
             </SelectTrigger>
             <SelectContent>
@@ -577,7 +742,7 @@ export function EmployeeMonitoring() {
               }
             }}
           >
-            <SelectTrigger className="w-full sm:w-56 h-10 text-xs sm:text-sm bg-background border-border rounded-xl font-medium">
+            <SelectTrigger className="w-full sm:w-52 h-9 text-xs sm:text-sm bg-background border-border rounded-xl font-medium shrink-0">
               <SelectValue placeholder={loadingTeamSummary && filteredEmployeesList.length === 0 ? 'Loading employees…' : 'All Employees'} />
             </SelectTrigger>
             <SelectContent className="max-h-72">
@@ -613,294 +778,262 @@ export function EmployeeMonitoring() {
         </div>
       )}
 
-      <Tabs value={viewMode} onValueChange={setViewMode} className="w-full">
-        <TabsList className="h-auto p-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl shadow-inner">
-          <TabsTrigger
-            value="live"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <LayoutDashboard className="h-4 w-4" />
-            Live Team Overview
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="live-location"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <MapPin className="h-4 w-4" />
-            Live Location
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="daily"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <CalendarIcon className="h-4 w-4" />
-            Daily View
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="monthly"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <TrendingUp className="h-4 w-4" />
-            Monthly View
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="legacy"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Activity className="h-4 w-4" />
-            Single Dashboard View
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="alerts"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Alerts
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="missed-progress"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-amber-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-amber-900/40 data-[state=active]:border data-[state=active]:border-amber-400 ring-2 ring-transparent data-[state=active]:ring-amber-500/30"
-          >
-            <Clock className="h-3.5 w-3.5" />
-            Missed Progress
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="ai-insights"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Brain className="h-3.5 w-3.5" />
-            AI Insights
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="production"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Production
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="trinetra"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-indigo-900/40 data-[state=active]:border data-[state=active]:border-indigo-400 ring-2 ring-transparent data-[state=active]:ring-indigo-500/30"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            TRINETRA AI
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="reports"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Reports
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="whitelist"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            Whitelist
-          </TabsTrigger>
-
-          <TabsTrigger
-            value="bulk"
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition-all text-zinc-400 hover:text-white bg-transparent data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:shadow-blue-900/40 data-[state=active]:border data-[state=active]:border-blue-400 ring-2 ring-transparent data-[state=active]:ring-blue-500/30"
-          >
-            <Users className="h-3.5 w-3.5" />
-            Bulk
-          </TabsTrigger>
+      <Tabs value={viewMode} onValueChange={handleTabChange} className="w-full">
+        <TabsList className="w-full justify-start h-auto p-1.5 bg-card dark:bg-zinc-950/90 border border-border dark:border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl shadow-sm">
+          {[
+            { value: 'live', label: 'Live Team Overview', icon: LayoutDashboard, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'live-location', label: 'Live Location', icon: MapPin, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'daily', label: 'Daily View', icon: CalendarIcon, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'monthly', label: 'Monthly View', icon: TrendingUp, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'legacy', label: 'Single Dashboard View', icon: Activity, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'alerts', label: 'Alerts', icon: AlertTriangle, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'missed-progress', label: 'Missed Progress', icon: Clock, activeClass: 'data-[state=active]:bg-amber-600 data-[state=active]:shadow-amber-600/25 data-[state=active]:border-amber-500' },
+            { value: 'ai-insights', label: 'AI Insights', icon: Brain, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'production', label: 'Production', icon: Zap, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'trinetra', label: 'TRINETRA AI', icon: Eye, activeClass: 'data-[state=active]:bg-indigo-600 data-[state=active]:shadow-indigo-600/25 data-[state=active]:border-indigo-500' },
+            { value: 'reports', label: 'Reports', icon: Download, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'whitelist', label: 'Whitelist', icon: Globe, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+            { value: 'bulk', label: 'Bulk', icon: Users, activeClass: 'data-[state=active]:bg-blue-600 data-[state=active]:shadow-blue-600/25 data-[state=active]:border-blue-500' },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <TabsTrigger
+                key={tab.value}
+                value={tab.value}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all text-muted-foreground hover:text-foreground hover:bg-muted/70 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-900/60 bg-transparent border border-transparent data-[state=active]:text-white data-[state=active]:font-bold data-[state=active]:shadow-md ${tab.activeClass}`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </TabsTrigger>
+            );
+          })}
         </TabsList>
 
         {/* ========== VIEW CONTENT CONTAINERS ========== */}
-
-        {/* 1. LIVE TEAM OVERVIEW GRID (EVERY EMPLOYEE TOGETHER ON A SINGLE DASHBOARD) */}
-        <TabsContent value="live" className="mt-6">
-          <TeamOverviewGrid
-            employees={visibleTeamEmployees}
-            summary={teamSummaryData.summary}
-            loading={loadingTeamSummary}
-            onSelectEmployee={handleSelectDetailEmployee}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            departmentFilter={filterDepartment}
-            onDepartmentChange={setFilterDepartment}
-            departments={departments}
-          />
-        </TabsContent>
-
-        <TabsContent value="live-location" className="mt-6">
-          <LiveLocationPanel selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter} />
-        </TabsContent>
-
-        {/* 2. DAILY VIEW */}
-        <TabsContent value="daily" className="mt-6">
-          <DailyMonitoringView
-            onSelectEmployee={handleSelectDetailEmployee}
-            departmentFilter={filterDepartment}
-            statusTab={statusTab}
-            searchQuery={searchQuery}
-            selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
-            hideLocalSearch={true}
-          />
-        </TabsContent>
-
-        {/* 3. MONTHLY VIEW */}
-        <TabsContent value="monthly" className="mt-6">
-          <MonthlyMonitoringView
-            onSelectEmployee={(emp) => {
-              selectUnifiedEmployee(emp);
-              setDetailEmployee(emp);
-            }}
-            departmentFilter={filterDepartment}
-            statusTab={statusTab}
-            searchQuery={searchQuery}
-            selectedEmployee={selectedEmployee || filteredEmployeesList[0]}
-            employees={filteredEmployeesList}
-            hideLocalEmployeePicker={true}
-          />
-        </TabsContent>
-
-        {/* 4. SINGLE DASHBOARD VIEW */}
-        <TabsContent value="legacy" className="mt-6">
-          <div className="flex flex-col lg:flex-row gap-6 items-start">
-            <div className="w-full lg:w-72 flex-shrink-0 space-y-4">
-              {/* Start/Stop Monitoring Controls for Selected Employee */}
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base font-bold">
-                    {selectedEmployee ? `Monitoring · ${selectedEmployee.name}` : 'Monitoring Control'}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
-                    <span className="text-xs font-medium">Intelligent Mode</span>
-                    <Switch checked={intelligentMode} onCheckedChange={setIntelligentMode} />
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      onClick={handleStartMonitoring}
-                      disabled={actionLoading || !selectedEmployee}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs"
-                    >
-                      <Play className="h-3.5 w-3.5 mr-1" /> Start
-                    </Button>
-                    <Button
-                      onClick={handleStopMonitoring}
-                      disabled={actionLoading || !selectedEmployee}
-                      variant="destructive"
-                      className="flex-1 font-semibold text-xs"
-                    >
-                      <Square className="h-3.5 w-3.5 mr-1" /> Stop
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
+        {/* Keep Suspense scoped to tab panels (never wrapping the page header/tabs)
+            and keep visited tabs mounted so switching views is instantaneous. */}
+        <React.Suspense
+          fallback={
+            <div className="mt-6 flex items-center justify-center gap-3 py-16 rounded-2xl border border-border bg-card text-sm text-muted-foreground">
+              <RefreshCw data-spinner="true" className="h-4 w-4 animate-spin" />
+              Loading panel…
             </div>
-
-            <div className="flex-1 min-w-0 w-full">
-              {(selectedEmployee || filteredEmployeesList[0]) ? (
-                <MonitoringDashboard
-                  employee={selectedEmployee || filteredEmployeesList[0]}
-                  monitoringStatus={monitoringStatus}
-                />
-              ) : (
-                <Card className="p-12 text-center">
-                  <p className="text-muted-foreground">
-                    {loadingTeamSummary ? 'Loading employees...' : 'No employees found. Select an employee from the top bar above.'}
-                  </p>
-                </Card>
-              )}
+          }
+        >
+          {/* 1. LIVE TEAM OVERVIEW GRID */}
+          {visitedTabs.has('live') && (
+            <div role="tabpanel" className={viewMode === 'live' ? 'mt-6' : 'hidden'}>
+              <TeamOverviewGrid
+                employees={visibleTeamEmployees}
+                summary={teamSummaryData.summary}
+                loading={loadingTeamSummary}
+                onSelectEmployee={handleSelectDetailEmployee}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                departmentFilter={filterDepartment}
+                onDepartmentChange={setFilterDepartment}
+                departments={departments}
+              />
             </div>
-          </div>
-        </TabsContent>
+          )}
 
-        {/* OTHER SUB-TABS */}
-        <TabsContent value="alerts" className="mt-6">
-          <AlertsPanel employee={selectedEmployee || filteredEmployeesList[0]} />
-        </TabsContent>
+          {visitedTabs.has('live-location') && (
+            <div role="tabpanel" className={viewMode === 'live-location' ? 'mt-6' : 'hidden'}>
+              <LiveLocationPanel
+                selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
+                isActive={viewMode === 'live-location'}
+              />
+            </div>
+          )}
 
-        <TabsContent value="missed-progress" className="mt-6">
-          <MissedProgressReasonsPanel
-            selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
-            searchQuery={searchQuery}
-            departmentFilter={filterDepartment}
-            statusTab={statusTab}
-          />
-        </TabsContent>
+          {/* 2. DAILY VIEW */}
+          {visitedTabs.has('daily') && (
+            <div role="tabpanel" className={viewMode === 'daily' ? 'mt-6' : 'hidden'}>
+              <DailyMonitoringView
+                onSelectEmployee={handleSelectDetailEmployee}
+                departmentFilter={filterDepartment}
+                statusTab={statusTab}
+                searchQuery={searchQuery}
+                selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
+                hideLocalSearch={true}
+              />
+            </div>
+          )}
 
-        <TabsContent value="activity" className="mt-6">
-          <ActivityChart employee={selectedEmployee || filteredEmployeesList[0]} />
-        </TabsContent>
+          {/* 3. MONTHLY VIEW */}
+          {visitedTabs.has('monthly') && (
+            <div role="tabpanel" className={viewMode === 'monthly' ? 'mt-6' : 'hidden'}>
+              <MonthlyMonitoringView
+                onSelectEmployee={(emp) => {
+                  selectUnifiedEmployee(emp);
+                  setDetailEmployee(emp);
+                }}
+                departmentFilter={filterDepartment}
+                statusTab={statusTab}
+                searchQuery={searchQuery}
+                selectedEmployee={selectedEmployee || filteredEmployeesList[0]}
+                employees={filteredEmployeesList}
+                hideLocalEmployeePicker={true}
+              />
+            </div>
+          )}
 
-        <TabsContent value="ai-insights" className="mt-6">
-          <AIInsightsPanel
-            employee={selectedEmployee || filteredEmployeesList[0]}
-            allEmployees={filteredEmployeesList}
-            onSelectEmployee={selectUnifiedEmployee}
-          />
-        </TabsContent>
+          {/* 4. SINGLE DASHBOARD VIEW */}
+          {visitedTabs.has('legacy') && (
+            <div role="tabpanel" className={viewMode === 'legacy' ? 'mt-6' : 'hidden'}>
+              <div className="flex flex-col lg:flex-row gap-6 items-start">
+                <div className="w-full lg:w-72 flex-shrink-0 space-y-4">
+                  {/* Start/Stop Monitoring Controls for Selected Employee */}
+                  <Card>
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-base font-bold">
+                        {selectedEmployee ? `Monitoring · ${selectedEmployee.name}` : 'Monitoring Control'}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <div className="flex items-center justify-between p-2 rounded-lg bg-muted/50">
+                        <span className="text-xs font-medium">Intelligent Mode</span>
+                        <Switch checked={intelligentMode} onCheckedChange={setIntelligentMode} />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          onClick={handleStartMonitoring}
+                          disabled={actionLoading || !selectedEmployee}
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs"
+                        >
+                          <Play className="h-3.5 w-3.5 mr-1" /> Start
+                        </Button>
+                        <Button
+                          onClick={handleStopMonitoring}
+                          disabled={actionLoading || !selectedEmployee}
+                          variant="destructive"
+                          className="flex-1 font-semibold text-xs"
+                        >
+                          <Square className="h-3.5 w-3.5 mr-1" /> Stop
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
 
-        <TabsContent value="production" className="mt-6">
-          <ProductionDashboard employee={selectedEmployee || filteredEmployeesList[0]} />
-        </TabsContent>
+                <div className="flex-1 min-w-0 w-full">
+                  {(selectedEmployee || filteredEmployeesList[0]) ? (
+                    <MonitoringDashboard
+                      employee={selectedEmployee || filteredEmployeesList[0]}
+                      monitoringStatus={monitoringStatus}
+                      isActive={viewMode === 'legacy'}
+                    />
+                  ) : (
+                    <Card className="p-12 text-center">
+                      <p className="text-muted-foreground">
+                        {loadingTeamSummary ? 'Loading employees...' : 'No employees found. Select an employee from the top bar above.'}
+                      </p>
+                    </Card>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
-        <TabsContent value="trinetra" className="mt-6">
-          <TrinetraConsole
-            selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
-            onSelectEmployeeId={(id) => {
-              if (!id) {
-                setSelectedEmployeeFilter('all');
-              } else {
-                setSelectedEmployeeFilter(id);
-                const found = filteredEmployeesList.find((e) => String(e._id || e.employeeId) === String(id));
-                if (found) setSelectedEmployee(found);
-              }
-            }}
-            searchQuery={searchQuery}
-            hideEmployeeSelector={true}
-          />
-        </TabsContent>
+          {/* OTHER SUB-TABS */}
+          {visitedTabs.has('alerts') && (
+            <div role="tabpanel" className={viewMode === 'alerts' ? 'mt-6' : 'hidden'}>
+              <AlertsPanel employee={selectedEmployee || filteredEmployeesList[0]} />
+            </div>
+          )}
 
-        <TabsContent value="reports" className="mt-6">
-          <ReportsGenerator
-            employee={selectedEmployee || filteredEmployeesList[0]}
-            employees={filteredEmployeesList}
-            onSelectEmployee={selectUnifiedEmployee}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            departments={departments}
-            hideEmployeeSelector={true}
-          />
-        </TabsContent>
+          {visitedTabs.has('missed-progress') && (
+            <div role="tabpanel" className={viewMode === 'missed-progress' ? 'mt-6' : 'hidden'}>
+              <MissedProgressReasonsPanel
+                selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
+                searchQuery={searchQuery}
+                departmentFilter={filterDepartment}
+                statusTab={statusTab}
+              />
+            </div>
+          )}
 
-        <TabsContent value="whitelist" className="mt-6">
-          <WhitelistManager />
-        </TabsContent>
+          {visitedTabs.has('activity') && (
+            <div role="tabpanel" className={viewMode === 'activity' ? 'mt-6' : 'hidden'}>
+              <ActivityChart employee={selectedEmployee || filteredEmployeesList[0]} />
+            </div>
+          )}
 
-        <TabsContent value="bulk" className="mt-6">
-          <BulkMonitoringControls departments={departments} />
-        </TabsContent>
+          {visitedTabs.has('ai-insights') && (
+            <div role="tabpanel" className={viewMode === 'ai-insights' ? 'mt-6' : 'hidden'}>
+              <AIInsightsPanel
+                employee={selectedEmployee || filteredEmployeesList[0]}
+                allEmployees={filteredEmployeesList}
+                onSelectEmployee={selectUnifiedEmployee}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has('production') && (
+            <div role="tabpanel" className={viewMode === 'production' ? 'mt-6' : 'hidden'}>
+              <ProductionDashboard employee={selectedEmployee || filteredEmployeesList[0]} />
+            </div>
+          )}
+
+          {visitedTabs.has('trinetra') && (
+            <div role="tabpanel" className={viewMode === 'trinetra' ? 'mt-6' : 'hidden'}>
+              <TrinetraConsole
+                selectedEmployeeId={selectedEmployeeFilter === 'all' ? '' : selectedEmployeeFilter}
+                onSelectEmployeeId={(id) => {
+                  if (!id) {
+                    setSelectedEmployeeFilter('all');
+                  } else {
+                    setSelectedEmployeeFilter(id);
+                    const found = filteredEmployeesList.find((e) => String(e._id || e.employeeId) === String(id));
+                    if (found) setSelectedEmployee(found);
+                  }
+                }}
+                searchQuery={searchQuery}
+                hideEmployeeSelector={true}
+                isActive={viewMode === 'trinetra'}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has('reports') && (
+            <div role="tabpanel" className={viewMode === 'reports' ? 'mt-6' : 'hidden'}>
+              <ReportsGenerator
+                employee={selectedEmployee || filteredEmployeesList[0]}
+                employees={filteredEmployeesList}
+                onSelectEmployee={selectUnifiedEmployee}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                departments={departments}
+                hideEmployeeSelector={true}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has('whitelist') && (
+            <div role="tabpanel" className={viewMode === 'whitelist' ? 'mt-6' : 'hidden'}>
+              <WhitelistManager />
+            </div>
+          )}
+
+          {visitedTabs.has('bulk') && (
+            <div role="tabpanel" className={viewMode === 'bulk' ? 'mt-6' : 'hidden'}>
+              <BulkMonitoringControls departments={departments} />
+            </div>
+          )}
+        </React.Suspense>
       </Tabs>
 
       {/* ========== SECTION 3: 1-CLICK EMPLOYEE DETAILED VIEW MODAL ========== */}
       {detailEmployee && (
-        <EmployeeDetailModal
-          employee={detailEmployee}
-          onClose={() => setDetailEmployee(null)}
-        />
+        <React.Suspense fallback={null}>
+          <EmployeeDetailModal
+            employee={detailEmployee}
+            onClose={() => setDetailEmployee(null)}
+          />
+        </React.Suspense>
       )}
 
       <Toaster />
     </div>
-    </React.Suspense>
   );
 }

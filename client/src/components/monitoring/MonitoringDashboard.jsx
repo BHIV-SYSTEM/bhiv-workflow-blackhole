@@ -30,7 +30,7 @@ const idleSecondsOf = (activity) => {
 };
 
 
-export function MonitoringDashboard({ employee, monitoringStatus }) {
+export function MonitoringDashboard({ employee, monitoringStatus, isActive = true }) {
   const [activityData, setActivityData] = useState([]);
   const [dailyMetrics, setDailyMetrics] = useState(null);
   const [recentAlerts, setRecentAlerts] = useState([]);
@@ -38,49 +38,67 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
   const [loadError, setLoadError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const controllerRef = useRef(null);
+  const cacheRef = useRef(new Map());
 
   useEffect(() => {
-    if (!employee) return undefined;
+    if (!employee || !isActive) return undefined;
     const controller = new AbortController();
     controllerRef.current = controller;
 
     fetchDashboardData(controller.signal);
-    // Real-time updates every 10 seconds (stale requests are aborted first)
-    const interval = setInterval(() => fetchDashboardData(controller.signal, true), 10000);
+
+    let interval = null;
+    const start = () => {
+      if (!interval) interval = setInterval(() => fetchDashboardData(controller.signal, true), 15000);
+    };
+    const stop = () => {
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else stop();
+    };
+    if (document.visibilityState === 'visible') start();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       controller.abort();
-      clearInterval(interval);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [employee, reloadKey]);
+  }, [employee, reloadKey, isActive]);
 
   const fetchDashboardData = useCallback(async (signal, silent = false) => {
     if (!employee?._id && !employee?.employeeId) return;
+    if (silent && document.visibilityState === 'hidden') return;
     const empId = employee._id || employee.employeeId;
-    if (!silent) setLoading(true);
+    const cached = !silent ? cacheRef.current.get(String(empId)) : null;
+    if (cached) {
+      setActivityData(cached.activityData);
+      setDailyMetrics(cached.dailyMetrics);
+      setRecentAlerts(cached.recentAlerts);
+      setLoading(false);
+    } else if (!silent) {
+      setLoading(true);
+    }
     try {
       // Same IST calendar day the backend uses for the daily summary
       const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
       const today = istNow.toISOString().slice(0, 10);
+      const headers = { Authorization: `Bearer ${getAuthToken()}` };
 
-      // Fetch today's activity data
-      const activityResponse = await axios.get(
-        `${API_URL}/monitoring/employees/${empId}/activity?date=${today}`,
-        {
-          headers: { Authorization: `Bearer ${getAuthToken()}` },
-          signal,
-          timeout: 45000
-        }
-      );
-
-      // Fetch recent alerts
-      const alertsResponse = await axios.get(
-        `${API_URL}/monitoring/alerts?employeeId=${empId}&limit=5`,
-        {
-          headers: { Authorization: `Bearer ${getAuthToken()}` },
-          signal,
-          timeout: 45000
-        }
-      );
+      const [activityResponse, alertsResponse] = await Promise.all([
+        axios.get(
+          `${API_URL}/monitoring/employees/${empId}/activity?date=${today}`,
+          { headers, signal, timeout: 45000 }
+        ),
+        axios.get(
+          `${API_URL}/monitoring/alerts?employeeId=${empId}&limit=5`,
+          { headers, signal, timeout: 45000 }
+        )
+      ]);
 
       // Process activity data for charts
       const processedData = processActivityData(
@@ -93,16 +111,24 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
       const metrics = calculateDailyMetrics(activityResponse.data.activities, activityResponse.data.summary);
       setDailyMetrics(metrics);
 
-      setRecentAlerts(alertsResponse.data.alerts || []);
+      const alerts = alertsResponse.data.alerts || [];
+      setRecentAlerts(alerts);
+      cacheRef.current.set(String(empId), {
+        activityData: processedData,
+        dailyMetrics: metrics,
+        recentAlerts: alerts
+      });
       setLoadError(null);
       setLoading(false);
     } catch (error) {
       if (signal?.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error fetching dashboard data:', error);
-      setLoadError(
-        error.response?.data?.error
-        || 'Could not load this dashboard. Please try again.'
-      );
+      if (!cached) {
+        setLoadError(
+          error.response?.data?.error
+          || 'Could not load this dashboard. Please try again.'
+        );
+      }
       setLoading(false);
     }
   }, [employee]);

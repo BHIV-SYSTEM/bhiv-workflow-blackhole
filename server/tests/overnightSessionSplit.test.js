@@ -290,4 +290,44 @@ describe('resolveSessionsMap — CURRENT device (switch-aware Device column)', (
     const map = await resolve();
     expect(map.get(`emp1_${dayKey}`).deviceType).toBe('Mobile');
   });
+
+  it('retains pre-midnight Mobile ownership on Day 2 of an overnight 23:00->03:00 shift', async () => {
+    WorkSession.find.mockImplementation(() =>
+      chainable([
+        {
+          employee: 'emp1',
+          date: new Date('2026-12-16T18:30:00Z'), // 17 Dec IST
+          startTime: new Date('2026-12-17T17:30:00Z'), // 23:00 IST 17 Dec
+          status: 'completed',
+          endTime: new Date('2026-12-17T21:30:00Z'), // 03:00 IST 18 Dec
+          totalBreakTime: 0
+        }
+      ])
+    );
+    Attendance.find.mockImplementation(() => chainable([]));
+    DailyAttendance.find.mockImplementation(() => chainable([]));
+    DeviceSession.find.mockImplementation(() =>
+      chainable([
+        {
+          user: 'emp1',
+          date: new Date('2026-12-16T18:30:00Z'), // 17 Dec IST
+          activeDevice: { deviceType: 'Mobile' },
+          history: []
+        }
+      ])
+    );
+
+    // Caller queries ONLY Day 2 (18 Dec IST: 17 Dec 18:30Z -> 18 Dec 18:30Z)
+    const map = await resolveSessionsMap(
+      ['emp1'],
+      new Date('2026-12-17T18:30:00Z'),
+      new Date('2026-12-18T18:30:00Z'),
+      new Date('2026-12-18T06:00:00Z')
+    );
+
+    const day2Entry = map.get('emp1_2026-12-18');
+    expect(day2Entry).toBeTruthy();
+    expect(day2Entry.sessionSeconds).toBe(3 * 3600);
+    expect(day2Entry.deviceType).toBe('Mobile');
+  });
 });

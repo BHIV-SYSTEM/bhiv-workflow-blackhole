@@ -607,14 +607,15 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
       .select('user date startDayTime endDayTime totalHoursWorked hoursWorked breakTime createdAt deviceInfo.deviceType')
       .sort({ startDayTime: -1, createdAt: -1 }).lean(),
 
-    // Current-device ownership per employee-day. DeviceSession.activeDevice is
-    // rewritten on every Mobile↔PC handover, so it answers "what device is the
-    // employee working on NOW" instead of "what did the day start with".
-    // `history` is kept because the day-close flow nulls activeDevice, while
-    // the switch history still records the last device the employee used.
+    // Current-device ownership per employee-day. Include the previous IST day
+    // so an overnight shift starting before midnight (e.g. 23:00 -> 03:00)
+    // retains its Mobile/Desktop ownership on day 2.
     DeviceSession.find({
       user: { $in: empIds },
-      date: { $gte: startDate, $lte: endDate }
+      date: {
+        $gte: startDate ? new Date(new Date(startDate).getTime() - DAY_MS) : startDate,
+        $lte: endDate
+      }
     })
       .select('user date activeDevice.deviceType history')
       .lean()
@@ -750,10 +751,13 @@ async function resolveSessionsMap(empIds, startDate, endDate, now = new Date()) 
     const list = deviceStatesByEmp.get(entry.empId);
     if (!list || list.length === 0) continue;
     // The device in effect for an entry's day is the latest DeviceSession
-    // state whose workday started on or before that day.
+    // state belonging to this shift's start date..entry date range (never
+    // leaking a closed previous day's Mobile state onto an unrelated today).
+    const sessionStartKey = entry.startTime ? getLocalDateKey(entry.startTime) : entry.dateKey;
+    const minAllowedKey = sessionStartKey && sessionStartKey < entry.dateKey ? sessionStartKey : entry.dateKey;
     let best = null;
     for (const st of list) {
-      if (st.dKey <= entry.dateKey && (!best || st.dKey > best.dKey)) best = st;
+      if (st.dKey >= minAllowedKey && st.dKey <= entry.dateKey && (!best || st.dKey > best.dKey)) best = st;
     }
     if (best) entry.deviceType = best.deviceType;
   }

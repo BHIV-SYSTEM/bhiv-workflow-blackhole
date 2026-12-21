@@ -33,18 +33,18 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         {Array.from({ length: 8 }).map((_, index) => (
-          <Card key={index} className="animate-pulse">
-            <CardContent className="p-6">
+          <Card key={index} className="animate-pulse border border-border">
+            <CardContent className="p-5">
               <div className="flex items-center gap-3 mb-4">
-                <div className="w-12 h-12 bg-gray-200 rounded-full" />
+                <div className="w-11 h-11 bg-muted rounded-full shrink-0" />
                 <div className="flex-1">
-                  <div className="h-4 bg-gray-200 rounded mb-2" />
-                  <div className="h-3 bg-gray-200 rounded w-2/3" />
+                  <div className="h-4 bg-muted rounded mb-2" />
+                  <div className="h-3 bg-muted/70 rounded w-2/3" />
                 </div>
               </div>
               <div className="space-y-2">
-                <div className="h-3 bg-gray-200 rounded" />
-                <div className="h-3 bg-gray-200 rounded w-3/4" />
+                <div className="h-3 bg-muted/70 rounded" />
+                <div className="h-3 bg-muted/50 rounded w-3/4" />
               </div>
             </CardContent>
           </Card>
@@ -124,11 +124,7 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
 
   return (
     <div className="space-y-6">
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
-      >
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
         {attendance.map((record, index) => {
           if (!record || !record._id) return null;
           
@@ -137,17 +133,11 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
           const isOnline = record.status?.toLowerCase() === 'present' && !record.endDayTime;
           
           return (
-            <motion.div
+            <div
               key={record._id || index}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: index * 0.05 }}
-              whileHover={{ 
-                scale: 1.02,
-                transition: { type: "spring", stiffness: 400, damping: 10 }
-              }}
+              style={{ contentVisibility: 'auto', containIntrinsicSize: '0 320px' }}
             >
-              <Card className="relative overflow-hidden border-0 shadow-lg hover:shadow-xl transition-all duration-300 bg-gradient-to-br from-card via-card to-blue-50/30 dark:from-card dark:via-card dark:to-blue-900/10">
+              <Card className="relative overflow-hidden border border-border shadow-sm hover:shadow-lg hover:border-primary/40 transition-[border-color,box-shadow] duration-200 bg-card">
                 {/* Online Indicator */}
                 {isOnline && (
                   <div className="absolute top-3 right-3">
@@ -169,17 +159,12 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                 <CardContent className="p-6">
                   {/* Employee Info */}
                   <div className="flex items-center gap-3 mb-4">
-                    <motion.div
-                      whileHover={{ scale: 1.1 }}
-                      whileTap={{ scale: 0.95 }}
-                    >
-                      <Avatar className="w-12 h-12 border-2 border-white shadow-md">
-                        <AvatarImage src={record.user?.avatar} alt={record.user?.name} />
-                        <AvatarFallback className="bg-gradient-to-br from-blue-400 to-purple-500 text-white font-medium">
-                          {record.user?.name?.split(' ').map(n => n[0]).join('') || 'U'}
-                        </AvatarFallback>
-                      </Avatar>
-                    </motion.div>
+                    <Avatar className="w-11 h-11 border border-border shadow-sm shrink-0">
+                      <AvatarImage src={record.user?.avatar} alt={record.user?.name} />
+                      <AvatarFallback className="bg-gradient-primary text-primary-foreground font-semibold text-sm">
+                        {record.user?.name?.split(' ').map(n => n[0]).filter(Boolean).slice(0, 2).join('') || 'U'}
+                      </AvatarFallback>
+                    </Avatar>
                     
                     <div className="flex-1 min-w-0">
                       <h3 className="font-semibold text-foreground truncate">
@@ -298,8 +283,8 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                           <Badge
                             variant="outline"
                             className={record.endDayLocationVerificationStatus === 'Pending'
-                              ? 'border-amber-300 text-amber-800'
-                              : 'border-emerald-300 text-emerald-800'}
+                              ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}
                           >
                             {record.endDayLocationVerificationStatus === 'Pending'
                               ? 'End Day location verification pending'
@@ -318,9 +303,9 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                         {record.source === 'StartDay' ? (
                           <Smartphone className="w-3 h-3 text-blue-500" />
                         ) : record.source === 'Biometric' ? (
-                          <Monitor className="w-3 h-3 text-green-500" />
+                          <Monitor className="w-3 h-3 text-emerald-500" />
                         ) : (
-                          <Building className="w-3 h-3 text-gray-500" />
+                          <Building className="w-3 h-3 text-muted-foreground" />
                         )}
                         <span className="text-muted-foreground">{record.source || 'Manual'}</span>
                       </div>
@@ -328,22 +313,22 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
 
                     {/* Discrepancy Warning */}
                     {record.hasDiscrepancy && (
-                      <div className="flex items-center gap-2 p-2 bg-yellow-50 border border-yellow-200 rounded-lg">
-                        <AlertTriangle className="w-4 h-4 text-yellow-600" />
-                        <span className="text-xs text-yellow-700">Time discrepancy detected</span>
+                      <div className="flex items-center gap-2 p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg">
+                        <AlertTriangle className="w-4 h-4 text-amber-500" />
+                        <span className="text-xs text-amber-700 dark:text-amber-400">Time discrepancy detected</span>
                       </div>
                     )}
                   </div>
 
                   {/* Action Buttons */}
-                  <div className="mt-4 pt-4 border-t border-border flex gap-2">
+                  <div className="mt-4 pt-3 border-t border-border/60 flex gap-2">
                     <Button
                       onClick={() => setSelectedEmployee(record)}
                       variant="ghost"
                       size="sm"
-                      className="flex-1 flex items-center justify-center gap-2 text-sm"
+                      className="flex-1 flex items-center justify-center gap-2 text-xs font-medium"
                     >
-                      <Eye className="w-4 h-4" />
+                      <Eye className="w-3.5 h-3.5" />
                       View Details
                     </Button>
                     {onHistoryClick && (
@@ -354,37 +339,19 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
                         }}
                         variant="outline"
                         size="sm"
-                        className="flex items-center justify-center gap-2 text-sm"
+                        className="flex items-center justify-center gap-2 text-xs"
                         title="View attendance history"
                       >
-                        <History className="w-4 h-4" />
+                        <History className="w-3.5 h-3.5" />
                       </Button>
                     )}
                   </div>
                 </CardContent>
-
-                {/* Animated Background Pattern */}
-                <motion.div
-                  animate={{
-                    backgroundPosition: ['0% 0%', '100% 100%'],
-                  }}
-                  transition={{
-                    duration: 20,
-                    repeat: Infinity,
-                    repeatType: 'reverse',
-                    ease: 'linear'
-                  }}
-                  className="absolute inset-0 opacity-5 pointer-events-none"
-                  style={{
-                    background: 'linear-gradient(45deg, #3b82f6, #8b5cf6, #06b6d4)',
-                    backgroundSize: '200% 200%',
-                  }}
-                />
               </Card>
-            </motion.div>
+            </div>
           );
         })}
-      </motion.div>
+      </div>
 
       {/* Employee Details Modal */}
       <AnimatePresence>
@@ -393,14 +360,14 @@ const AttendanceGrid = ({ attendance, loading, onRefresh, onHistoryClick }) => {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50"
             onClick={() => setSelectedEmployee(null)}
           >
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-card text-card-foreground rounded-lg p-6 max-w-md w-full max-h-[80vh] overflow-y-auto"
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="bg-card text-card-foreground border border-border rounded-xl shadow-2xl p-6 max-w-md w-full max-h-[80vh] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between mb-4">

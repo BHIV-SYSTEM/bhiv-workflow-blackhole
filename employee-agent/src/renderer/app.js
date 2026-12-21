@@ -17,6 +17,8 @@ let dailySummaryState = {
   baseActiveSeconds: null,
   syncedAtMs: null,
   productivityScore: 0,
+  idleSeconds: 0,
+  rawIdleSeconds: 0,
   startTimeIso: null,
   latestSummary: null
 };
@@ -157,27 +159,89 @@ let updateUiState = {
   updateRequired: false,
   updateDismissed: false,
   downloading: false,
+  autoUpdating: false,
+  statusPhase: 'idle',
+  lastError: null,
+  autoUpdateEnabled: false,
   installedVersion: null,
   latestVersion: null,
   minimumVersion: null,
   releaseNotes: ''
 };
+let lastAlertedUpdateVersion = null;
 
 function renderUpdateStatus(state) {
+  const prevVersion = updateUiState.latestVersion;
   if (state && typeof state === 'object') {
-    updateUiState = { ...updateUiState, ...state };
+    const versionChanged = state.latestVersion && state.latestVersion !== prevVersion;
+    updateUiState = {
+      ...updateUiState,
+      ...state,
+      // Un-dismiss if a newer version rolled out
+      updateDismissed: versionChanged ? false : updateUiState.updateDismissed
+    };
   }
 
   const overlay = document.getElementById('updateRequiredOverlay');
   const banner = document.getElementById('updateBanner');
-  // Reset both progress lines (banner + overlay) unless a download is running.
+  const bannerTitle = banner ? banner.querySelector('.update-banner-body strong') : null;
+  const updateNowBtn = document.getElementById('updateNowBtn');
+  const updateRequiredBtn = document.getElementById('updateRequiredBtn');
+
+  // Show an immediate dashboard alert once per newly discovered release version
+  if (
+    updateUiState.updateAvailable === true &&
+    updateUiState.latestVersion &&
+    lastAlertedUpdateVersion !== updateUiState.latestVersion &&
+    currentScreen === 'dashboard'
+  ) {
+    lastAlertedUpdateVersion = updateUiState.latestVersion;
+    showDashboardAlert(
+      updateUiState.updateRequired ? 'warning' : 'info',
+      updateUiState.autoUpdateEnabled
+        ? `Update v${updateUiState.latestVersion} available — downloading & installing automatically...`
+        : `Update v${updateUiState.latestVersion} is available! Please click Update Now.`
+    );
+  }
+
+  const phaseText = (() => {
+    if (updateUiState.statusPhase === 'downloading') {
+      return updateUiState.autoUpdating
+        ? `Auto-downloading v${updateUiState.latestVersion || ''}…`
+        : `Downloading v${updateUiState.latestVersion || ''}…`;
+    }
+    if (updateUiState.statusPhase === 'verifying') {
+      return 'Verifying installer checksum (SHA-256)…';
+    }
+    if (updateUiState.statusPhase === 'installing') {
+      return '✅ Verified — installing update & restarting agent…';
+    }
+    if (updateUiState.statusPhase === 'error' && updateUiState.lastError) {
+      return `❌ ${updateUiState.lastError}`;
+    }
+    return '';
+  })();
+
   ['updateProgress', 'updateRequiredProgress'].forEach((id) => {
     const el = document.getElementById(id);
-    if (el && !updateUiState.downloading) {
+    if (!el) return;
+    if (phaseText) {
+      el.style.display = 'block';
+      el.textContent = phaseText;
+      el.classList.toggle('error', updateUiState.statusPhase === 'error');
+    } else if (!updateUiState.downloading) {
       el.style.display = 'none';
       el.textContent = '';
       el.classList.remove('error');
     }
+  });
+
+  [updateNowBtn, updateRequiredBtn].forEach((btn) => {
+    if (!btn) return;
+    btn.disabled = updateUiState.downloading === true;
+    btn.textContent = updateUiState.downloading
+      ? (updateUiState.statusPhase === 'installing' ? 'Installing…' : 'Updating…')
+      : (updateUiState.statusPhase === 'error' ? 'Retry Update' : 'Update Now');
   });
 
   // Blocking prompt: server's minimum-version floor is not met, monitoring
@@ -196,15 +260,21 @@ function renderUpdateStatus(state) {
   }
 
   // Non-blocking banner: a newer version exists but the current one still
-  // meets the policy. Dismissible until the next version change.
+  // meets the policy. Dismissible until the next version change (kept visible while downloading).
   if (banner) {
     const show = updateUiState.updateAvailable === true &&
       updateUiState.updateRequired !== true &&
-      !updateUiState.updateDismissed;
+      (!updateUiState.updateDismissed || updateUiState.downloading || updateUiState.statusPhase === 'error');
     banner.style.display = show ? 'flex' : 'none';
+    if (bannerTitle && show) {
+      bannerTitle.textContent = updateUiState.downloading
+        ? 'Auto-updating Infiverse Agent…'
+        : 'Agent update available — Please update';
+    }
     const detail = document.getElementById('updateBannerDetail');
     if (detail && show) {
-      detail.textContent = `v${updateUiState.installedVersion || '?'} → v${updateUiState.latestVersion || 'latest'}`;
+      detail.textContent = `v${updateUiState.installedVersion || '?'} → v${updateUiState.latestVersion || 'latest'}` +
+        (updateUiState.releaseNotes ? ` · ${updateUiState.releaseNotes}` : '');
     }
   }
 }
@@ -296,8 +366,12 @@ async function refreshDailySummary() {
       dailySummaryState.baseActiveSeconds = Number(m.activeSeconds || 0);
       dailySummaryState.syncedAtMs = Date.now();
       dailySummaryState.productivityScore = Number(m.dayProductivity?.score ?? m.productivityScore ?? 0);
+      dailySummaryState.idleSeconds = Math.max(0, Number(m.idleSeconds || 0));
+      dailySummaryState.rawIdleSeconds = Math.max(0, Number(m.rawIdleSeconds || 0));
       dailySummaryState.latestSummary = res.summary;
       updateActiveTimeUI();
+      updateIdleTimeUI();
+      updateStats({ skipIdleSync: false });
       renderDayEndSummaryCard(res.summary);
     }
   } catch (error) {
@@ -417,8 +491,34 @@ function stopActiveTimerLoop() {
   }
 }
 
+function formatIdleMinutes(totalSeconds) {
+  const safeSeconds = Math.max(0, Number(totalSeconds) || 0);
+  const mins = Math.floor(safeSeconds / 60);
+  return `${mins}m`;
+}
+
+function updateIdleTimeUI(liveStats = null) {
+  const idleTimeEl = document.getElementById('idleTime');
+  if (!idleTimeEl) return;
+
+  // Canonical counted idle time from backend daily-summary — identical to the
+  // web dashboard (Team Overview / Daily View / Employee Detail Modal).
+  const countedIdleSeconds = Math.max(0, Number(dailySummaryState.idleSeconds || 0));
+  const rawIdleSeconds = Math.max(0, Number(dailySummaryState.rawIdleSeconds || 0));
+  idleTimeEl.textContent = formatIdleMinutes(countedIdleSeconds);
+
+  const countedMins = Math.floor(countedIdleSeconds / 60);
+  const rawMins = Math.floor(rawIdleSeconds / 60);
+  const liveStretchSec = liveStats && !liveStats.aiEngaged
+    ? Math.max(0, Math.floor(Number(liveStats.idleSeconds) || 0))
+    : 0;
+  idleTimeEl.title = liveStretchSec > 0
+    ? `Web Idle (after 1h grace): ${countedMins}m • Raw idle today: ${rawMins}m • Current idle: ${liveStretchSec}s`
+    : `Web Idle (after 1h grace): ${countedMins}m • Raw idle today: ${rawMins}m`;
+}
+
 /**
- * Start periodic 15s backend daily-summary sync while on dashboard
+ * Start periodic 10s backend daily-summary sync while on dashboard
  */
 function startSummarySync() {
   if (summarySyncInterval) return;
@@ -427,7 +527,7 @@ function startSummarySync() {
     if (currentScreen === 'dashboard' && currentAppState.isLoggedIn) {
       refreshDailySummary();
     }
-  }, 15000);
+  }, 10000);
 }
 
 function stopSummarySync() {
@@ -545,11 +645,9 @@ function setupEventListeners() {
         endDayProgressConfirmed = false;
         dailySummaryState.baseActiveSeconds = 0;
         dailySummaryState.syncedAtMs = Date.now();
+        dailySummaryState.idleSeconds = 0;
+        dailySummaryState.rawIdleSeconds = 0;
         dailySummaryState.latestSummary = null;
-        const mouseCountEl = document.getElementById('mouseCount');
-        const keyCountEl = document.getElementById('keyCount');
-        if (mouseCountEl) mouseCountEl.textContent = '0';
-        if (keyCountEl) keyCountEl.textContent = '0';
 
         const appState = await window.electronAPI.getAppState();
         currentAppState = appState || currentAppState;
@@ -613,6 +711,8 @@ function setupEventListeners() {
         baseActiveSeconds: null,
         syncedAtMs: null,
         productivityScore: 0,
+        idleSeconds: 0,
+        rawIdleSeconds: 0,
         startTimeIso: null,
         latestSummary: null
       };
@@ -941,13 +1041,7 @@ async function updateStats() {
     }
 
     if (idleTimeEl) {
-      // Never show a stale/arbitrary value: floor at 0, force 0 while an AI
-      // assistant is engaged (that counts as work, not idle), and format the
-      // current idle bout as minutes (>=60s) or seconds (<60s).
-      const engaged = !!stats.aiEngaged;
-      let idle = engaged ? 0 : Math.floor(Number(stats.idleSeconds) || 0);
-      if (!Number.isFinite(idle) || idle < 0) idle = 0;
-      idleTimeEl.textContent = idle <= 0 ? '0m' : (idle < 60 ? `${idle}s` : `${Math.floor(idle / 60)}m`);
+      updateIdleTimeUI(stats);
     }
 
     if (window.electronAPI.getScreenshotStatus) {

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { agentUpdateDecision, resolveInstalledVersion } from '@/lib/agentUpdateDecision';
+import { agentUpdateDecision, compareVersions, resolveInstalledVersion } from '@/lib/agentUpdateDecision';
 
 const LOCAL_AGENT_STATUS_URL = 'http://127.0.0.1:48121/status';
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 10000;
 const LOCAL_TIMEOUT_MS = 1500;
 
 async function readLocalAgent() {
@@ -54,7 +54,10 @@ export function useAgentConnection() {
     online: false,
     version: null,
     latestVersion: null,
+    minimumVersion: null,
+    releaseNotes: '',
     updateAvailable: false,
+    updateRequired: false,
     showUpToDate: false,
     lastSeen: null,
     lastChecked: null,
@@ -104,7 +107,15 @@ export function useAgentConnection() {
     const latestVersion = installerInfo?.available === true
       ? (installerInfo.version || null)
       : null;
+    const minimumVersion = installerInfo?.minimum_supported_version || null;
+    const releaseNotes = installerInfo?.release_notes || '';
     const decision = agentUpdateDecision({ installed, version, latestVersion });
+    const updateRequired = Boolean(
+      decision.updateAvailable &&
+      version &&
+      minimumVersion &&
+      compareVersions(version, minimumVersion) < 0
+    );
 
     const next = {
       isChecking: false,
@@ -114,7 +125,10 @@ export function useAgentConnection() {
       online: connected,
       version,
       latestVersion,
+      minimumVersion,
+      releaseNotes,
       updateAvailable: decision.updateAvailable,
+      updateRequired,
       showUpToDate: decision.showUpToDate,
       lastSeen: (remote && remote.lastSeen) || null,
       lastChecked: new Date(),
@@ -128,7 +142,11 @@ export function useAgentConnection() {
     isMounted.current = true;
     checkAgent();
 
-    const intervalId = setInterval(() => checkAgent({ silent: true }), POLL_INTERVAL_MS);
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        checkAgent({ silent: true });
+      }
+    }, POLL_INTERVAL_MS);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') checkAgent({ silent: true });
     };

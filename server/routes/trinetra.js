@@ -55,6 +55,77 @@ const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
 
 const router = express.Router();
 
+// Short-lived response cache + inflight deduplication for TRINETRA summary &
+// live telemetry endpoints so 5s polling and multi-admin views don't repeat
+// full-team aggregations.
+const trinetraCache = new Map();
+const trinetraInflight = new Map();
+
+async function respondTrinetraCached(res, { key, ttlMs, staleMs = 0, errorMessage = 'Request failed' }, computeFn) {
+  const now = Date.now();
+  const cached = trinetraCache.get(key);
+  if (cached && cached.expires > now) {
+    return res.json(cached.body);
+  }
+
+  const staleBody = (cached && staleMs > 0 && now - cached.at <= staleMs) ? cached.body : null;
+  const inflight = trinetraInflight.get(key);
+  if (inflight) {
+    if (staleBody) return res.json(staleBody);
+    try {
+      return res.json(await inflight);
+    } catch (err) {
+      if (!res.headersSent) return res.status(500).json({ success: false, error: errorMessage });
+      return undefined;
+    }
+  }
+
+  let servedStale = false;
+  if (staleBody) {
+    servedStale = true;
+    res.json(staleBody);
+  }
+
+  const promise = (async () => {
+    const body = await computeFn();
+    const t = Date.now();
+    for (const [k, v] of trinetraCache) {
+      if ((v.staleExpires || v.expires) <= t) trinetraCache.delete(k);
+    }
+    if (trinetraCache.size >= 40) {
+      const oldest = trinetraCache.keys().next().value;
+      if (oldest) trinetraCache.delete(oldest);
+    }
+    trinetraCache.set(key, {
+      expires: t + ttlMs,
+      staleExpires: t + Math.max(ttlMs, staleMs),
+      at: t,
+      body
+    });
+    return body;
+  })();
+
+  promise.catch(() => {});
+  trinetraInflight.set(key, promise);
+
+  try {
+    const body = await promise;
+    if (!servedStale && !res.headersSent) {
+      res.json(body);
+    }
+  } catch (err) {
+    console.error(errorMessage, err);
+    if (!servedStale && !res.headersSent) {
+      res.status(500).json({ success: false, error: errorMessage });
+    }
+  } finally {
+    if (trinetraInflight.get(key) === promise) {
+      trinetraInflight.delete(key);
+    }
+  }
+  return undefined;
+}
+
 // Roles are stored case-variant across deployments ('admin', 'Admin', …) — the
 // JWT carries the DB value verbatim, so every role comparison here must be
 // case-insensitive or admins silently lose manager RBAC (screenshot gallery,
@@ -963,6 +1034,16 @@ router.get('/telemetry/live', auth, async (req, res) => {
       return res.status(scope.status).json({ success: false, error: scope.error });
     }
 
+    const cacheKey = `live|${scope.employeeId || 'all'}`;
+    return await respondTrinetraCached(
+      res,
+      {
+        key: cacheKey,
+        ttlMs: 4000,
+        staleMs: 25000,
+        errorMessage: '[trinetra] live telemetry failed'
+      },
+      async () => {
     const settings = await TrinetraConfig.getSettings();
     const { start, end } = engine.getDayBounds(new Date());
 
@@ -982,13 +1063,13 @@ router.get('/telemetry/live', auth, async (req, res) => {
     }
 
     if (users.length === 0) {
-      return res.json({
+      return {
         success: true,
         employees: [],
         summary: { total: 0, active: 0, idle: 0, away: 0, offline: 0 },
         generated_at: new Date(),
         config_source: settings.source
-      });
+      };
     }
 
     const employeeIds = users.map((user) => user._id);
@@ -1186,16 +1267,18 @@ router.get('/telemetry/live', auth, async (req, res) => {
       { total: 0, active: 0, idle: 0, away: 0, offline: 0 }
     );
 
-    res.json({
+    return {
       success: true,
       employees: employees.sort((a, b) => a.name.localeCompare(b.name)),
       summary,
       generated_at: new Date(),
       config_source: settings.source
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('[trinetra] live telemetry failed:', error);
-    res.status(500).json({ success: false, error: 'Failed to build live telemetry' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to build live telemetry' });
   }
 });
 
@@ -1256,8 +1339,21 @@ async function buildProductivityRows(settings, users, start, end) {
 // GET /api/trinetra/productivity/summary?range=daily|weekly&date=...&department=...
 router.get('/productivity/summary', auth, async (req, res) => {
   try {
-    const settings = await TrinetraConfig.getSettings();
     const range = String(req.query.range || 'daily').toLowerCase();
+    const deptKey = req.query.department || 'all';
+    const scopeKey = isManager(req) ? 'mgr' : String(req.user.id);
+    const cacheKey = `prod_summary|${scopeKey}|${range}|${req.query.date || 'today'}|${deptKey}`;
+
+    return await respondTrinetraCached(
+      res,
+      {
+        key: cacheKey,
+        ttlMs: 15000,
+        staleMs: 120000,
+        errorMessage: '[trinetra] productivity summary failed'
+      },
+      async () => {
+    const settings = await TrinetraConfig.getSettings();
     const anchor = parseDateParam(req.query.date);
     const { start, end } = engine.getPeriodBounds(range, anchor);
 
@@ -1289,30 +1385,33 @@ router.get('/productivity/summary', auth, async (req, res) => {
 
     // Canonical day progress (same engine as monitoring/reports/work session),
     // scoped to today in IST regardless of the selected trinetra range.
+    // Single batch query instead of per-employee N+1 queries.
     let dayProgress = 0;
     let dayProductivity = { score: 0, zone: 'none' };
     try {
       const { start: todayStart, end: todayEnd } = getIstDayBounds();
-      const scoresByEmployee = new Map();
-      for (let i = 0; i < users.length; i += 10) {
-        const batch = users.slice(i, i + 10);
-        const batchScores = await Promise.all(batch.map(async (employee) => {
-          const logs = await EmployeeActivity.find({
-            employee: employee._id,
+      const empIds = users.map((u) => u._id);
+      const todayLogsAll = empIds.length > 0
+        ? await EmployeeActivity.find({
+            employee: { $in: empIds },
             timestamp: { $gte: todayStart, $lte: todayEnd }
           })
-            .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
-            .sort({ timestamp: 1 })
-            .limit(20000)
-            .lean();
-          const result = computeDayProductivity(logs, { details: false });
-          return {
-            id: String(employee._id),
-            progress: result.score,
-            zone: result.zone
-          };
-        }));
-        batchScores.forEach(({ id, progress, zone }) => scoresByEmployee.set(id, { score: progress, zone }));
+            .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+            .sort({ employee: 1, timestamp: 1 })
+            .limit(1000000)
+            .lean()
+        : [];
+      const logsByEmp = new Map();
+      for (const log of todayLogsAll) {
+        const k = String(log.employee);
+        if (!logsByEmp.has(k)) logsByEmp.set(k, []);
+        logsByEmp.get(k).push(log);
+      }
+      const scoresByEmployee = new Map();
+      for (const employee of users) {
+        const id = String(employee._id);
+        const result = computeDayProductivity(logsByEmp.get(id) || [], { details: false });
+        scoresByEmployee.set(id, { score: result.score, zone: result.zone });
       }
       const results = [...scoresByEmployee.values()];
       dayProgress = results.length
@@ -1335,7 +1434,7 @@ router.get('/productivity/summary', auth, async (req, res) => {
       console.error('[trinetra] canonical day progress failed:', error.message);
     }
 
-    res.json({
+    return {
       success: true,
       range,
       period: { start, end },
@@ -1367,10 +1466,12 @@ router.get('/productivity/summary', auth, async (req, res) => {
         return bScore - aScore;
       }),
       generated_at: new Date()
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('[trinetra] productivity summary failed:', error);
-    res.status(500).json({ success: false, error: 'Failed to build productivity summary' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to build productivity summary' });
   }
 });
 

@@ -56,9 +56,12 @@ export function AIInsightsPanel({ employee, allEmployees = [], onSelectEmployee 
   }, [employee]);
 
   useEffect(() => {
+    testAIService();
+  }, []);
+
+  useEffect(() => {
     if (activeEmployee) {
       fetchAIInsights();
-      testAIService();
       fetchUserSummary();
     }
   }, [activeEmployee, timeRange]);

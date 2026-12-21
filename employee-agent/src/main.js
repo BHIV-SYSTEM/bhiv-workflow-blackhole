@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -167,10 +167,47 @@ let attendancePoller = null;
 let agentHeartbeatTimer = null;
 let apiService = null;
 
+function notifyAgentUpdateAvailable(state) {
+  if (!state || !state.updateAvailable || !state.latestVersion) return;
+  const title = state.updateRequired
+    ? `Infiverse Agent Update Required (v${state.latestVersion})`
+    : `Infiverse Agent Update Available (v${state.latestVersion})`;
+  const body = state.autoUpdateEnabled
+    ? `Version v${state.latestVersion} is available. Downloading & updating automatically...`
+    : `Version v${state.latestVersion} is available. Please open the agent and update now.`;
+
+  try {
+    if (Notification && Notification.isSupported()) {
+      const iconPath = path.join(__dirname, '../assets/icon.png');
+      const notif = new Notification({
+        title,
+        body,
+        ...(fs.existsSync(iconPath) ? { icon: iconPath } : {})
+      });
+      notif.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      notif.show();
+    }
+  } catch (e) { /* ignore notification errors */ }
+
+  try {
+    if (process.platform === 'win32' && tray && typeof tray.displayBalloon === 'function') {
+      tray.displayBalloon({ title, content: body });
+    }
+  } catch (e) { /* ignore tray balloon errors */ }
+}
+
 // Auto-update: heartbeat-carried release decisions drive the renderer's
-// update prompt and the verified (sha256) Update Now flow. Created here so
-// `get-update-status` is answerable before login too.
-const updateManager = new UpdateManager(() => apiService, { notify: sendToRenderer });
+// update prompt, desktop notifications, and silent automatic upgrade.
+const updateManager = new UpdateManager(() => apiService, {
+  notify: sendToRenderer,
+  onUpdateAvailable: notifyAgentUpdateAvailable
+});
 updateManager.registerIpc();
 let screenshotEngine = null;
 let assignedTasks = [];
@@ -347,6 +384,8 @@ async function beginTracking(attendanceId, startTime = null, forceReset = false)
     }
   }
 
+  syncTrackerTotalsFromServer().catch(() => {});
+
   // Restore the task the employee had selected before the app restarted.
   const rawStoredTaskId = store.get('activeTaskId');
   const storedTaskId =
@@ -379,6 +418,21 @@ async function endTracking() {
   if (screenshotEngine) {
     screenshotEngine.stop();
   }
+}
+
+async function syncTrackerTotalsFromServer() {
+  if (!apiService || !activityTracker || !appState.isLoggedIn) return null;
+  const res = await apiService.getDailySummary();
+  if (res && res.success && res.summary && res.summary.metrics) {
+    const m = res.summary.metrics;
+    activityTracker.reconcileTodayTotals({
+      mouseEvents: m.mouseEvents,
+      keyboardEvents: m.keystrokes,
+      dateKey: res.summary.date,
+      attendanceId: appState.attendanceId
+    });
+  }
+  return res;
 }
 
 async function refreshTasks() {
@@ -463,6 +517,9 @@ ipcMain.handle('logout', async () => {
   appState.startTime = null;
   store.delete('authToken');
   store.delete('savedCredentials');
+  if (activityTracker) {
+    activityTracker.clearPersistedTotals();
+  }
   apiService.setAuthToken(null);
   updateTrayMenu();
   
@@ -541,7 +598,17 @@ ipcMain.handle('end-day', async () => {
 
 ipcMain.handle('get-daily-summary', async () => {
   try {
-    return await apiService.getDailySummary();
+    const res = await apiService.getDailySummary();
+    if (res && res.success && res.summary && res.summary.metrics && activityTracker) {
+      const m = res.summary.metrics;
+      activityTracker.reconcileTodayTotals({
+        mouseEvents: m.mouseEvents,
+        keyboardEvents: m.keystrokes,
+        dateKey: res.summary.date,
+        attendanceId: appState.attendanceId
+      });
+    }
+    return res;
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -692,7 +759,7 @@ app.whenReady().then(async () => {
     console.log('✓ Reusing saved backend:', savedBaseUrl);
   }
 
-  activityTracker = new ActivityTracker(apiService);
+  activityTracker = new ActivityTracker(apiService, { store });
 
   // TRINETRA periodic capture engine (starts/stops with the workday)
   screenshotEngine = new ScreenshotEngine(apiService);
@@ -806,7 +873,7 @@ app.whenReady().then(async () => {
         if (ownsWorkday) {
           console.log('🟢 Workday is active! Starting tracking automatically...');
           appState.isDayPaused = false;
-          await beginTracking(status.attendanceId, status.startTime, true);
+          await beginTracking(status.attendanceId, status.startTime, false);
         } else {
           console.log('⏸️ Workday started on Mobile — desktop tracking paused until switched to PC.');
           appState.isDayPaused = true;
@@ -892,6 +959,9 @@ app.on('before-quit', () => {
   // window 'close' → hide-to-tray handler, otherwise app.quit() is aborted
   // and the old process keeps the lock and status port forever.
   app.isQuitting = true;
+  if (activityTracker) {
+    activityTracker.persistSessionTotals({ immediate: true });
+  }
   endTracking();
   if (attendancePoller) {
     attendancePoller.stop();
