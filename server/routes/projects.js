@@ -5,6 +5,7 @@ const Task = require("../models/Task");
 const User = require("../models/User");
 const Department = require("../models/Department");
 const authMiddleware = require("../middleware/auth");
+const { isManagerOrAbove } = require("../utils/roles");
 
 // Get all projects (with filtering options)
 router.get("/", authMiddleware, async (req, res) => {
@@ -66,14 +67,13 @@ router.get("/:id", authMiddleware, async (req, res) => {
   }
 });
 
-// Create new project (Admin only)
+// Create new project (Manager / Admin / SuperAdmin)
 router.post("/", authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "Admin") {
+    if (!isManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
-        error: "Access denied. Admin only.",
+        error: "Access denied. Manager, Admin, or SuperAdmin only.",
       });
     }
 
@@ -131,14 +131,13 @@ router.post("/", authMiddleware, async (req, res) => {
   }
 });
 
-// Update project (Admin only)
+// Update project (Manager / Admin / SuperAdmin)
 router.put("/:id", authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "Admin") {
+    if (!isManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
-        error: "Access denied. Admin only.",
+        error: "Access denied. Manager, Admin, or SuperAdmin only.",
       });
     }
 
@@ -191,14 +190,13 @@ router.put("/:id", authMiddleware, async (req, res) => {
   }
 });
 
-// Delete project (Admin only)
+// Delete project (Manager / Admin / SuperAdmin)
 router.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== "Admin") {
+    if (!isManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
-        error: "Access denied. Admin only.",
+        error: "Access denied. Manager, Admin, or SuperAdmin only.",
       });
     }
 

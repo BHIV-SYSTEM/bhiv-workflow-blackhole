@@ -409,6 +409,26 @@ const StartDay = () => {
             border: '1px solid #bbf7d0',
           },
         });
+
+        // End-of-day summary: total worked, idle time, the payable figure
+        // after the daily 1-hour idle concession and whether the day met
+        // the 8h target — the same equation the salary report uses.
+        const workSummary = response?.workSummary || resData.workSummary || null;
+        if (workSummary && Number.isFinite(Number(workSummary.actualHours))) {
+          const idleText = workSummary.idleMinutes > 0
+            ? `${Math.floor(workSummary.idleMinutes / 60)}h ${Math.round(workSummary.idleMinutes % 60)}m idle (first 1h free${workSummary.countedIdleMinutes > 0 ? `, −${workSummary.idleDeductionHours}h deducted` : ', no deduction'})`
+            : 'no idle time recorded';
+          const otText = Number.isFinite(Number(workSummary.overtimeHours)) && workSummary.overtimeHours > 0
+            ? ` · OT ${workSummary.overtimeHours}h (1.5×)`
+            : '';
+          const targetText = workSummary.meetsTarget
+            ? `✅ ${workSummary.actualHours}h — at/above the 8h target`
+            : `⚠️ ${workSummary.actualHours}h — below the 8h target`;
+          toast(
+            `Summary: worked ${workSummary.workedHours}h · ${idleText} · payable ${workSummary.actualHours}h${otText} · ${targetText}`,
+            { duration: 8000 }
+          );
+        }
         if (endDayLocation?.verificationStatus === 'Pending' ||
             response?.endDayLocationVerificationStatus === 'Pending') {
           toast('Attendance recorded. Location verification pending.', { duration: 5000 });

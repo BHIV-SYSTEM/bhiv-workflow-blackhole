@@ -42,6 +42,21 @@ const newSalaryRecordSchema = new mongoose.Schema({
     default: 0,
     min: 0
   },
+  // Idle-concession view of the same day range: the raw total the employee
+  // worked (never rewritten) and the idle time beyond the daily 1-hour grace
+  // that was deducted from it. workingHours = grossWorkingHours −
+  // idleDeductionHours. Records saved before this rule existed carry no
+  // deduction, so their gross equals their working hours.
+  grossWorkingHours: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  idleDeductionHours: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
   holidayHours: {
     type: Number,
     default: 0,

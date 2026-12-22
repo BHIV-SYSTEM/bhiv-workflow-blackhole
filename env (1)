@@ -1,0 +1,20 @@
+# =============================================================================
+# INFIVERSE CLIENT - ENVIRONMENT CONFIGURATION
+# =============================================================================
+#
+# Instructions:
+# 1. This file is optional. The client will connect to http://localhost:5000 by default.
+# 2. If your server is running on a different URL, copy this file to .env.local
+#    and update the VITE_API_URL value.
+# 3. Do NOT commit the .env.local file to version control.
+#
+# =============================================================================
+
+# The base URL of the backend server API.
+VITE_API_URL=http://localhost:5000/api
+
+# VAPID Public Key for Push Notifications
+VITE_VAPID_PUBLIC_KEY=BADpEasJBxhNKtf3LzRxxKvVcK8VEXvsfKw0-7s_6sKmyhj87bpM1VnBk4QUN9jmjygKSL7CTmnLZRt3hQSWcRw
+
+# PRANA Bucket URL for employee monitoring
+VITE_PRANA_BUCKET_URL=http://163.128.209.18:8012/bucket/artifact

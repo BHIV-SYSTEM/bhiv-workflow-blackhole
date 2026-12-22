@@ -7,11 +7,14 @@ import UniverseBackground from "../components/UniverseBackground"
 import { useTheme } from "../components/theme-provider"
 import { useAuth } from "../context/auth-context"
 import { DashboardHeader } from "../components/dashboard/header"
+import { AgentUpdateBanner } from "../components/attendance/AgentUpdateBanner"
+import { useAgentConnection } from "../hooks/useAgentConnection"
 
 export function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const { theme } = useTheme()
   const { user } = useAuth()
+  const agentConnection = useAgentConnection()
   const navigate = useNavigate()
   const [showAimReminder, setShowAimReminder] = useState(false)
 
@@ -105,13 +108,14 @@ useEffect(() => {
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
         {/* Fixed Header */}
         <header className="flex-shrink-0 z-20 sticky top-0">
-          <DashboardHeader sidebarOpen={sidebarOpen} onSidebarToggle={toggleSidebar} />
+          <DashboardHeader sidebarOpen={sidebarOpen} onSidebarToggle={toggleSidebar} agentConnection={agentConnection} />
         </header>
 
         {/* Main Content Area - Full Page */}
-        <main className="flex-1 overflow-auto relative">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden relative">
           <div className="min-h-full p-3 sm:p-5 md:p-6 lg:p-8">
-            <div className="w-full animate-fade-in">
+            <div className="w-full min-w-0 animate-fade-in">
+              <AgentUpdateBanner agentConnection={agentConnection} />
               <Outlet />
             </div>
           </div>

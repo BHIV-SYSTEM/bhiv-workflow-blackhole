@@ -9,6 +9,8 @@ const groqAIService = require('./groqAIService');
 const ocrAnalysisService = require('./ocrAnalysisService');
 const { uploadViolationScreenshot, uploadRegularScreenshot } = require('../utils/cloudinary');
 const { captureSafeScreenshot } = require('../utils/safeScreenshot');
+const { checkScreenshotPolicy } = require('../utils/screenshotPolicy');
+const escapeRegex = require('../utils/escapeRegex');
 
 class IntelligentScreenCaptureService {
   constructor() {
@@ -693,7 +695,23 @@ Respond in JSON format:
       // Check database
       let whitelistResult = { isWhitelisted: false, reason: 'Not in whitelist' };
 
-      if (applicationData.url) {
+      // Ranked application whitelist: an active entry with
+      // screenshot_policy 'never' (priority 1 = highest) means this window is
+      // never captured, whatever else matches.
+      const decision = await checkScreenshotPolicy(
+        applicationData.name,
+        applicationData.title || ''
+      );
+      if (decision.blocked && decision.rule) {
+        whitelistResult = {
+          isWhitelisted: true,
+          reason: 'Application excluded from screenshots (whitelist)',
+          entry: {
+            label: decision.rule.label,
+            priority: decision.rule.priority
+          }
+        };
+      } else if (applicationData.url) {
         const result = await WebsiteWhitelist.isWhitelisted(applicationData.url, employeeId);
         whitelistResult = {
           isWhitelisted: result.allowed,
@@ -701,11 +719,13 @@ Respond in JSON format:
           entry: result.entry
         };
       } else if (applicationData.name) {
-        // Check for application name in whitelist
+        // Approved application: trusted work tool, no capture required.
+        // (These fields now exist on the schema; input is regex-escaped.)
+        const safeName = escapeRegex(applicationData.name);
         const entry = await WebsiteWhitelist.findOne({
           $or: [
-            { application_name: new RegExp(applicationData.name, 'i') },
-            { application_executable: new RegExp(applicationData.name, 'i') }
+            { application_name: new RegExp(safeName, 'i') },
+            { application_executable: new RegExp(safeName, 'i') }
           ],
           is_active: true,
           approval_status: 'approved'

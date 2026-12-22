@@ -245,6 +245,23 @@ const RealTimeTracker = () => {
         } else if (response.endDayLocation?.classification === 'Remote') {
           toast({ title: "Remote Location Verified" });
         }
+        // End-of-day summary: worked, idle, payable after the 1-hour idle
+        // concession and whether the day met the 8h target — the same
+        // equation the salary calculation and the report use.
+        const workSummary = response.workSummary || response.data?.workSummary;
+        if (workSummary && Number.isFinite(Number(workSummary.actualHours))) {
+          const idleText = workSummary.idleMinutes > 0
+            ? `${Math.floor(workSummary.idleMinutes / 60)}h ${Math.round(workSummary.idleMinutes % 60)}m idle (first 1h free${workSummary.countedIdleMinutes > 0 ? `, −${workSummary.idleDeductionHours}h deducted` : ', no deduction'})`
+            : 'no idle time recorded';
+          const otText = Number.isFinite(Number(workSummary.overtimeHours)) && workSummary.overtimeHours > 0
+            ? ` · OT ${workSummary.overtimeHours}h (1.5×)`
+            : '';
+          toast({
+            title: "Today's Summary",
+            description: `Worked ${workSummary.workedHours}h · ${idleText} · Payable ${workSummary.actualHours}h${otText} · ${workSummary.meetsTarget ? '✅ at/above' : '⚠️ below'} the 8h target`,
+            duration: 8000
+          });
+        }
       }
     } catch (error) {
       console.error('Error ending day:', error);

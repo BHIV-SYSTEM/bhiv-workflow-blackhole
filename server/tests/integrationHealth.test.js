@@ -31,7 +31,17 @@ jest.mock("../middleware/auth", () => (req, res, next) => {
   req.user = { id: "test-admin", role: "Admin" };
   next();
 });
-jest.mock("../middleware/adminAuth", () => (req, res, next) => next());
+// Routes destructure named gates (floorManagerOrAboveAuth, ...) off this
+// module — the mock must expose them or the router cannot mount.
+jest.mock("../middleware/adminAuth", () => {
+  const pass = (req, res, next) => next();
+  return Object.assign(pass, {
+    managerOrAboveAuth: pass,
+    superAdminAuth: pass,
+    adminOnlyAuth: pass,
+    floorManagerOrAboveAuth: pass
+  });
+});
 
 // ── Mock bucketClient ────────────────────────────────────────────────────────
 const mockCheckHealth = jest.fn();

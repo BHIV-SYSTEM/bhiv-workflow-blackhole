@@ -93,34 +93,11 @@ export function WorkHoursManager({ employee }) {
       return;
     }
 
-    console.log('🕛 Midnight reset triggered for unended work session');
-    
-    // Calculate hours worked until midnight
-    const startTime = new Date(workSession.startTime);
-    const midnight = startOfDay(new Date());
-    const hoursWorked = differenceInMinutes(midnight, startTime) / 60;
-    
-    // Show warning about spam hours
-    setSpamWarning({
-      hoursWorked: Math.round(hoursWorked * 100) / 100,
-      date: format(startTime, 'MMM dd, yyyy'),
-      message: `Your ${Math.round(hoursWorked * 100) / 100}h work session was auto-ended at midnight. These hours are pending admin review (max 8h can be validated).`
-    });
-    
-    toast({
-      title: "⚠️ Work Session Auto-Ended",
-      description: `Your session from ${format(startTime, 'MMM dd')} was auto-ended at midnight. ${Math.round(hoursWorked * 100) / 100}h sent to admin for review.`,
-      variant: "destructive"
-    });
-    
-    // Clear local state
-    setWorkSession(null);
-    setFrozenProgress(null);
-    setClientBreakMinutes(0);
-    
-    // Clear localStorage
-    clearWorkHoursStorage(currentEmployee?._id || currentEmployee?.id);
-  }, [workSession, currentEmployee, toast, clearWorkHoursStorage]);
+    // Backend supports overnight shifts (midnight auto-end is disabled).
+    // Refresh from backend on date rollover instead of clearing the active shift UI.
+    console.log('🕛 Midnight crossed — syncing ongoing overnight work session with backend');
+    fetchWorkSessionRef.current?.();
+  }, [workSession]);
 
   const lastCheckedDateRef = useRef(new Date());
   const handleMidnightResetRef = useRef(null);

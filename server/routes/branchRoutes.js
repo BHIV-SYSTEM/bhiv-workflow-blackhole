@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Branch = require('../models/Branch');
 const authMiddleware = require('../middleware/auth');
+const { isSuperAdmin, isAdminOrAbove } = require('../utils/roles');
 
 // Get all branches (public - for registration dropdown)
 router.get('/', async (req, res) => {
@@ -20,14 +21,13 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Get all branches including inactive (admin only)
+// Get all branches including inactive (SuperAdmin only)
 router.get('/all', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. SuperAdmin only.' 
       });
     }
 
@@ -68,14 +68,13 @@ router.get('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// Create new branch (admin only)
+// Create new branch (SuperAdmin only)
 router.post('/', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. SuperAdmin only.' 
       });
     }
 
@@ -121,14 +120,13 @@ router.post('/', authMiddleware, async (req, res) => {
   }
 });
 
-// Update branch (admin only)
+// Update branch (SuperAdmin only)
 router.put('/:id', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. SuperAdmin only.' 
       });
     }
 
@@ -184,14 +182,13 @@ router.put('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// Delete branch (admin only)
+// Delete branch (SuperAdmin only)
 router.delete('/:id', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. SuperAdmin only.' 
       });
     }
 
@@ -218,14 +215,13 @@ router.delete('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// Set branch password directly (admin only)
+// Set branch password directly (SuperAdmin only)
 router.post('/:id/set-password', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. SuperAdmin only.' 
       });
     }
 
@@ -271,14 +267,13 @@ router.post('/:id/set-password', authMiddleware, async (req, res) => {
   }
 });
 
-// Verify branch switch password (for switching branches)
+// Verify branch switch password (SuperAdmin or Admin)
 router.post('/verify-switch-password', authMiddleware, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
+    if (!isAdminOrAbove(req.user)) {
       return res.status(403).json({ 
         success: false, 
-        error: 'Access denied. Admin only.' 
+        error: 'Access denied. Admin or SuperAdmin only.' 
       });
     }
 

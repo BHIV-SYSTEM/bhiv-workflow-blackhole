@@ -85,7 +85,7 @@
 
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { Search } from "lucide-react"
+import { ArrowUpCircle, Download, Loader2, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -96,6 +96,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { downloadAgentInstaller } from "@/services/agentInstallerDownload"
+import { useToast } from "@/hooks/use-toast"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { SimpleModeToggle } from "../simple-mode-toggle"
 import { NotificationsPopover } from "../notifications/notifications-popover"
@@ -106,11 +109,33 @@ import { UserDetailsModal } from "./user-details-modal"
 import { Alerts } from "../notifications/Alerts";
 import { BranchSwitcher } from "../BranchSwitcher"
 
-export function DashboardHeader({ sidebarOpen, onSidebarToggle }) {
+export function DashboardHeader({ sidebarOpen, onSidebarToggle, agentConnection }) {
   const navigate = useNavigate()
+  const { toast } = useToast()
   const [selectedUser, setSelectedUser] = useState(null)
   const [showUserModal, setShowUserModal] = useState(false)
+  const [downloadingAgent, setDownloadingAgent] = useState(false)
   const { user, logout } = useAuth()
+
+  const handleHeaderAgentUpdate = async () => {
+    setDownloadingAgent(true)
+    try {
+      const res = await downloadAgentInstaller('exe')
+      toast({
+        title: "Agent update downloaded",
+        description: `${res.fileName} passed SHA-256 verification. Run it if your agent did not auto-update yet.`,
+      })
+      agentConnection?.checkAgent?.({ silent: true })
+    } catch (err) {
+      toast({
+        title: "Update download failed",
+        description: err.message || "Could not download the latest agent installer.",
+        variant: "destructive",
+      })
+    } finally {
+      setDownloadingAgent(false)
+    }
+  }
 
   const handleUserSelect = (selectedUser) => {
     setSelectedUser(selectedUser)
@@ -153,6 +178,66 @@ export function DashboardHeader({ sidebarOpen, onSidebarToggle }) {
 
         {/* Right Section - Action Buttons */}
         <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            {agentConnection?.updateAvailable && agentConnection?.latestVersion && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={`h-8 px-2.5 text-xs font-semibold gap-1.5 border ${
+                      agentConnection.updateRequired
+                        ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/20'
+                        : 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    }`}
+                    title={`Agent update v${agentConnection.latestVersion} available`}
+                  >
+                    <span className={`h-2 w-2 rounded-full animate-pulse ${agentConnection.updateRequired ? 'bg-red-500' : 'bg-primary'}`} />
+                    <ArrowUpCircle className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Update v{agentConnection.latestVersion}</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-80 bg-popover border-border shadow-xl rounded-xl p-4 space-y-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-foreground">
+                      {agentConnection.updateRequired ? 'Agent Update Required' : 'Agent Update Available'}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Installed: <span className="font-mono text-foreground">v{agentConnection.version || '?'}</span> → Latest:{' '}
+                      <span className="font-mono font-semibold text-primary">v{agentConnection.latestVersion}</span>
+                    </p>
+                    {agentConnection.releaseNotes && (
+                      <p className="text-xs text-muted-foreground pt-1">{agentConnection.releaseNotes}</p>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Running agents download &amp; install updates automatically, or you can update manually below.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      className="flex-1 h-8 text-xs"
+                      onClick={handleHeaderAgentUpdate}
+                      disabled={downloadingAgent}
+                    >
+                      {downloadingAgent ? (
+                        <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" data-spinner="true" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5 mr-1.5" />
+                      )}
+                      {downloadingAgent ? 'Downloading…' : 'Update (.exe)'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      onClick={() => navigate('/desktop-agent')}
+                    >
+                      Details
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            )}
             <BranchSwitcher />
             <NotificationsPopover />
             <Alerts />

@@ -10,6 +10,8 @@ const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const DailyAttendance = require('../models/DailyAttendance');
 const DeviceSession = require('../models/DeviceSession');
 const { reverseGeocode } = require('../utils/reverseGeocode');
@@ -33,6 +35,12 @@ const {
   resolveStartReading,
   applyStartAttestation,
 } = require('../utils/liveLocationView');
+// The daily idle-grace equation (1 free idle hour per day) shared with the
+// salary calculation and the monitoring report, so all three agree.
+const { applyIdleGrace, splitHours, dateKey } = require('../utils/salaryHours');
+// Canonical idle for the end-of-day summary — the same evaluator the Daily
+// View, Trinetra and the salary engine use (TRINETRA Policy threshold).
+const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -190,8 +198,7 @@ const getClassifiedLocationDetails = async (reading, result, resolvedStart = nul
 
 const canAccessEmployeeAttendance = async (req, userId) => {
   if (String(req.user.id) === String(userId)) return true;
-  const actorRole = String(req.user.role || '').toLowerCase();
-  if (!['admin', 'manager'].includes(actorRole)) return false;
+  if (!isFloorManagerOrAbove(req.user)) return false;
 
   const [actor, employee] = await Promise.all([
     User.findById(req.user.id).select('tenantId').lean(),
@@ -206,10 +213,9 @@ const canAccessEmployeeAttendance = async (req, userId) => {
 const requireLiveLocationAccess = async (req, res, next) => {
   try {
     const actor = await User.findById(req.user?.id).select('role isActive stillExist').lean();
-    const role = String(actor?.role || '').trim().toLowerCase();
     const active = actor?.isActive !== false && actor?.stillExist !== 0;
-    if (!active || !['admin', 'manager'].includes(role)) {
-      return res.status(403).json({ success: false, error: 'Access denied. Admin or Manager only.' });
+    if (!active || !isFloorManagerOrAbove(actor)) {
+      return res.status(403).json({ success: false, error: 'Access denied. Management privileges required.' });
     }
     req.liveLocationActor = actor;
     return next();
@@ -401,14 +407,34 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     // heartbeat. Phone workdays can start without an agent.
     if (isDesktop) {
       let agentOnline = false;
+      let outdatedAgent = null;
       try {
-        const agentUser = await User.findById(userId).select('agentInstalled agentLastSeen').lean();
+        const agentUser = await User.findById(userId).select('agentInstalled agentLastSeen agentVersion').lean();
         const lastSeenMs = agentUser?.agentLastSeen ? new Date(agentUser.agentLastSeen).getTime() : NaN;
         agentOnline = Boolean(
           agentUser?.agentInstalled && Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs < 2 * 60 * 1000
         );
+        // Mandatory minimum-version enforcement: an outdated agent may not
+        // start a monitored day. The agent is told to update first.
+        if (agentOnline && agentUser?.agentVersion) {
+          try {
+            const { evaluateAgentVersion } = require('../utils/agentRelease');
+            const release = await evaluateAgentVersion(agentUser.agentVersion);
+            if (release.update_required) outdatedAgent = release;
+          } catch (releaseErr) {
+            console.warn(`⚠️ Non-fatal: release policy check failed for user ${userId}:`, releaseErr.message);
+          }
+        }
       } catch (agentErr) {
         console.warn(`⚠️ Non-fatal: Could not verify V1 agent for user ${userId}:`, agentErr.message);
+      }
+
+      if (outdatedAgent) {
+        return res.status(403).json({
+          error: `Your desktop agent (v${outdatedAgent.installed_version}) is below the minimum supported version (v${outdatedAgent.minimum_supported_version}). Update the agent, then retry.`,
+          code: 'UPDATE_REQUIRED',
+          update: outdatedAgent
+        });
       }
 
       if (!agentOnline) {
@@ -878,7 +904,7 @@ router.post('/retry-location/:userId', auth, async (req, res) => {
   }
 });
 
-router.get('/location-verification/pending', auth, adminAuth, async (req, res) => {
+router.get('/location-verification/pending', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const actor = await User.findById(req.user.id).select('tenantId').lean();
     if (!actor?.tenantId) {
@@ -938,7 +964,7 @@ router.get('/location-verification/pending', auth, adminAuth, async (req, res) =
   }
 });
 
-router.patch('/:recordId/location-classification', auth, adminAuth, async (req, res) => {
+router.patch('/:recordId/location-classification', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { classification, reason, locationType = 'StartDay' } = req.body;
@@ -1244,6 +1270,46 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       await dailyRecord.save();
     }
 
+    // End-of-day summary for the employee: what they worked, how much of it
+    // was idle, and the payable figure after the daily 1-hour idle
+    // concession — the exact equation the salary calculation and the
+    // monitoring report's Actual Working Hours column use. Idle comes from
+    // the canonical monitoring evaluator over this day's telemetry (the same
+    // number the Daily View shows), keyed to this attendance date; with no
+    // monitoring data there is no deduction at all.
+    let idleMinutesToday = 0;
+    try {
+      const canonicalIdle = await canonicalIdleByEmployeeDay(
+        [userId],
+        sessionDate,
+        new Date(sessionDateEnd.getTime() - 1),
+        { dateKeyFn: dateKey }
+      );
+      const dayIdle = canonicalIdle.get(`${userId}|${dateKey(sessionDate)}`);
+      idleMinutesToday = dayIdle ? dayIdle.idleSeconds / 60 : 0;
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for end-day summary:', idleErr.message);
+    }
+    const idleGrace = applyIdleGrace(hoursWorked, idleMinutesToday);
+    // 8h regular / 1.5x overtime, split from the SAME payable figure the
+    // salary engine prices — so the overtime reported at end of day is the
+    // overtime that later appears in Salary Management.
+    const daySplit = splitHours(idleGrace.actualHours);
+    const workSummary = {
+      workedHours: Math.round(hoursWorked * 100) / 100,
+      idleMinutes: idleMinutesToday,
+      graceMinutes: idleGrace.graceMinutes,
+      countedIdleMinutes: idleGrace.countedIdleMinutes,
+      idleDeductionHours: idleGrace.idleDeductionHours,
+      actualHours: idleGrace.actualHours,
+      regularHours: daySplit.regularHours,
+      overtimeHours: daySplit.overtimeHours,
+      overtimeMultiplier: 1.5,
+      targetHours: 8,
+      meetsTarget: idleGrace.actualHours >= 8,
+      comparison: idleGrace.actualHours >= 8 ? 'at-or-above-target' : 'below-target'
+    };
+
     // Close the device handover state so the agent stops tracking this workday.
     try {
       await DeviceSession.findOneAndUpdate(
@@ -1308,6 +1374,7 @@ router.post('/end-day/:userId', auth, async (req, res) => {
       attendance: attendanceRecord,
       workday: dailyRecord,
       dailyReport,
+      workSummary,
       telemetryFlushed: true,
       progressReminder: !hasProgressContent,
       progressCompleted: Boolean(hasProgressContent),
@@ -1357,7 +1424,7 @@ router.post('/auto-end-day-midnight', auth, async (req, res) => {
  * Admin validates spam hours - SIMPLE RULE: User gets EXACTLY 8 hours (not more, not less)
  * These 8 hours add to cumulative hours
  */
-router.post('/validate-spam-hours/:recordId', auth, adminAuth, async (req, res) => {
+router.post('/validate-spam-hours/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { reason } = req.body;
@@ -1838,13 +1905,18 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
 
     console.log(`📊 Found ${allUsers.length} active users for branch: ${branchQuery.branch || 'all'}`);
 
-    // Fetch attendance records for today filtered by branch
+    // Fetch attendance records for exactly the employees this view lists.
+    // Joining on user identity instead of the denormalised record.branch
+    // makes the branch scope on the user query above the single source of
+    // truth: a start-day record stamped with a different branch header can
+    // never make a listed employee look absent.
+    const listedUserIds = allUsers.map((user) => user._id);
     const attendance = await Attendance.find({
-      ...branchQuery,
+      user: { $in: listedUserIds },
       date: { $gte: startOfDay, $lte: endOfDay }
     })
       .populate('user', 'name email avatar department employeeId')
-      .sort({ updatedAt: -1 })
+      .sort({ updatedAt: 1 })
       .lean();
 
     console.log(`📊 Found ${attendance.length} attendance records for today`);
@@ -1859,13 +1931,68 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
 
     console.log(`📊 Found ${workSessions.length} work sessions for today`);
 
-    // Create a map of user attendance and work sessions
+    // Create a map of user attendance and work sessions.
+    // More than one flow can write a row for the same employee and day
+    // (start day, biometric import, leave approval). Keep the row that
+    // proves the employee was present — that is the day they actually
+    // lived — and between two rows of equal standing the one most
+    // recently touched.
     const attendanceMap = new Map();
+    const provesPresence = (record) => Boolean(record.isPresent || record.startDayTime);
+    const touchedAt = (record) => (record.updatedAt ? new Date(record.updatedAt).getTime() : 0);
     attendance.forEach(record => {
-      if (record.user && record.user._id) {
-        attendanceMap.set(record.user._id.toString(), record);
+      if (!record.user || !record.user._id) return;
+      const key = record.user._id.toString();
+      const previous = attendanceMap.get(key);
+      if (!previous) {
+        attendanceMap.set(key, record);
+        return;
+      }
+      if (provesPresence(record) !== provesPresence(previous)) {
+        if (provesPresence(record)) attendanceMap.set(key, record);
+        return;
+      }
+      if (touchedAt(record) >= touchedAt(previous)) {
+        attendanceMap.set(key, record);
       }
     });
+
+    // An employee whose day was started by a flow that only wrote the
+    // DailyAttendance row would otherwise be reported absent here. Their
+    // stored start-day values (location, IP, work mode) are surfaced from
+    // that row — the same session's real data, never a guess.
+    const missingUserIds = listedUserIds.filter((id) => !attendanceMap.has(id.toString()));
+    if (missingUserIds.length > 0) {
+      const dailyRows = await DailyAttendance.find({
+        user: { $in: missingUserIds },
+        date: { $gte: startOfDay, $lte: endOfDay }
+      }).sort({ updatedAt: -1 }).lean();
+      const usersById = new Map(allUsers.map((user) => [user._id.toString(), user]));
+      dailyRows.forEach((daily) => {
+        const key = String(daily.user);
+        if (attendanceMap.has(key)) return;
+        attendanceMap.set(key, {
+          _id: daily._id,
+          user: usersById.get(key) || daily.user,
+          date: daily.date,
+          isPresent: Boolean(daily.isPresent || daily.startDayTime),
+          isVerified: true,
+          isLeave: Boolean(daily.isLeave),
+          isLate: daily.status === 'Late',
+          startDayTime: daily.startDayTime || null,
+          endDayTime: daily.endDayTime || null,
+          startDayLocation: daily.startDayLocation || null,
+          endDayLocation: daily.endDayLocation || null,
+          locationHistory: [],
+          workLocationType: daily.workLocationType || null,
+          deviceInfo: {
+            ipAddress: daily.startDayDevice?.ipAddress || daily.endDayDevice?.ipAddress || null,
+            userAgent: daily.startDayDevice?.userAgent || null
+          },
+          source: daily.source || null
+        });
+      });
+    }
 
     const workSessionMap = new Map();
     workSessions.forEach(session => {
@@ -1884,10 +2011,13 @@ router.get('/live', auth, requireLiveLocationAccess, async (req, res) => {
         // Single source of truth: the same location view feeds the Live
         // Location tab, the Live Attendance tab and every other screen.
         const locationView = await buildAttendanceLocationView(attendanceRecord);
+        // A recorded start day IS presence, even if a later partial update
+        // left isPresent unset — the employee did start working.
+        const presentNow = Boolean(attendanceRecord.isPresent || attendanceRecord.startDayTime);
         // User has attendance record
         return {
           ...attendanceRecord,
-          status: attendanceRecord.isPresent ? 
+          status: presentNow ?
             (attendanceRecord.isLate ? 'late' : 'present') :
             (attendanceRecord.isLeave ? 'on-leave' : 'absent'),
           workSession: workSession || null, // Include work session info
@@ -2351,7 +2481,7 @@ router.post('/confirm-upload', auth, async (req, res) => {
  * GET /api/attendance/missed-progress-reasons
  * Admin endpoint to list all explanations submitted on Start Day when previous day's progress was missed.
  */
-router.get('/missed-progress-reasons', auth, adminAuth, async (req, res) => {
+router.get('/missed-progress-reasons', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const {
       startDate,

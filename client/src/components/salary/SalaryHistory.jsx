@@ -284,7 +284,9 @@ const SalaryHistory = () => {
               <th>#</th>
               <th>Employee Name</th>
               <th>Department</th>
-              <th class="text-right">Working Hrs</th>
+              <th class="text-right">Regular Hrs</th>
+              <th class="text-right">OT Hrs</th>
+              <th class="text-right">Actual Hrs</th>
               <th class="text-right">Holiday Hrs</th>
               <th class="text-right">Total Hrs</th>
               <th class="text-right">Rate (₹/hr)</th>
@@ -297,7 +299,9 @@ const SalaryHistory = () => {
                 <td>${index + 1}</td>
                 <td>${record.user?.name || 'Unknown'}</td>
                 <td>${record.user?.department?.name || '-'}</td>
-                <td class="text-right">${record.workingHours?.toFixed(2) || 0}</td>
+                <td class="text-right">${(record.regularHours ?? 0).toFixed(2)}</td>
+                <td class="text-right">${(record.overtimeHours ?? 0).toFixed(2)}</td>
+                <td class="text-right">${(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)}</td>
                 <td class="text-right">${record.holidayHours || 0}</td>
                 <td class="text-right">${record.totalCumulativeHours?.toFixed(2) || 0}</td>
                 <td class="text-right">₹${record.perHourRate || 0}</td>
@@ -307,7 +311,7 @@ const SalaryHistory = () => {
           </tbody>
           <tfoot>
             <tr style="background-color: #3b82f6; color: white; font-weight: bold;">
-              <td colspan="7" class="text-right">Grand Total:</td>
+              <td colspan="9" class="text-right">Grand Total:</td>
               <td class="text-right">₹${records.reduce((sum, r) => sum + (r.confirmedSalary || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
             </tr>
           </tfoot>
@@ -540,7 +544,16 @@ const SalaryHistory = () => {
                                         </Badge>
                                       </div>
                                     </TableHead>
-                                    <TableHead className="text-right">Working Hrs</TableHead>
+                                    <TableHead className="text-right">
+                                      Regular Hrs
+                                    </TableHead>
+                                    <TableHead className="text-right">OT Hrs</TableHead>
+                                    <TableHead className="text-right">
+                                      Actual Hrs
+                                      <span className="block text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
+                                        1h idle free
+                                      </span>
+                                    </TableHead>
                                     <TableHead className="text-right">Holiday Hrs</TableHead>
                                     <TableHead className="text-right">Total Hrs</TableHead>
                                     <TableHead className="text-right">Rate</TableHead>
@@ -557,7 +570,18 @@ const SalaryHistory = () => {
                                           <p className="text-xs text-muted-foreground">{record.user?.department?.name || '-'}</p>
                                         </div>
                                       </TableCell>
-                                      <TableCell className="text-right">{record.workingHours?.toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">{(record.regularHours ?? 0).toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">{(record.overtimeHours ?? 0).toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">
+                                        <span className="font-semibold text-teal-600 dark:text-teal-400">
+                                          {(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)} hrs
+                                        </span>
+                                        {(record.idleDeductionHours || 0) > 0 && (
+                                          <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                                            −{record.idleDeductionHours.toFixed(2)}h idle
+                                          </div>
+                                        )}
+                                      </TableCell>
                                       <TableCell className="text-right">{record.holidayHours || 0} hrs</TableCell>
                                       <TableCell className="text-right font-medium">{record.totalCumulativeHours?.toFixed(2)} hrs</TableCell>
                                       <TableCell className="text-right">₹{record.perHourRate}</TableCell>

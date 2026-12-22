@@ -16,7 +16,7 @@ export const RoleGuard = ({ children, requiredRole = 'Admin' }) => {
   const isAuthorized =
     requiredRole === 'Employee'
       ? true
-      : simulatedRole === 'Admin' || simulatedRole === 'SuperAdmin' || simulatedRole === 'Manager';
+      : ['Admin', 'SuperAdmin', 'Manager', 'Floor Manager'].includes(simulatedRole);
 
   if (!isAuthorized) {
     return (

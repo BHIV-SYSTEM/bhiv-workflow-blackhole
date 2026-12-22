@@ -20,8 +20,17 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 
+// Canonical idle for one sample, in seconds, exactly as the server's shared
+// evaluator classified it (TRINETRA Policy idle threshold, AI exemption,
+// real input is never idle). Raw agent idle_duration is only a fallback.
+const idleSecondsOf = (activity) => {
+  const canonical = Number(activity?.idle_seconds);
+  if (Number.isFinite(canonical)) return canonical;
+  return Number(activity?.idle_duration) || 0;
+};
 
-export function MonitoringDashboard({ employee, monitoringStatus }) {
+
+export function MonitoringDashboard({ employee, monitoringStatus, isActive = true }) {
   const [activityData, setActivityData] = useState([]);
   const [dailyMetrics, setDailyMetrics] = useState(null);
   const [recentAlerts, setRecentAlerts] = useState([]);
@@ -29,49 +38,67 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
   const [loadError, setLoadError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const controllerRef = useRef(null);
+  const cacheRef = useRef(new Map());
 
   useEffect(() => {
-    if (!employee) return undefined;
+    if (!employee || !isActive) return undefined;
     const controller = new AbortController();
     controllerRef.current = controller;
 
     fetchDashboardData(controller.signal);
-    // Real-time updates every 10 seconds (stale requests are aborted first)
-    const interval = setInterval(() => fetchDashboardData(controller.signal, true), 10000);
+
+    let interval = null;
+    const start = () => {
+      if (!interval) interval = setInterval(() => fetchDashboardData(controller.signal, true), 15000);
+    };
+    const stop = () => {
+      if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else stop();
+    };
+    if (document.visibilityState === 'visible') start();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       controller.abort();
-      clearInterval(interval);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [employee, reloadKey]);
+  }, [employee, reloadKey, isActive]);
 
   const fetchDashboardData = useCallback(async (signal, silent = false) => {
     if (!employee?._id && !employee?.employeeId) return;
+    if (silent && document.visibilityState === 'hidden') return;
     const empId = employee._id || employee.employeeId;
-    if (!silent) setLoading(true);
+    const cached = !silent ? cacheRef.current.get(String(empId)) : null;
+    if (cached) {
+      setActivityData(cached.activityData);
+      setDailyMetrics(cached.dailyMetrics);
+      setRecentAlerts(cached.recentAlerts);
+      setLoading(false);
+    } else if (!silent) {
+      setLoading(true);
+    }
     try {
       // Same IST calendar day the backend uses for the daily summary
       const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
       const today = istNow.toISOString().slice(0, 10);
+      const headers = { Authorization: `Bearer ${getAuthToken()}` };
 
-      // Fetch today's activity data
-      const activityResponse = await axios.get(
-        `${API_URL}/monitoring/employees/${empId}/activity?date=${today}`,
-        {
-          headers: { Authorization: `Bearer ${getAuthToken()}` },
-          signal,
-          timeout: 45000
-        }
-      );
-
-      // Fetch recent alerts
-      const alertsResponse = await axios.get(
-        `${API_URL}/monitoring/alerts?employeeId=${empId}&limit=5`,
-        {
-          headers: { Authorization: `Bearer ${getAuthToken()}` },
-          signal,
-          timeout: 45000
-        }
-      );
+      const [activityResponse, alertsResponse] = await Promise.all([
+        axios.get(
+          `${API_URL}/monitoring/employees/${empId}/activity?date=${today}`,
+          { headers, signal, timeout: 45000 }
+        ),
+        axios.get(
+          `${API_URL}/monitoring/alerts?employeeId=${empId}&limit=5`,
+          { headers, signal, timeout: 45000 }
+        )
+      ]);
 
       // Process activity data for charts
       const processedData = processActivityData(
@@ -84,16 +111,24 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
       const metrics = calculateDailyMetrics(activityResponse.data.activities, activityResponse.data.summary);
       setDailyMetrics(metrics);
 
-      setRecentAlerts(alertsResponse.data.alerts || []);
+      const alerts = alertsResponse.data.alerts || [];
+      setRecentAlerts(alerts);
+      cacheRef.current.set(String(empId), {
+        activityData: processedData,
+        dailyMetrics: metrics,
+        recentAlerts: alerts
+      });
       setLoadError(null);
       setLoading(false);
     } catch (error) {
       if (signal?.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error fetching dashboard data:', error);
-      setLoadError(
-        error.response?.data?.error
-        || 'Could not load this dashboard. Please try again.'
-      );
+      if (!cached) {
+        setLoadError(
+          error.response?.data?.error
+          || 'Could not load this dashboard. Please try again.'
+        );
+      }
       setLoading(false);
     }
   }, [employee]);
@@ -123,7 +158,7 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         hourlyData[hour].mouse_samples++;
       }
       hourlyData[hour].productivity_score += (activity.productivity_score || 0);
-      hourlyData[hour].idle_duration += (activity.idle_duration || 0);
+      hourlyData[hour].idle_duration += idleSecondsOf(activity);
       hourlyData[hour].count++;
     });
 
@@ -140,7 +175,9 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         productivity_score: canonicalByHour
           ? (canonicalByHour.get(parseInt(data.hour)) ?? 0)
           : Math.round(data.productivity_score / data.count),
-        idle_duration: Math.round(data.idle_duration / data.count)
+        // Idle minutes actually idle in this hour (this used to divide the
+        // summed seconds by the sample count too, crushing every bar to ~0).
+        idle_duration: Math.round(data.idle_duration / 60)
       }))
       .sort((a, b) => parseInt(a.hour) - parseInt(b.hour));
   };
@@ -152,7 +189,13 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
         avgMouseActivity: summary.mouseActivity || 0,
         avgProductivityScore: summary.dayProductivity?.score ?? summary.productivityScore ?? 0,
         dayProductivity: summary.dayProductivity || null,
-        totalIdleTime: Math.round((summary.idleSeconds || 0) / 60),
+        // Counted idle (post 1-hour grace) matches the Daily View headline;
+        // fall back to raw canonical idle on older payloads.
+        totalIdleTime: Math.round(
+          (Number.isFinite(Number(summary.countedIdleSeconds))
+            ? Number(summary.countedIdleSeconds)
+            : (Number(summary.totalIdleSeconds) || Number(summary.idleSeconds) || 0)) / 60
+        ),
         activeHours: Math.round(((summary.activeSeconds || 0) / 3600) * 100) / 100,
         totalActivities: summary.logCount || (activities?.length || 0)
       };
@@ -175,7 +218,7 @@ export function MonitoringDashboard({ employee, monitoringStatus }) {
       ? activeMouseEntries.reduce((sum, a) => sum + (a.mouse_activity_score || 0), 0) / activeMouseEntries.length
       : 0;
     const avgProductivityScore = activities.reduce((sum, a) => sum + (a.productivity_score || 0), 0) / activities.length;
-    const totalIdleTime = activities.reduce((sum, a) => sum + Math.min(Number(a.interval_seconds || 30), Math.max(0, Number(a.idle_duration || 0))), 0);
+    const totalIdleTime = activities.reduce((sum, a) => sum + Math.min(Number(a.interval_seconds || 30), idleSecondsOf(a)), 0);
     
     // Calculate active hours from interval spans minus idle
     const totalSpanSec = activities.reduce((sum, a) => sum + Math.min(60, Math.max(1, Number(a.interval_seconds || 30))), 0);

@@ -33,6 +33,7 @@ import { Switch } from '@/components/ui/switch';
 import { API_URL, getAuthToken } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
+import { isFloorManagerOrAbove } from '@/lib/roles';
 import { dayScore, dayScoreStyle } from '@/lib/dayProductivity';
 import ScreenshotGallery from './ScreenshotGallery';
 
@@ -99,11 +100,11 @@ const CATEGORY_LABELS = {
 };
 
 const STATUS_STYLES = {
-  active: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-  idle: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-  away: 'bg-orange-500/15 text-orange-400 border-orange-500/30',
-  offline: 'bg-zinc-500/15 text-zinc-400 border-zinc-500/30',
-  monitoring_paused: 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+  active: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30',
+  idle: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30',
+  away: 'bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/30',
+  offline: 'bg-muted text-muted-foreground border-border dark:bg-zinc-500/15 dark:text-zinc-400 dark:border-zinc-500/30',
+  monitoring_paused: 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30'
 };
 
 const STATUS_DOTS = {
@@ -130,8 +131,8 @@ function mouseIntensityPercent(rate) {
 }
 
 const VERIFICATION_STYLES = {
-  verified: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-  evidence_missing: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+  verified: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30',
+  evidence_missing: 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30',
   pending_review: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
   overdue: 'bg-orange-500/15 text-orange-400 border-orange-500/30',
   in_progress: 'bg-zinc-500/15 text-zinc-400 border-zinc-500/30'
@@ -145,12 +146,13 @@ export function TrinetraConsole({
   selectedEmployeeId: propSelectedEmployeeId,
   onSelectEmployeeId,
   searchQuery = '',
-  hideEmployeeSelector = false
+  hideEmployeeSelector = false,
+  isActive = true
 } = {}) {
   const { toast } = useToast();
   const { user: currentUser } = useAuth();
-  // Admins and Managers are allowed by the server to manage the shared policy.
-  const canManage = ['Admin', 'Manager'].includes(currentUser?.role);
+  // SuperAdmin, Admin, Manager, and Floor Manager are allowed to manage monitoring policy.
+  const canManage = isFloorManagerOrAbove(currentUser);
 
   const [range, setRange] = useState('daily');
   const [date, setDate] = useState(todayString);
@@ -307,18 +309,36 @@ const liveTimer = useRef(null);
   }, []);
 
   useEffect(() => {
+    if (!isActive) return undefined;
     fetchLive();
-    // Must match the telemetry cadence (5 s) so the grid shows a fresh sample
-    // per tick instead of stepping over three of them at a time.
-    liveTimer.current = setInterval(() => {
-      fetchLive(true);
-      fetchStatus();
-    }, 5000);
+    const start = () => {
+      if (!liveTimer.current) {
+        liveTimer.current = setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            fetchLive(true);
+            fetchStatus();
+          }
+        }, 5000);
+      }
+    };
+    const stop = () => {
+      if (liveTimer.current) {
+        clearInterval(liveTimer.current);
+        liveTimer.current = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else stop();
+    };
+    if (document.visibilityState === 'visible') start();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      if (liveTimer.current) clearInterval(liveTimer.current);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchLive]);
+  }, [fetchLive, isActive]);
 
   useEffect(() => {
     if (activeTab === 'verification' && verification.employees.length === 0) {
@@ -396,6 +416,7 @@ const liveTimer = useRef(null);
         {
           screenshot: config.screenshot,
           scoring: config.scoring,
+          idle: config.idle,
           alerts: config.alerts
         },
         { headers: authHeaders() }
@@ -481,12 +502,12 @@ const liveTimer = useRef(null);
       {/* -------------------------- Status strip -------------------------- */}
       <Card className="border-primary/20 bg-gradient-to-br from-primary/5 to-transparent">
         <CardContent className="p-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-primary/15 flex items-center justify-center">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="h-10 w-10 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
                 <Eye className="h-5 w-5 text-primary" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-extrabold tracking-tight">TRINETRA AI — Every Activity. Every Task. Complete Visibility.</p>
                 <p className="text-xs text-muted-foreground">
                   Coverage {status?.telemetry?.coverage_percent ?? '—'}% ·{' '}
@@ -496,17 +517,17 @@ const liveTimer = useRef(null);
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <Badge variant="outline" className="text-[10px]">
+            <div className="flex items-center gap-1.5 flex-wrap xl:flex-nowrap shrink-0">
+              <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                 config: {status?.config?.source ?? '—'}
               </Badge>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                 screenshots: {status?.screenshots?.periodic_enabled ? 'on' : 'off'}
               </Badge>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                 open alerts: {status?.alerts?.open ?? 0}
               </Badge>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                 sweep: {status?.alerts?.scheduler?.running ? 'running' : 'stopped'}
               </Badge>
             </div>
@@ -593,22 +614,26 @@ const liveTimer = useRef(null);
       </Card>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="h-auto p-1.5 bg-zinc-950/90 border border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl">
-          <TabsTrigger value="live" className="text-xs font-bold">
-            <Activity className="h-3.5 w-3.5 mr-1.5" /> Eye 1 · Live
-          </TabsTrigger>
-          <TabsTrigger value="visual" className="text-xs font-bold">
-            <Clock className="h-3.5 w-3.5 mr-1.5" /> Eye 2 · Activity
-          </TabsTrigger>
-          <TabsTrigger value="verification" className="text-xs font-bold">
-            <ShieldCheck className="h-3.5 w-3.5 mr-1.5" /> Eye 3 · Deliverables
-          </TabsTrigger>
-          <TabsTrigger value="alerts" className="text-xs font-bold">
-            <AlertTriangle className="h-3.5 w-3.5 mr-1.5" /> Alerts
-          </TabsTrigger>
-          <TabsTrigger value="settings" className="text-xs font-bold">
-            <Settings2 className="h-3.5 w-3.5 mr-1.5" /> Policy
-          </TabsTrigger>
+        <TabsList className="w-full justify-start h-auto p-1.5 bg-card dark:bg-zinc-950/90 border border-border dark:border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl shadow-sm">
+          {[
+            { value: 'live', label: 'Eye 1 · Live', icon: Activity },
+            { value: 'visual', label: 'Eye 2 · Activity', icon: Clock },
+            { value: 'verification', label: 'Eye 3 · Deliverables', icon: ShieldCheck },
+            { value: 'alerts', label: 'Alerts', icon: AlertTriangle },
+            { value: 'settings', label: 'Policy', icon: Settings2 },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <TabsTrigger
+                key={tab.value}
+                value={tab.value}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all text-muted-foreground hover:text-foreground hover:bg-muted/70 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-900/60 bg-transparent border border-transparent data-[state=active]:bg-indigo-600 data-[state=active]:text-white data-[state=active]:font-bold data-[state=active]:shadow-md data-[state=active]:border-indigo-500"
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </TabsTrigger>
+            );
+          })}
         </TabsList>
 
         {/* ---------------------------- EYE 1 ---------------------------- */}
@@ -644,10 +669,10 @@ const liveTimer = useRef(null);
 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {[
-              { label: 'Active', value: live.summary?.active ?? 0, tone: 'text-emerald-400' },
-              { label: 'Idle', value: live.summary?.idle ?? 0, tone: 'text-amber-400' },
-              { label: 'Away', value: live.summary?.away ?? 0, tone: 'text-orange-400' },
-              { label: 'Offline', value: live.summary?.offline ?? 0, tone: 'text-zinc-400' },
+              { label: 'Active', value: live.summary?.active ?? 0, tone: 'text-emerald-600 dark:text-emerald-400' },
+              { label: 'Idle', value: live.summary?.idle ?? 0, tone: 'text-amber-600 dark:text-amber-400' },
+              { label: 'Away', value: live.summary?.away ?? 0, tone: 'text-orange-600 dark:text-orange-400' },
+              { label: 'Offline', value: live.summary?.offline ?? 0, tone: 'text-slate-600 dark:text-zinc-400' },
               { label: 'Total', value: live.summary?.total ?? 0, tone: 'text-foreground' }
             ].map((item) => (
               <div key={item.label} className="rounded-xl border border-border bg-card p-3">
@@ -869,15 +894,15 @@ const liveTimer = useRef(null);
             </div>
             <div className="rounded-xl border border-border bg-card p-3">
               <p className="text-[10px] uppercase text-muted-foreground font-bold">Verified</p>
-              <p className="text-2xl font-extrabold text-emerald-400">{verification.summary?.verified ?? 0}</p>
+              <p className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">{verification.summary?.verified ?? 0}</p>
             </div>
             <div className="rounded-xl border border-border bg-card p-3">
               <p className="text-[10px] uppercase text-muted-foreground font-bold">Evidence missing</p>
-              <p className="text-2xl font-extrabold text-rose-400">{verification.summary?.evidence_missing ?? 0}</p>
+              <p className="text-2xl font-extrabold text-rose-600 dark:text-rose-400">{verification.summary?.evidence_missing ?? 0}</p>
             </div>
             <div className="rounded-xl border border-border bg-card p-3">
               <p className="text-[10px] uppercase text-muted-foreground font-bold">Overdue</p>
-              <p className="text-2xl font-extrabold text-orange-400">{verification.summary?.overdue ?? 0}</p>
+              <p className="text-2xl font-extrabold text-orange-600 dark:text-orange-400">{verification.summary?.overdue ?? 0}</p>
             </div>
           </div>
 
@@ -1068,8 +1093,9 @@ const liveTimer = useRef(null);
                       <Input type="number" min={0} max={64} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.dedupe_distance} onChange={(event) => updateConfigField('screenshot', 'dedupe_distance', Number(event.target.value))} />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[10px] uppercase text-muted-foreground">Retention (days)</Label>
-                      <Input type="number" min={1} max={365} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.retention_days} onChange={(event) => updateConfigField('screenshot', 'retention_days', Number(event.target.value))} />
+                      <Label className="text-[10px] uppercase text-muted-foreground">Retention (days, max 45)</Label>
+                      <Input type="number" min={1} max={45} className="h-9 text-xs" disabled={!canManage} value={config.screenshot.retention_days} onChange={(event) => updateConfigField('screenshot', 'retention_days', Number(event.target.value))} />
+                      <p className="text-[10px] text-muted-foreground">Expired screenshots are deleted automatically.</p>
                     </div>
                     <div className="space-y-1">
                       <Label className="text-[10px] uppercase text-muted-foreground">JPEG quality (30–95)</Label>
@@ -1093,11 +1119,55 @@ const liveTimer = useRef(null);
                 </CardContent>
               </Card>
 
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold flex items-center justify-between">
+                    <span>Idle Time Configuration</span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {config.idle?.enabled !== false ? 'enabled' : 'disabled'}
+                    </Badge>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <p className="text-xs text-muted-foreground">
+                    Configure when employee inactivity counts as idle time. The threshold applies to the monitoring
+                    agent and all backend active/idle calculations. Idle time starts only after the configured
+                    duration of qualifying inactivity.
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                      <div>
+                        <p className="text-xs font-semibold">Enable idle detection</p>
+                        <p className="text-[10px] text-muted-foreground">Classify inactivity as idle time.</p>
+                      </div>
+                      <Switch
+                        checked={config.idle?.enabled !== false}
+                        disabled={!canManage}
+                        onCheckedChange={(checked) => updateConfigField('idle', 'enabled', checked)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] uppercase text-muted-foreground">Idle threshold (minutes)</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={240}
+                        className="h-9 text-xs"
+                        disabled={!canManage || config.idle?.enabled === false}
+                        value={config.idle?.threshold_minutes ?? 5}
+                        onChange={(event) => updateConfigField('idle', 'threshold_minutes', Number(event.target.value))}
+                      />
+                      <p className="text-[10px] text-muted-foreground">e.g. 2, 3, 5, 10 or 15 minutes.</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
               <div className="flex items-center justify-between gap-3">
                 <p className="text-[11px] text-muted-foreground">Changes apply when the desktop agent next refreshes its policy.</p>
                 <Button size="sm" className="h-9 text-xs font-semibold" onClick={handleSaveConfig} disabled={savingConfig || !canManage}>
-                  {savingConfig ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
-                  {canManage ? 'Save policy' : 'Admin or Manager only'}
+                  {savingConfig ? <Loader2 data-spinner="true" className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
+                  {canManage ? 'Save policy' : 'Management role required'}
                 </Button>
               </div>
             </>

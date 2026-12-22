@@ -380,7 +380,7 @@ class ScreenshotEngine extends EventEmitter {
       if (!title.trim()) continue;
       // Privacy hard-stop: never capture personal windows (whatsapp, mail,
       // photos, drives…) even when they are not the foreground window.
-      if (PRIVACY_BLOCKED_REGEX.test(title)) continue;
+      if (this.isBlockedWindow('', title)) continue;
       windows.push({
         index: windows.length,
         label: title,
@@ -424,6 +424,31 @@ class ScreenshotEngine extends EventEmitter {
       this.skippedCount += 1;
       this.emit('status', this.getStatus());
       return { captured: false, reason: 'privacy_blocked' };
+    }
+
+    // Screen captures include background windows, so foreground app detection
+    // alone is not enough. Check all window titles first; if a private window
+    // is open (including a background or minimized WhatsApp window), skip the
+    // entire screen capture rather than risk including its contents.
+    try {
+      const windowSources = await desktopCapturer.getSources({
+        types: ['window'],
+        thumbnailSize: { width: 320, height: 200 },
+        fetchWindowIcons: false
+      });
+      const hasBlockedWindow = (windowSources || []).some((source) =>
+        this.isBlockedWindow('', source && source.name)
+      );
+      if (hasBlockedWindow) {
+        this.skippedCount += 1;
+        this.emit('status', this.getStatus());
+        return { captured: false, reason: 'privacy_blocked' };
+      }
+    } catch (error) {
+      // Fail closed: when window enumeration fails, do not risk a screen grab.
+      this.skippedCount += 1;
+      this.emit('status', this.getStatus());
+      return { captured: false, reason: 'privacy_check_unavailable' };
     }
 
     this.capturing = true;

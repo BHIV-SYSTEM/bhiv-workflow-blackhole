@@ -25,7 +25,7 @@ const crypto = require('crypto');
 const sharp = require('sharp');
 const axios = require('axios');
 const mongoose = require('mongoose');
-const { uploadRegularScreenshot, generateOptimizedScreenshotUrl } = require('../utils/cloudinary');
+const { uploadRegularScreenshot, generateOptimizedScreenshotUrl, deleteViolationScreenshot } = require('../utils/cloudinary');
 
 const auth = require('../middleware/auth');
 const User = require('../models/User');
@@ -40,15 +40,91 @@ const Aim = require('../models/Aim');
 const AuditLog = require('../models/AuditLog');
 const TrinetraConfig = require('../models/TrinetraConfig');
 const engine = require('../services/trinetraEngine');
+const {
+  checkScreenshotPolicy,
+  screenshotExclusionPatterns
+} = require('../utils/screenshotPolicy');
 // Loaded as a model, not just a side-effect import: department names are joined
 // by hand below (see attachDepartments).
 const Department = require('../models/Department');
 const { formatEmployeeId } = require('../utils/employeeId');
 const { isPrivacyWindow } = require('../utils/privacyPatterns');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
-const { getIstDayBounds } = require('../utils/telemetryMetrics');
+const { getIstDayBounds, getIdlePolicy } = require('../utils/telemetryMetrics');
+const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
 
 const router = express.Router();
+
+// Short-lived response cache + inflight deduplication for TRINETRA summary &
+// live telemetry endpoints so 5s polling and multi-admin views don't repeat
+// full-team aggregations.
+const trinetraCache = new Map();
+const trinetraInflight = new Map();
+
+async function respondTrinetraCached(res, { key, ttlMs, staleMs = 0, errorMessage = 'Request failed' }, computeFn) {
+  const now = Date.now();
+  const cached = trinetraCache.get(key);
+  if (cached && cached.expires > now) {
+    return res.json(cached.body);
+  }
+
+  const staleBody = (cached && staleMs > 0 && now - cached.at <= staleMs) ? cached.body : null;
+  const inflight = trinetraInflight.get(key);
+  if (inflight) {
+    if (staleBody) return res.json(staleBody);
+    try {
+      return res.json(await inflight);
+    } catch (err) {
+      if (!res.headersSent) return res.status(500).json({ success: false, error: errorMessage });
+      return undefined;
+    }
+  }
+
+  let servedStale = false;
+  if (staleBody) {
+    servedStale = true;
+    res.json(staleBody);
+  }
+
+  const promise = (async () => {
+    const body = await computeFn();
+    const t = Date.now();
+    for (const [k, v] of trinetraCache) {
+      if ((v.staleExpires || v.expires) <= t) trinetraCache.delete(k);
+    }
+    if (trinetraCache.size >= 40) {
+      const oldest = trinetraCache.keys().next().value;
+      if (oldest) trinetraCache.delete(oldest);
+    }
+    trinetraCache.set(key, {
+      expires: t + ttlMs,
+      staleExpires: t + Math.max(ttlMs, staleMs),
+      at: t,
+      body
+    });
+    return body;
+  })();
+
+  promise.catch(() => {});
+  trinetraInflight.set(key, promise);
+
+  try {
+    const body = await promise;
+    if (!servedStale && !res.headersSent) {
+      res.json(body);
+    }
+  } catch (err) {
+    console.error(errorMessage, err);
+    if (!servedStale && !res.headersSent) {
+      res.status(500).json({ success: false, error: errorMessage });
+    }
+  } finally {
+    if (trinetraInflight.get(key) === promise) {
+      trinetraInflight.delete(key);
+    }
+  }
+  return undefined;
+}
 
 // Roles are stored case-variant across deployments ('admin', 'Admin', …) — the
 // JWT carries the DB value verbatim, so every role comparison here must be
@@ -78,26 +154,26 @@ let schedulerState = {
 /* ------------------------------------------------------------------ */
 
 function isManager(req) {
-  return !!req.user && MANAGER_ROLES.includes(normalizeRole(req.user.role));
+  return !!req.user && isFloorManagerOrAbove(req.user);
 }
 
 function requireManager(req, res, next) {
   if (!isManager(req)) {
     return res.status(403).json({
       success: false,
-      error: 'Access denied. Admin or Manager only.'
+      error: 'Access denied. Management privileges required.'
     });
   }
   return next();
 }
 
-// Management actions that change the shared capture policy are available to
-// the same Admin/Manager roles that may access Employee Monitoring.
+// Management actions that change the shared capture policy / alerts / exports
+// are available to SuperAdmin, Admin, Manager, and Floor Manager.
 function requireAdmin(req, res, next) {
-  if (!req.user || normalizeRole(req.user.role) !== 'admin') {
+  if (!req.user || !isFloorManagerOrAbove(req.user)) {
     return res.status(403).json({
       success: false,
-      error: 'Access denied. Admin only.'
+      error: 'Access denied. Management privileges required.'
     });
   }
   return next();
@@ -105,6 +181,25 @@ function requireAdmin(req, res, next) {
 
 function isValidObjectId(value) {
   return !!value && mongoose.Types.ObjectId.isValid(String(value));
+}
+
+/**
+ * Merge the static/admin blocked-title patterns with the ranked whitelist
+ * exclusion needles (WhatsApp, Gmail, Google Photos, Google Drive, …).
+ * Deduped case-insensitively; empty/short needles are dropped.
+ */
+function mergeBlockedPatterns(...groups) {
+  const seen = new Set();
+  const merged = [];
+  for (const group of groups) {
+    for (const pattern of group || []) {
+      const needle = String(pattern || '').trim().toLowerCase();
+      if (needle.length < 3 || seen.has(needle)) continue;
+      seen.add(needle);
+      merged.push(needle);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -176,7 +271,7 @@ function resolveScope(req, requestedId) {
  */
 async function getMonitoringGate(employeeId) {
   const user = await User.findById(employeeId)
-    .select('name email role department stillExist monitoringPaused')
+    .select('name email role department stillExist monitoringPaused agentVersion')
     .lean();
 
   if (!user) {
@@ -375,6 +470,11 @@ router.get('/config', auth, async (req, res) => {
 router.put('/config', auth, requireManager, async (req, res) => {
   try {
     const settings = await TrinetraConfig.updateSettings(req.body || {}, req.user.id);
+    // Drop the cached idle policy so dashboard maths picks up the new
+    // idle-time configuration immediately instead of on the next TTL sweep.
+    try {
+      require('../utils/telemetryMetrics').invalidateIdlePolicy?.();
+    } catch (_) { /* cache will refresh on TTL anyway */ }
     await writeAudit(req.user.id, 'trinetra_config_update', 'trinetra/config', null);
     res.json({ success: true, config: settings });
   } catch (error) {
@@ -395,12 +495,20 @@ router.get('/agent/config', auth, async (req, res) => {
     const gate = await getMonitoringGate(req.user.id);
     const openDay = gate.allowed ? await findOpenAttendance(req.user.id) : null;
     const screenshot = settings.screenshot;
+    const idle = settings.idle || { enabled: true, threshold_minutes: 5 };
 
     res.json({
       success: true,
       allowed: gate.allowed,
       reason: gate.reason || null,
       day_active: !!openDay,
+      // Idle Time Configuration: the agent uses this for its own idle
+      // classification; the backend uses the same values for dashboard maths.
+      idle: {
+        enabled: idle.enabled !== false,
+        threshold_minutes: Number(idle.threshold_minutes) || 5,
+        threshold_seconds: Math.max(30, Math.round((Number(idle.threshold_minutes) || 5) * 60))
+      },
       capture: {
         // The agent only captures on its own when the mode explicitly includes periodic.
         periodic_enabled: screenshot.mode === 'periodic' || screenshot.mode === 'both',
@@ -414,7 +522,14 @@ router.get('/agent/config', auth, async (req, res) => {
         max_windows_per_capture: screenshot.max_windows_per_capture || 5,
         jpeg_quality: screenshot.jpeg_quality,
         max_upload_bytes: screenshot.max_upload_bytes,
-        blocked_title_patterns: screenshot.blocked_title_patterns || []
+        // Union of the static privacy patterns, the admin-configured title
+        // patterns, and the ranked whitelist exclusions (WhatsApp, Gmail,
+        // Google Photos, Google Drive, …) so the agent refuses to photograph
+        // them on the device as well as on ingest.
+        blocked_title_patterns: mergeBlockedPatterns(
+          screenshot.blocked_title_patterns || [],
+          await screenshotExclusionPatterns()
+        )
       }
     });
   } catch (error) {
@@ -511,6 +626,25 @@ router.post('/agent/screenshot', auth, async (req, res) => {
       });
     }
 
+    // Mandatory minimum-version enforcement: agents below the server's
+    // minimum supported version may not capture until they update.
+    if (gate.user && gate.user.agentVersion) {
+      try {
+        const { evaluateAgentVersion } = require('../utils/agentRelease');
+        const release = await evaluateAgentVersion(gate.user.agentVersion);
+        if (release.update_required) {
+          return res.status(403).json({
+            success: false,
+            error: `Agent version ${release.installed_version} is below the minimum supported version ${release.minimum_supported_version}. Update required.`,
+            code: 'UPDATE_REQUIRED',
+            update: release
+          });
+        }
+      } catch (error) {
+        console.warn('[trinetra] screenshot version gate skipped:', error.message);
+      }
+    }
+
     const openDay = await findOpenAttendance(employeeId);
     if (!openDay) {
       return res.status(403).json({
@@ -538,6 +672,21 @@ router.post('/agent/screenshot', auth, async (req, res) => {
         stored: false,
         skipped: 'privacy_blocked',
         message: 'Window matched a blocked/privacy title pattern; capture discarded'
+      });
+    }
+
+    // Ranked whitelist exclusion — admin-configurable "Screenshot policy:
+    // Never" entries (priority 1 = highest). Checked after the static privacy
+    // patterns so the two layers compose: a matching entry discards the
+    // capture no matter which layer found it first.
+    const whitelistDecision = await checkScreenshotPolicy(activeApp, windowTitle);
+    if (whitelistDecision.blocked) {
+      return res.status(202).json({
+        success: true,
+        stored: false,
+        skipped: 'whitelist_blocked',
+        matched_entry: whitelistDecision.rule ? whitelistDecision.rule.label : null,
+        message: 'Window matched a never-capture whitelist entry; capture discarded'
       });
     }
 
@@ -885,6 +1034,16 @@ router.get('/telemetry/live', auth, async (req, res) => {
       return res.status(scope.status).json({ success: false, error: scope.error });
     }
 
+    const cacheKey = `live|${scope.employeeId || 'all'}`;
+    return await respondTrinetraCached(
+      res,
+      {
+        key: cacheKey,
+        ttlMs: 4000,
+        staleMs: 25000,
+        errorMessage: '[trinetra] live telemetry failed'
+      },
+      async () => {
     const settings = await TrinetraConfig.getSettings();
     const { start, end } = engine.getDayBounds(new Date());
 
@@ -904,13 +1063,13 @@ router.get('/telemetry/live', auth, async (req, res) => {
     }
 
     if (users.length === 0) {
-      return res.json({
+      return {
         success: true,
         employees: [],
         summary: { total: 0, active: 0, idle: 0, away: 0, offline: 0 },
         generated_at: new Date(),
         config_source: settings.source
-      });
+      };
     }
 
     const employeeIds = users.map((user) => user._id);
@@ -976,7 +1135,9 @@ router.get('/telemetry/live', auth, async (req, res) => {
       recentByEmployee.get(empKey).push(sample);
     }
 
-    const idleThreshold = settings.scoring.idle_threshold_seconds || 120;
+    // One threshold everywhere: the TRINETRA Policy's Idle Time Configuration,
+    // the same value /team-summary and /daily-summary classify idle with.
+    const idleThreshold = getIdlePolicy().thresholdSeconds;
     const awayMinutes = Math.max(5, Math.round(idleThreshold / 60));
 
     const employees = users.map((user) => {
@@ -1106,16 +1267,18 @@ router.get('/telemetry/live', auth, async (req, res) => {
       { total: 0, active: 0, idle: 0, away: 0, offline: 0 }
     );
 
-    res.json({
+    return {
       success: true,
       employees: employees.sort((a, b) => a.name.localeCompare(b.name)),
       summary,
       generated_at: new Date(),
       config_source: settings.source
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('[trinetra] live telemetry failed:', error);
-    res.status(500).json({ success: false, error: 'Failed to build live telemetry' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to build live telemetry' });
   }
 });
 
@@ -1176,8 +1339,21 @@ async function buildProductivityRows(settings, users, start, end) {
 // GET /api/trinetra/productivity/summary?range=daily|weekly&date=...&department=...
 router.get('/productivity/summary', auth, async (req, res) => {
   try {
-    const settings = await TrinetraConfig.getSettings();
     const range = String(req.query.range || 'daily').toLowerCase();
+    const deptKey = req.query.department || 'all';
+    const scopeKey = isManager(req) ? 'mgr' : String(req.user.id);
+    const cacheKey = `prod_summary|${scopeKey}|${range}|${req.query.date || 'today'}|${deptKey}`;
+
+    return await respondTrinetraCached(
+      res,
+      {
+        key: cacheKey,
+        ttlMs: 15000,
+        staleMs: 120000,
+        errorMessage: '[trinetra] productivity summary failed'
+      },
+      async () => {
+    const settings = await TrinetraConfig.getSettings();
     const anchor = parseDateParam(req.query.date);
     const { start, end } = engine.getPeriodBounds(range, anchor);
 
@@ -1209,30 +1385,33 @@ router.get('/productivity/summary', auth, async (req, res) => {
 
     // Canonical day progress (same engine as monitoring/reports/work session),
     // scoped to today in IST regardless of the selected trinetra range.
+    // Single batch query instead of per-employee N+1 queries.
     let dayProgress = 0;
     let dayProductivity = { score: 0, zone: 'none' };
     try {
       const { start: todayStart, end: todayEnd } = getIstDayBounds();
-      const scoresByEmployee = new Map();
-      for (let i = 0; i < users.length; i += 10) {
-        const batch = users.slice(i, i + 10);
-        const batchScores = await Promise.all(batch.map(async (employee) => {
-          const logs = await EmployeeActivity.find({
-            employee: employee._id,
+      const empIds = users.map((u) => u._id);
+      const todayLogsAll = empIds.length > 0
+        ? await EmployeeActivity.find({
+            employee: { $in: empIds },
             timestamp: { $gte: todayStart, $lte: todayEnd }
           })
-            .select('timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
-            .sort({ timestamp: 1 })
-            .limit(20000)
-            .lean();
-          const result = computeDayProductivity(logs, { details: false });
-          return {
-            id: String(employee._id),
-            progress: result.score,
-            zone: result.zone
-          };
-        }));
-        batchScores.forEach(({ id, progress, zone }) => scoresByEmployee.set(id, { score: progress, zone }));
+            .select('employee timestamp keystroke_count mouse_activity_score mouse_event_count idle_duration interval_seconds active_application app_category aiEngaged')
+            .sort({ employee: 1, timestamp: 1 })
+            .limit(1000000)
+            .lean()
+        : [];
+      const logsByEmp = new Map();
+      for (const log of todayLogsAll) {
+        const k = String(log.employee);
+        if (!logsByEmp.has(k)) logsByEmp.set(k, []);
+        logsByEmp.get(k).push(log);
+      }
+      const scoresByEmployee = new Map();
+      for (const employee of users) {
+        const id = String(employee._id);
+        const result = computeDayProductivity(logsByEmp.get(id) || [], { details: false });
+        scoresByEmployee.set(id, { score: result.score, zone: result.zone });
       }
       const results = [...scoresByEmployee.values()];
       dayProgress = results.length
@@ -1255,7 +1434,7 @@ router.get('/productivity/summary', auth, async (req, res) => {
       console.error('[trinetra] canonical day progress failed:', error.message);
     }
 
-    res.json({
+    return {
       success: true,
       range,
       period: { start, end },
@@ -1263,7 +1442,7 @@ router.get('/productivity/summary', auth, async (req, res) => {
         focus_weight: settings.scoring.focus_weight,
         intensity_weight: settings.scoring.intensity_weight,
         deliverable_weight: settings.scoring.deliverable_weight,
-        idle_threshold_seconds: settings.scoring.idle_threshold_seconds
+        idle_threshold_seconds: getIdlePolicy().thresholdSeconds
       },
       team: {
         employees: rows.length,
@@ -1287,10 +1466,12 @@ router.get('/productivity/summary', auth, async (req, res) => {
         return bScore - aScore;
       }),
       generated_at: new Date()
-    });
+    };
+      }
+    );
   } catch (error) {
     console.error('[trinetra] productivity summary failed:', error);
-    res.status(500).json({ success: false, error: 'Failed to build productivity summary' });
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'Failed to build productivity summary' });
   }
 });
 
@@ -1444,7 +1625,7 @@ router.get('/verification/matrix', auth, async (req, res) => {
       for (const activity of employeeActivities) {
         if (!activity.task_id) continue;
         const seconds = engine.intervalSeconds(activity);
-        const isIdle = engine.isIdleInterval(activity, settings.scoring.idle_threshold_seconds || 120);
+        const isIdle = engine.isIdleInterval(activity);
         if (isIdle) continue;
         const taskKey = String(activity.task_id);
         taskSeconds[taskKey] = (taskSeconds[taskKey] || 0) + seconds;
@@ -2092,39 +2273,89 @@ router.post('/alerts/:alertId/resolve', auth, requireAdmin, async (req, res) => 
 /* ------------------------------------------------------------------ */
 
 /**
- * Purge TRINETRA periodic captures past the configured retention window.
- * Deliberately scoped to `metadata.trinetra_mode: 'periodic'` so violation
- * evidence (which may be needed for policy/legal review) is never touched by
- * this layer — its lifecycle stays with the existing monitoring service.
+ * Automatic screenshot retention (45 days).
+ *
+ * Deletes screenshots older than the retention window — by default the
+ * latest 45 days only are kept. Admins may tighten the window through the
+ * policy's retention_days, but the sweep never keeps a capture longer than
+ * 45 days.
+ *
+ * For every expired capture this removes, in order:
+ *   1. the physical file on disk (missing files are tolerated),
+ *   2. the Cloudinary object when one was uploaded,
+ *   3. the database record.
+ *
+ * Runs in batches (oldest first) so neither MongoDB nor storage is
+ * overloaded; failed records are kept and retried on the next sweep.
+ * Cutoffs are computed from absolute timestamps, so timezone differences
+ * cannot cause premature deletion.
  */
 async function runRetentionSweep() {
   const settings = await TrinetraConfig.getSettings();
-  const days = Math.max(1, Number(settings.screenshot.retention_days) || 90);
+  const configured = Math.max(1, Number(settings.screenshot.retention_days) || 45);
+  const days = Math.min(45, configured);
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-  const stale = await ScreenCapture.find({
-    timestamp: { $lt: cutoff },
-    'metadata.trinetra_mode': 'periodic'
-  })
-    .select('_id file_path')
-    .lean();
+  const BATCH_SIZE = 200;
+  let deleted = 0;
+  let failed = 0;
 
-  if (stale.length === 0) {
-    return { retention_days: days, cutoff, deleted: 0 };
-  }
+  for (;;) {
+    const stale = await ScreenCapture.find({ timestamp: { $lt: cutoff } })
+      .select('_id file_path metadata.cloudinary_public_id')
+      .sort({ timestamp: 1 }) // oldest expired first
+      .limit(BATCH_SIZE)
+      .lean();
 
-  for (const capture of stale) {
-    if (!capture.file_path) continue;
-    try {
-      await fs.unlink(capture.file_path);
-    } catch (error) {
-      // A missing file must not block the metadata purge.
+    if (stale.length === 0) break;
+
+    const ids = [];
+    for (const capture of stale) {
+      // 1. Physical file — a missing file must not block the metadata purge.
+      if (capture.file_path) {
+        try {
+          await fs.unlink(capture.file_path);
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            console.warn(`[trinetra] retention: file delete failed for ${capture._id}:`, error.message);
+          }
+        }
+      }
+
+      // 2. Cloud object — deleting only DB records would leak storage.
+      const publicId = capture.metadata && capture.metadata.cloudinary_public_id;
+      if (publicId) {
+        try {
+          await deleteViolationScreenshot(publicId);
+        } catch (error) {
+          console.warn(`[trinetra] retention: cloud delete failed for ${capture._id}:`, error.message);
+        }
+      }
+
+      ids.push(capture._id);
     }
+
+    // 3. Database records (batched). On failure the records stay behind and
+    // are retried by the next sweep — never loop on the same batch.
+    let batchDeleted = 0;
+    try {
+      const deletion = await ScreenCapture.deleteMany({ _id: { $in: ids } });
+      batchDeleted = deletion.deletedCount || 0;
+      deleted += batchDeleted;
+      failed += stale.length - batchDeleted;
+    } catch (error) {
+      console.warn('[trinetra] retention: batch record delete failed:', error.message);
+      failed += stale.length;
+    }
+
+    if (batchDeleted === 0) break; // avoid retrying a stuck batch in-loop
+    if (stale.length < BATCH_SIZE) break;
   }
 
-  const deletion = await ScreenCapture.deleteMany({ _id: { $in: stale.map((capture) => capture._id) } });
-
-  return { retention_days: days, cutoff, deleted: deletion.deletedCount };
+  if (deleted > 0 || failed > 0) {
+    console.log(`🧹 TRINETRA retention: deleted ${deleted} screenshot(s) older than ${days}d (${failed} record(s) left for retry)`);
+  }
+  return { retention_days: days, cutoff, deleted, failed };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2359,7 +2590,7 @@ function startTrinetraScheduler() {
           schedulerState.last_retention_at = new Date();
           schedulerState.last_retention_deleted = purge.deleted;
           if (purge.deleted > 0) {
-            console.log(`🧿 TRINETRA retention: purged ${purge.deleted} periodic capture(s) older than ${purge.retention_days}d`);
+            console.log(`🧿 TRINETRA retention: purged ${purge.deleted} screenshot(s) older than ${purge.retention_days}d`);
           }
         } catch (error) {
           console.warn('[trinetra] retention sweep failed:', error.message);

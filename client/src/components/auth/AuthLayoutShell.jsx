@@ -1,7 +1,8 @@
 "use client"
 
+import { Link } from "react-router-dom"
 import { motion } from "framer-motion"
-import { Sun, Moon, Sparkles, ShieldCheck } from "lucide-react"
+import { Sun, Moon, Sparkles, ShieldCheck, ArrowLeft } from "lucide-react"
 import { useTheme } from "../theme-provider"
 import UniverseBackground from "../UniverseBackground"
 
@@ -55,13 +56,26 @@ export function AuthLayoutShell({ children, maxWidth = "max-w-md" }) {
 
       {/* Top Navigation & Theme Switcher Bar */}
       <header className="relative z-20 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-2 flex items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border border-border/70 bg-card/80 backdrop-blur-md shadow-sm">
-          <span className="flex h-6 w-6 items-center justify-center rounded-full gradient-primary text-primary-foreground shadow-sm">
-            <ShieldCheck className="h-3.5 w-3.5" />
-          </span>
-          <span className="text-xs sm:text-sm font-semibold tracking-tight text-foreground">
-            Infiverse Workflow
-          </span>
+        <div className="flex items-center gap-2 sm:gap-3">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/80 bg-card/85 backdrop-blur-md shadow-sm text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hover:border-primary/40 transition-all"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to Home</span>
+          </Link>
+
+          <Link
+            to="/"
+            className="hidden sm:inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border border-border/70 bg-card/80 backdrop-blur-md shadow-sm hover:border-primary/40 transition-colors"
+          >
+            <span className="flex h-6 w-6 items-center justify-center rounded-full gradient-primary text-primary-foreground shadow-sm">
+              <ShieldCheck className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs sm:text-sm font-semibold tracking-tight text-foreground">
+              Niyantran Workflow
+            </span>
+          </Link>
         </div>
 
         <div

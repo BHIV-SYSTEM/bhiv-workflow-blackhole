@@ -7,7 +7,7 @@
  * Zero mock fallbacks.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Card, { CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card.jsx';
 import Table, { TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/ui/Table.jsx';
 import Badge from '../../components/ui/Badge.jsx';
@@ -16,15 +16,43 @@ import CategoryDonut from '../../components/charts/CategoryDonut.jsx';
 import monitoringV2Api from '../../services/monitoringV2Api.js';
 import { Laptop, Clock, ShieldCheck, User } from 'lucide-react';
 
+// Cache for team data
+const activityCache = new Map();
+const ACTIVITY_CACHE_TTL = 8000; // 8 seconds
+
+const getActivityCachedData = (key) => {
+  const cached = activityCache.get(key);
+  if (cached && Date.now() - cached.timestamp < ACTIVITY_CACHE_TTL) {
+    return cached.data;
+  }
+  return null;
+};
+
+const setActivityCachedData = (key, data) => {
+  activityCache.set(key, { data, timestamp: Date.now() });
+};
+
 export const EmployeeActivityPage = () => {
   const [employees, setEmployees] = useState([]);
   const [selectedEmpId, setSelectedEmpId] = useState('');
   const [timeline, setTimeline] = useState([]);
   const [categories, setCategories] = useState([]);
 
-  // Fetch real team members
+  // Fetch real team members with caching
   useEffect(() => {
     let mounted = true;
+    const cacheKey = 'activity_team';
+    
+    // Check cache first
+    const cachedTeam = getActivityCachedData(cacheKey);
+    if (cachedTeam) {
+      setEmployees(cachedTeam);
+      if (cachedTeam.length > 0) {
+        setSelectedEmpId(cachedTeam[0].employeeId || cachedTeam[0].sessionId);
+      }
+      return;
+    }
+    
     async function loadTeam() {
       try {
         const res = await monitoringV2Api.getLiveTeam();
@@ -32,6 +60,8 @@ export const EmployeeActivityPage = () => {
         if (mounted && team.length > 0) {
           setEmployees(team);
           setSelectedEmpId(team[0].employeeId || team[0].sessionId);
+          // Cache the team data
+          setActivityCachedData(cacheKey, team);
         } else if (mounted) {
           setEmployees([]);
           setSelectedEmpId('');
@@ -56,6 +86,8 @@ export const EmployeeActivityPage = () => {
     }
 
     let mounted = true;
+    let abortController = new AbortController();
+    
     async function loadTimeline() {
       try {
         const res = await monitoringV2Api.getDailyTimeline({ employeeId: selectedEmpId });
@@ -81,6 +113,11 @@ export const EmployeeActivityPage = () => {
     }
 
     loadTimeline();
+    
+    return () => {
+      mounted = false;
+      abortController.abort();
+    };
   }, [selectedEmpId]);
 
   const selectedEmployee = employees.find((m) => (m.employeeId || m.sessionId) === selectedEmpId) || null;

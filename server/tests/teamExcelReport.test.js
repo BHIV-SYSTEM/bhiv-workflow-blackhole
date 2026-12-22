@@ -179,33 +179,34 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
       const headerValues = teamSheet.getRow(8).values.slice(1);
       expect(headerValues).toEqual([
         'Rank', 'Emp ID', 'Name', 'Date', 'Activities', 'Productivity (%)',
-        'Rating', 'Active Hour', 'Idle Time', 'Key Strokes', 'Mouse Score',
+        'Rating', 'Total Active Hour', 'Effective Active Time', 'Idle Time', 'Key Strokes', 'Mouse Score',
         'Efficiency', 'AIMS', 'BLOCKERS/ERRORS', 'ACHIEVEMENTS',
         'Combined Score', 'Performance Group'
       ]);
 
       // Row 9: High (>=80%), Active Hour > 8h -> Purple
       expect(teamSheet.getRow(9).getCell(3).value).toBe('Prakash Yadav');
-      expect(teamSheet.getRow(9).getCell(9).value).toBe('0h 45m');
+      expect(teamSheet.getRow(9).getCell(9).value).toBe('9h 0m');
+      expect(teamSheet.getRow(9).getCell(10).value).toBe('0h 45m');
       expect(teamSheet.getRow(9).getCell(8).fill.fgColor.argb).toBe('FF6B21A8');
       expect(teamSheet.getRow(9).getCell(1).fill.fgColor.argb).toBe('FFD1FAE5');
 
       // Row 10: Moderate (65%-79%), Missing Keystrokes -> Blue, empty Achievement -> 'None'
       expect(teamSheet.getRow(10).getCell(3).value).toBe('Gauri Deshpande');
       expect(teamSheet.getRow(10).getCell(1).fill.fgColor.argb).toBe('FFFED7AA');
-      expect(teamSheet.getRow(10).getCell(10).value).toBe('-');
-      expect(teamSheet.getRow(10).getCell(10).fill.fgColor.argb).toBe('FF1D4ED8');
-      expect(teamSheet.getRow(10).getCell(15).value).toBe('None');
-      expect(teamSheet.getRow(10).getCell(17).value).toBe('Moderate Performance (65%-79%)');
+      expect(teamSheet.getRow(10).getCell(11).value).toBe('-');
+      expect(teamSheet.getRow(10).getCell(11).fill.fgColor.argb).toBe('FF1D4ED8');
+      expect(teamSheet.getRow(10).getCell(16).value).toBe('None');
+      expect(teamSheet.getRow(10).getCell(18).value).toBe('Moderate Performance (65%-79%)');
 
       // Row 11: Low (<65%), Dark Red row, Active < 1h -> Dark Red, all 3 missing -> NOT Mention + Rating 0.0
       expect(teamSheet.getRow(11).getCell(3).value).toBe('Karan Bharda');
       expect(teamSheet.getRow(11).getCell(1).fill.fgColor.argb).toBe('FF991B1B');
       expect(teamSheet.getRow(11).getCell(7).value).toBe(0);
       expect(teamSheet.getRow(11).getCell(8).fill.fgColor.argb).toBe('FF7F1D1D');
-      expect(teamSheet.getRow(11).getCell(13).value).toBe('NOT Mention');
-      expect(teamSheet.getRow(11).getCell(13).fill.fgColor.argb).toBe('FF7F1D1D');
-      expect(teamSheet.getRow(11).getCell(17).value).toBe('Low Performance (<65%)');
+      expect(teamSheet.getRow(11).getCell(14).value).toBe('NOT Mention');
+      expect(teamSheet.getRow(11).getCell(14).fill.fgColor.argb).toBe('FF7F1D1D');
+      expect(teamSheet.getRow(11).getCell(18).value).toBe('Low Performance (<65%)');
 
       // Executive Summary formulas use 65% and <65%
       const summarySheet = wb.getWorksheet('Executive Summary');
@@ -413,5 +414,137 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('telemetryMetrics applies 1-hour daily idle grace allowance and computes Effective Active Time', () => {
+    const base = new Date('2026-12-01T04:00:00.000Z').getTime();
+    const buildIdleLogs = (count) => Array.from({ length: count }, (_, idx) => ({
+      timestamp: new Date(base + idx * 60000),
+      interval_seconds: 60,
+      keystroke_count: 0,
+      mouse_activity_score: 0,
+      idle_duration: 360 + idx * 60,
+      active_application: { name: 'VS Code' },
+      metadata: { source: 'desktop_agent' }
+    }));
+
+    // Case 1: 45m raw idle (45 * 60s = 2700s <= 1h grace) on an 8h 30m session -> countedIdle = 0m, effective = 8h 30m
+    const underRes = summarizeActivitiesWithSession(buildIdleLogs(45), { sessionSeconds: 8 * 3600 + 1800 });
+    expect(underRes.rawIdleSeconds).toBe(2700);
+    expect(underRes.countedIdleSeconds).toBe(0);
+    expect(underRes.countedIdleTimeFormatted).toBe('0h 0m');
+    expect(underRes.activeSeconds).toBe(8 * 3600 + 1800);
+    expect(underRes.effectiveActiveSeconds).toBe(8 * 3600 + 1800);
+    expect(underRes.effectiveActiveHoursFormatted).toBe('8h 30m');
+
+    // Case 2: 1h 03m raw idle (63 * 60s = 3780s = 3600 + 180s) on an 8h 30m session -> countedIdle = 3m, effective = 8h 27m
+    const overRes = summarizeActivitiesWithSession(buildIdleLogs(63), { sessionSeconds: 8 * 3600 + 1800 });
+    expect(overRes.rawIdleSeconds).toBe(3780);
+    expect(overRes.countedIdleSeconds).toBe(180);
+    expect(overRes.countedIdleTimeFormatted).toBe('0h 3m');
+    expect(overRes.activeSeconds).toBe(8 * 3600 + 1800);
+    expect(overRes.effectiveActiveSeconds).toBe(8 * 3600 + 1620);
+    expect(overRes.effectiveActiveHoursFormatted).toBe('8h 27m');
+  });
+
+  test('exportTeamCSV and generateEmployeeReport include Total Active Hour and Effective Active Time', async () => {
+    const reportGenerator = require('../services/reportGenerator');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'niyantran-csv-ind-'));
+    const origDir = reportGenerator.reportsDir;
+    const origGatherTeam = reportGenerator.gatherTeamReportData.bind(reportGenerator);
+    const origGatherEmp = reportGenerator.gatherReportData.bind(reportGenerator);
+    const origGetEmpInfo = reportGenerator.getEmployeeInfo.bind(reportGenerator);
+
+    reportGenerator.reportsDir = tmpDir;
+    reportGenerator.gatherTeamReportData = async () => ({
+      period: { startDate: '2026-12-01', endDate: '2026-12-01' },
+      totalEmployees: 1,
+      activeMembersCount: 1,
+      teamSummary: {
+        teamAvgProductivity: 85,
+        teamAvgRating: 4.5,
+        teamTotalHours: 8.5,
+        teamTotalHoursFormatted: '8h 30m',
+        teamTotalEffectiveHours: 8.45,
+        teamTotalEffectiveHoursFormatted: '8h 27m',
+        teamTotalIdleHoursFormatted: '0h 3m',
+        teamTotalKeystrokes: 1200,
+        teamTotalAlerts: 0,
+        teamTotalActivities: 50
+      },
+      members: [
+        {
+          id: 'emp1',
+          employeeId: 'BHIV101',
+          name: 'Aarav Sharma',
+          email: 'aarav@blackholeinfiverse.com',
+          totalActivities: 50,
+          avgProductivity: 85,
+          activeSeconds: 8 * 3600 + 1800,
+          activeHoursFormatted: '8h 30m',
+          effectiveActiveSeconds: 8 * 3600 + 1620,
+          effectiveActiveHoursFormatted: '8h 27m',
+          idleSeconds: 180,
+          idleTimeFormatted: '0h 3m',
+          totalKeystrokes: 1200,
+          avgMouse: 80,
+          efficiency: 'High Efficiency',
+          effColor: '#10b981',
+          aim: 'Ship idle grace metrics',
+          blocker: 'None',
+          achievement: 'Completed backend and frontend wiring'
+        }
+      ],
+      teamApps: { 'VS Code': 50 },
+      alertStats: {},
+      dailyTeamScores: []
+    });
+
+    const actTime = new Date('2026-12-01T05:00:00.000Z');
+    reportGenerator.gatherReportData = async () => ({
+      screenshots: [],
+      activities: [
+        {
+          timestamp: actTime,
+          interval_seconds: 5,
+          keystroke_count: 100,
+          mouse_activity_score: 75,
+          idle_duration: 3780,
+          active_application: { name: 'VS Code', title: 'reportGenerator.js' },
+          metadata: { source: 'desktop_agent' }
+        }
+      ],
+      alerts: [],
+      attendances: [],
+      sessionsMap: new Map([['emp1_2026-12-01', { sessionSeconds: 8 * 3600 + 1800 }]]),
+      aims: [{ date: actTime, aims: 'Ship metrics', blockers: 'None', achievements: 'Done' }],
+      progresses: [],
+      period: { startDate: '2026-12-01', endDate: '2026-12-01' }
+    });
+    reportGenerator.getEmployeeInfo = async () => ({
+      _id: 'emp1',
+      employeeId: 'BHIV101',
+      name: 'Aarav Sharma',
+      email: 'aarav@blackholeinfiverse.com',
+      department: 'Engineering'
+    });
+
+    try {
+      const teamCsv = await reportGenerator.exportTeamCSV('2026-12-01', '2026-12-01');
+      const csvText = fs.readFileSync(teamCsv.filepath, 'utf8');
+      expect(csvText).toContain('Total Active Hour,Effective Active Time,Idle Time');
+      expect(csvText).toContain('"8h 30m","8h 27m","0h 3m"');
+
+      const empPdf = await reportGenerator.generateEmployeeReport('emp1', '2026-12-01', '2026-12-01');
+      expect(fs.existsSync(empPdf.filepath)).toBe(true);
+      expect(empPdf.size).toBeGreaterThan(1500);
+      expect(fs.readFileSync(empPdf.filepath).subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    } finally {
+      reportGenerator.reportsDir = origDir;
+      reportGenerator.gatherTeamReportData = origGatherTeam;
+      reportGenerator.gatherReportData = origGatherEmp;
+      reportGenerator.getEmployeeInfo = origGetEmpInfo;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15000);
 });
 

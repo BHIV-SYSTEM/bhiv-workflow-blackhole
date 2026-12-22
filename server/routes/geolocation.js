@@ -10,7 +10,7 @@
 const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
-const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
 
 // Helper to get client IP
@@ -233,7 +233,7 @@ router.get('/office-config', auth, (req, res) => {
 });
 
 // Admin: Get all location check-ins for a date range
-router.get('/checkin-history', auth, adminAuth, async (req, res) => {
+router.get('/checkin-history', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate, userId } = req.query;
     

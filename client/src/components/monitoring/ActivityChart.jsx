@@ -36,6 +36,16 @@ import { format } from 'date-fns';
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 
+// Canonical idle for one sample, in seconds, exactly as the server's shared
+// evaluator classified it (TRINETRA Policy idle threshold, AI-assisted-work
+// exemption, "real input is never idle"). The raw agent-reported
+// idle_duration is only a fallback for payloads from older servers.
+const idleSecondsOf = (activity) => {
+  const canonical = Number(activity?.idle_seconds);
+  if (Number.isFinite(canonical)) return canonical;
+  return Number(activity?.idle_duration) || 0;
+};
+
 export function ActivityChart({ employee }) {
   const [activityData, setActivityData] = useState([]);
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -73,17 +83,28 @@ export function ActivityChart({ employee }) {
         headers: { Authorization: `Bearer ${getAuthToken()}` }
       });
 
+      // One idle source for the whole chart: the server's canonical evaluator.
+      // Day loads carry it on the summary; range loads carry it per date.
+      const countedIdleByDate = response.data.countedIdleSecondsByDate || null;
+      const serverIdleSeconds = Number.isFinite(Number(response.data.summary?.countedIdleSeconds))
+        ? Number(response.data.summary.countedIdleSeconds)
+        : (countedIdleByDate
+          ? Object.values(countedIdleByDate).reduce((sum, value) => sum + (Number(value) || 0), 0)
+          : null);
+
       const processedData = processActivityData(
         response.data.activities,
         response.data.summary?.dayProductivity?.hourly,
-        response.data.dayScoresByDate
+        response.data.dayScoresByDate,
+        countedIdleByDate
       );
       setActivityData(processedData);
       
       const summaryData = calculateSummary(
         response.data.activities,
         response.data.summary?.dayProductivity,
-        response.data.summary?.dayProductivity?.hourly
+        response.data.summary?.dayProductivity?.hourly,
+        serverIdleSeconds
       );
       setSummary(summaryData);
     } catch (error) {
@@ -93,7 +114,7 @@ export function ActivityChart({ employee }) {
     }
   };
 
-  const processActivityData = (activities, canonicalHourly = null, canonicalByDate = null) => {
+  const processActivityData = (activities, canonicalHourly = null, canonicalByDate = null, canonicalIdleByDate = null) => {
     if (!activities || activities.length === 0) return [];
 
     if (dateRange === 'today') {
@@ -121,7 +142,7 @@ export function ActivityChart({ employee }) {
           hourlyData[key].mouse_samples++;
         }
         hourlyData[key].productivity_score += (activity.productivity_score || 0);
-        hourlyData[key].idle_duration += (activity.idle_duration || 0);
+        hourlyData[key].idle_duration += idleSecondsOf(activity);
         hourlyData[key].count++;
       });
 
@@ -136,7 +157,10 @@ export function ActivityChart({ employee }) {
           productivity_score: canonicalByHour
             ? (canonicalByHour.get(parseInt(data.time)) ?? 0)
             : Math.round(data.productivity_score / data.count),
-          idle_duration: Math.round(data.idle_duration / data.count / 60) // Convert to minutes
+          // Idle minutes actually idle in this hour. This used to divide the
+          // summed seconds by the sample count as well, which crushed every
+          // bar to ~0 and hid idle time from the chart entirely.
+          idle_duration: Math.round(data.idle_duration / 60)
         }))
         .sort((a, b) => parseInt(a.time) - parseInt(b.time));
     } else {
@@ -165,7 +189,7 @@ export function ActivityChart({ employee }) {
           dailyData[date].mouse_samples++;
         }
         dailyData[date].productivity_score += (activity.productivity_score || 0);
-        dailyData[date].idle_duration += (activity.idle_duration || 0);
+        dailyData[date].idle_duration += idleSecondsOf(activity);
         dailyData[date].count++;
       });
 
@@ -176,13 +200,17 @@ export function ActivityChart({ employee }) {
           productivity_score: canonicalByDate && Number.isFinite(canonicalByDate[data.dateKey])
             ? canonicalByDate[data.dateKey]
             : Math.round(data.productivity_score / data.count),
-          idle_duration: Math.round(data.idle_duration / data.count / 60)
+          // Canonical per-day idle (post 1-hour grace) when the server sent it,
+          // so a bar here equals the Daily View row for the same date.
+          idle_duration: canonicalIdleByDate && Number.isFinite(Number(canonicalIdleByDate[data.dateKey]))
+            ? Math.round(Number(canonicalIdleByDate[data.dateKey]) / 60)
+            : Math.round(data.idle_duration / 60)
         }))
         .sort((a, b) => new Date(a.time) - new Date(b.time));
     }
   };
 
-  const calculateSummary = (activities, dayProductivity = null, canonicalHourly = null) => {
+  const calculateSummary = (activities, dayProductivity = null, canonicalHourly = null, serverIdleSeconds = null) => {
     // The only progress score shown is the server's canonical dayProductivity.score.
     const canonicalScore = dayScore({ dayProductivity });
     const canonicalZone = dayProductivity?.zone || (canonicalScore === 0 ? 'none' : null);
@@ -203,7 +231,12 @@ export function ActivityChart({ employee }) {
     const avgMouseActivity = activeMouseEntries.length > 0
       ? activeMouseEntries.reduce((sum, a) => sum + (a.mouse_activity_score || 0), 0) / activeMouseEntries.length
       : 0;
-    const totalIdleTime = activities.reduce((sum, a) => sum + (a.idle_duration || 0), 0);
+    // Idle comes from the server's canonical evaluator — the same number the
+    // Daily View, Trinetra and Salary show. Only when the server sent nothing
+    // (older payload) do we fall back to summing the per-sample canonical idle.
+    const totalIdleSeconds = Number.isFinite(Number(serverIdleSeconds))
+      ? Number(serverIdleSeconds)
+      : activities.reduce((sum, a) => sum + idleSecondsOf(a), 0);
 
     // Peak hour follows the same canonical day score the chart plots.
     let peakHour = 'N/A';
@@ -238,7 +271,7 @@ export function ActivityChart({ employee }) {
       totalKeystroke,
       dayProductivity: { score: canonicalScore, zone: canonicalZone },
       avgMouseActivity: Math.round(avgMouseActivity),
-      totalIdleTime: Math.round(totalIdleTime / 60), // Convert to minutes
+      totalIdleTime: Math.round(totalIdleSeconds / 60), // Convert to minutes
       peakHour,
       totalActivities: activities.length
     };

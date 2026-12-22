@@ -2,14 +2,18 @@ const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 const DailyAttendance = require('../models/DailyAttendance');
 const Attendance = require('../models/Attendance');
 const NewSalaryRecord = require('../models/NewSalaryRecord');
 const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
-const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance } = require('../utils/salaryHours');
-const WorkSession = require('../models/WorkSession');
+const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, dateKey, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
+// Canonical idle: the exact evaluator the monitoring page uses, so Salary
+// Management, the Daily View and Trinetra can never report different idle.
+const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -32,7 +36,7 @@ const getBranchQuery = (req) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only
  */
-router.get('/hours/all', auth, adminAuth, async (req, res) => {
+router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
 
@@ -618,32 +622,31 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
     // Attach idle/active time from the monitoring system. This is display-only
     // information — it never reduces payable hours — but it lets the admin see
     // how much of the recorded day was actually spent working.
+    //
+    // Source of truth: canonicalIdleByEmployeeDay() runs the SAME
+    // evaluateSample() pipeline as /daily-summary and /team-summary (TRINETRA
+    // Policy idle threshold, AI-assisted-work exemption, background-browser
+    // exclusion, 1-hour daily grace). It replaces
+    // WorkSession.productivity.idleTime, which was written by an unrelated
+    // 30-second window rule and made Salary disagree with the monitoring page.
+    // Days are keyed with dateKey() — the same local-date key the hours above
+    // use — so idle can never be attributed to a different row than the hours.
     try {
-      const sessions = await WorkSession.find({
-        employee: { $in: Array.from(userHoursMap.keys()) },
-        date: { $gte: startDate, $lte: endDate }
-      }).select('employee date productivity').lean();
-
-      const idleByKey = new Map();
-      sessions.forEach((s) => {
-        if (!s.employee || !s.date) return;
-        const d = new Date(s.date);
-        if (Number.isNaN(d.getTime())) return;
-        const key = `${s.employee}|${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const idle = Number(s.productivity?.idleTime) || 0;
-        const active = Number(s.productivity?.activeTime) || 0;
-        const prev = idleByKey.get(key) || { idleMinutes: 0, activeMinutes: 0 };
-        idleByKey.set(key, { idleMinutes: prev.idleMinutes + idle, activeMinutes: prev.activeMinutes + active });
-      });
+      const idleByKey = await canonicalIdleByEmployeeDay(
+        Array.from(userHoursMap.keys()),
+        startDate,
+        endDate,
+        { dateKeyFn: dateKey }
+      );
 
       userHoursMap.forEach((userData, userId) => {
         userData.days.forEach((day) => {
           const stats = idleByKey.get(`${userId}|${day.date}`);
-          day.idleMinutes = stats ? stats.idleMinutes : 0;
-          day.activeMinutes = stats ? stats.activeMinutes : 0;
+          day.idleMinutes = stats ? stats.idleSeconds / 60 : 0;
+          day.activeMinutes = stats ? stats.activeSeconds / 60 : 0;
         });
       });
-      console.log(`⏱️  Merged monitoring idle/active time for ${sessions.length} work sessions`);
+      console.log(`⏱️  Merged canonical monitoring idle/active time for ${idleByKey.size} employee-days`);
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle/active time (non-fatal):', idleErr.message);
       userHoursMap.forEach((userData) => {
@@ -657,14 +660,10 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
     // Convert map to array and sort alphabetically by surname (last name)
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const usersWithHours = Array.from(userHoursMap.values())
-      .map(user => ({
-        ...user,
-        cumulativeHours: round2(user.cumulativeHours),
-        regularHours: round2(user.regularHours),
-        overtimeHours: round2(user.overtimeHours),
+      .map(user => {
         // Day-wise record, chronological, with a running total so the UI can
         // show "worked 8h today, 24h so far" without recomputing anything.
-        days: (user.days || [])
+        const orderedDays = (user.days || [])
           .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
           .reduce((acc, day) => {
             const previous = acc.length ? acc[acc.length - 1].cumulativeHours : 0;
@@ -678,11 +677,36 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
               cumulativeHours: round2(previous + day.hours)
             });
             return acc;
-          }, []),
-        // Whether this employee already has a confirmed salary covering this
-        // exact range. Reported, never filtered — the list shows everyone.
-        confirmedForRange: confirmedUserIds.has(String(user.userId))
-      }))
+          }, []);
+        // Payable hours after the daily 1-hour idle grace: the first idle
+        // hour of a day is free, only the excess is deducted, and a day
+        // never falls below zero. Raw hours / cumulativeHours above stay
+        // untouched, so the gross truth remains visible beside the
+        // payable figure. Days without monitoring data deduct nothing.
+        // The regular/overtime split follows the payable hours — the figure
+        // that gets priced — exactly as /calculate does, so the split shown
+        // in the table and the priced salary can never disagree.
+        const days = applyIdleToDays(orderedDays).map((day) => {
+          const payableSplit = splitHours(day.actualHours);
+          return { ...day, regularHours: payableSplit.regularHours, overtimeHours: payableSplit.overtimeHours };
+        });
+        return {
+          ...user,
+          cumulativeHours: round2(user.cumulativeHours),
+          regularHours: round2(days.reduce((sum, day) => sum + day.regularHours, 0)),
+          overtimeHours: round2(days.reduce((sum, day) => sum + day.overtimeHours, 0)),
+          days,
+          actualHours: round2(days.reduce((sum, day) => sum + day.actualHours, 0)),
+          idleDeductionHours: round2(days.reduce((sum, day) => sum + day.idleDeductionHours, 0)),
+          // Same names the saved salary record carries, so the Calculation
+          // table, its confirm dialog and the Confirm tab all read one
+          // vocabulary: gross = worked, payable = actual.
+          grossWorkingHours: round2(user.cumulativeHours),
+          // Whether this employee already has a confirmed salary covering this
+          // exact range. Reported, never filtered — the list shows everyone.
+          confirmedForRange: confirmedUserIds.has(String(user.userId))
+        };
+      })
       .sort(compareBySurname);
     
     // Log any users with days exceeding the range (indicates data issue)
@@ -735,7 +759,7 @@ router.get('/hours/all', auth, adminAuth, async (req, res) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only - FILTERED BY BRANCH
  */
-router.get('/debug/attendance', auth, adminAuth, async (req, res) => {
+router.get('/debug/attendance', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
     const branchQuery = getBranchQuery(req);
@@ -879,7 +903,7 @@ router.get('/hours/:userId', auth, async (req, res) => {
     const { fromDate, toDate } = req.query;
 
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -1106,7 +1130,7 @@ router.get('/hours/:userId', auth, async (req, res) => {
  * POST /api/new-salary/validate-midnight-span/:recordId
  * Admin validates midnight span record - grants fixed 8 hours
  */
-router.post('/validate-midnight-span/:recordId', auth, adminAuth, async (req, res) => {
+router.post('/validate-midnight-span/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { reason, notes } = req.body;
@@ -1190,7 +1214,7 @@ router.post('/validate-midnight-span/:recordId', auth, adminAuth, async (req, re
  * POST /api/new-salary/calculate
  * Calculate salary for an employee based on date range, holidays, and hourly rate
  */
-router.post('/calculate', auth, adminAuth, async (req, res) => {
+router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId, startDate, endDate, holidays, perHourRate, notes } = req.body;
 
@@ -1248,10 +1272,39 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
       .select('date totalHoursWorked startDayTime endDayTime biometricTimeIn biometricTimeOut breakTime')
       .lean();
 
-    const aggregated = aggregateDailyAttendance(attendanceRecords);
-    const hoursForUser = aggregated.get(String(userId)) || { totalHours: 0, regularHours: 0, overtimeHours: 0, totalDays: 0 };
+    // Daily idle concession: only idle minutes beyond the first hour of a
+    // day reduce pay — the same rule the monitoring report shows as Actual
+    // Working Hours. Idle comes from the canonical monitoring evaluator (the
+    // TRINETRA Policy threshold), grouped by the same local-date key the
+    // attendance rows above use. A day with no monitoring record has no idle
+    // data and is therefore never deducted.
+    let idleByKey = new Map();
+    try {
+      const canonicalIdle = await canonicalIdleByEmployeeDay([userId], start, end, {
+        dateKeyFn: dateKey
+      });
+      idleByKey = new Map();
+      canonicalIdle.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for salary calculation (no deduction applied):', idleErr.message);
+    }
 
-    const workingHours = hoursForUser.totalHours;
+    const aggregated = aggregateDailyAttendance(attendanceRecords, idleByKey);
+    const hoursForUser = aggregated.get(String(userId)) || {
+      totalHours: 0,
+      actualHours: 0,
+      idleDeductionHours: 0,
+      regularHours: 0,
+      overtimeHours: 0,
+      totalDays: 0
+    };
+
+    // grossWorkingHours is the raw total the employee worked and is never
+    // rewritten; workingHours is the payable figure after the idle
+    // concession (workingHours = grossWorkingHours − idleDeductionHours).
+    const grossWorkingHours = hoursForUser.totalHours;
+    const workingHours = hoursForUser.actualHours;
+    const idleDeductionHours = hoursForUser.idleDeductionHours;
     const workedRegularHours = hoursForUser.regularHours;
     const workedOvertimeHours = hoursForUser.overtimeHours;
 
@@ -1287,6 +1340,8 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
           hours: 8
         })),
         workingHours: Math.round(workingHours * 100) / 100,
+        grossWorkingHours: Math.round(grossWorkingHours * 100) / 100,
+        idleDeductionHours: Math.round(idleDeductionHours * 100) / 100,
         holidayHours: holidayHours,
         totalCumulativeHours: Math.round(totalCumulativeHours * 100) / 100,
         regularHours: Math.round(regularHours * 100) / 100,
@@ -1317,6 +1372,9 @@ router.post('/calculate', auth, adminAuth, async (req, res) => {
           startDate: salaryRecord.startDate,
           endDate: salaryRecord.endDate,
           workingHours: salaryRecord.workingHours,
+          grossWorkingHours: salaryRecord.grossWorkingHours,
+          idleDeductionHours: salaryRecord.idleDeductionHours,
+          actualWorkingHours: salaryRecord.workingHours,
           holidayCount: holidayDates.length,
           holidayHours: salaryRecord.holidayHours,
           totalCumulativeHours: salaryRecord.totalCumulativeHours,
@@ -1347,7 +1405,7 @@ router.get('/records/:userId', auth, async (req, res) => {
     const { userId } = req.params;
 
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -1358,7 +1416,10 @@ router.get('/records/:userId', auth, async (req, res) => {
 
     res.json({
       success: true,
-      data: records
+      // Read-time presentation: payable vs gross hours after the idle
+      // concession, plus a recovered regular/overtime split for records
+      // saved before the split existed. Nothing is written back.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching salary records:', error);
@@ -1370,7 +1431,7 @@ router.get('/records/:userId', auth, async (req, res) => {
  * GET /api/new-salary/records
  * Get all salary records (Admin only)
  */
-router.get('/records', auth, adminAuth, async (req, res) => {
+router.get('/records', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { userId, startDate, endDate } = req.query;
 
@@ -1392,7 +1453,9 @@ router.get('/records', auth, adminAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: records
+      // Same read-time presentation as /records/:userId — payable vs gross
+      // hours and the recovered regular/overtime split.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching salary records:', error);
@@ -1404,7 +1467,7 @@ router.get('/records', auth, adminAuth, async (req, res) => {
  * DELETE /api/new-salary/records/:recordId
  * Delete a salary record (Admin only)
  */
-router.delete('/records/:recordId', auth, adminAuth, async (req, res) => {
+router.delete('/records/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
 
@@ -1435,7 +1498,7 @@ router.delete('/records/:recordId', auth, adminAuth, async (req, res) => {
  * Confirm a salary record with optional adjusted amount
  * Admin only
  */
-router.put('/confirm/:recordId', auth, adminAuth, async (req, res) => {
+router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { confirmedSalary, confirmationNotes } = req.body;
@@ -1467,25 +1530,9 @@ router.put('/confirm/:recordId', auth, adminAuth, async (req, res) => {
     res.json({
       success: true,
       message: 'Salary confirmed successfully',
-      data: {
-        _id: record._id,
-        userId: record.user._id,
-        userName: record.user.name,
-        userEmail: record.user.email,
-        startDate: record.startDate,
-        endDate: record.endDate,
-        workingHours: record.workingHours,
-        holidayHours: record.holidayHours,
-        totalCumulativeHours: record.totalCumulativeHours,
-        perHourRate: record.perHourRate,
-        calculatedSalary: record.calculatedSalary,
-        confirmedSalary: record.confirmedSalary,
-        isConfirmed: record.isConfirmed,
-        confirmedBy: record.confirmedBy,
-        confirmedAt: record.confirmedAt,
-        confirmationNotes: record.confirmationNotes,
-        status: record.status
-      }
+      // Full presented record — the Confirm tab must not lose the regular /
+      // overtime split or the payable-vs-gross hours after confirming.
+      data: presentSalaryRecord(record)
     });
   } catch (error) {
     console.error('Error confirming salary:', error);
@@ -1498,7 +1545,7 @@ router.put('/confirm/:recordId', auth, adminAuth, async (req, res) => {
  * Get all confirmed salary records (not yet bucketed)
  * Admin only
  */
-router.get('/confirmed', auth, adminAuth, async (req, res) => {
+router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate, userId } = req.query;
 
@@ -1537,7 +1584,9 @@ router.get('/confirmed', auth, adminAuth, async (req, res) => {
     res.json({
       success: true,
       data: {
-        records,
+        // Same read-time presentation as /records: payable vs gross hours
+        // and the recovered regular/overtime split.
+        records: records.map(presentSalaryRecord),
         allUsers: sortBySurname(allUsers.map((u) => ({
           _id: u._id,
           name: u.name,
@@ -1560,7 +1609,7 @@ router.get('/confirmed', auth, adminAuth, async (req, res) => {
  * Update a confirmed salary record
  * Admin only
  */
-router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
+router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
     const { perHourRate, confirmedSalary, confirmationNotes } = req.body;
@@ -1579,16 +1628,22 @@ router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
     if (perHourRate !== undefined && perHourRate !== null) {
       record.perHourRate = parseFloat(perHourRate);
       
-      // Use the same pricing logic as /calculate: regular hours at rate, OT at 1.5x
-      const regularHours = record.regularHours || 0;
-      const overtimeHours = record.overtimeHours || 0;
-      const holidayHours = record.holidayHours || 0;
+      // Same pricing logic as /calculate: regular hours at rate, OT at 1.5x.
+      // Read the split through presentSalaryRecord so a legacy row whose
+      // regularHours was never stored still reprices from its recovered
+      // split instead of collapsing to 0 on the first edit.
+      const presented = presentSalaryRecord(record);
+      const regularHours = presented.regularHours || 0;
+      const overtimeHours = presented.overtimeHours || 0;
       const rate = parseFloat(perHourRate);
-      
+
       const regularEarnings = regularHours * rate;
       const overtimeEarnings = overtimeHours * rate * 1.5; // 1.5x OT
       const calculatedSalary = regularEarnings + overtimeEarnings;
-      
+
+      // Persist the recovered split so the row stops being a special case.
+      record.regularHours = regularHours;
+      record.overtimeHours = overtimeHours;
       record.regularEarnings = regularEarnings;
       record.overtimeEarnings = overtimeEarnings;
       record.overtimeRate = rate * 1.5;
@@ -1612,7 +1667,9 @@ router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
     res.json({
       success: true,
       message: 'Confirmed salary updated successfully',
-      data: record
+      // Same presentation as GET /confirmed, so the row keeps its regular /
+      // overtime split and payable-vs-gross hours after an edit.
+      data: presentSalaryRecord(record)
     });
   } catch (error) {
     console.error('Error updating confirmed salary:', error);
@@ -1625,7 +1682,7 @@ router.put('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
  * Remove confirmation from a salary record (revert to calculated)
  * Admin only
  */
-router.delete('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
+router.delete('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId } = req.params;
 
@@ -1666,7 +1723,7 @@ router.delete('/confirmed/:recordId', auth, adminAuth, async (req, res) => {
  * Returns summary for each unique date range (only bucketed records)
  * Admin only
  */
-router.get('/history/buckets', auth, adminAuth, async (req, res) => {
+router.get('/history/buckets', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     // Aggregate bucketed salaries by date range (startDate + endDate combination)
     const buckets = await NewSalaryRecord.aggregate([
@@ -1725,7 +1782,7 @@ router.get('/history/buckets', auth, adminAuth, async (req, res) => {
  * Query params: startDate, endDate
  * Admin only
  */
-router.get('/history/bucket-details', auth, adminAuth, async (req, res) => {
+router.get('/history/bucket-details', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
 
@@ -1769,7 +1826,9 @@ router.get('/history/bucket-details', auth, adminAuth, async (req, res) => {
 
     res.json({
       success: true,
-      data: records
+      // Same read-time presentation as /confirmed and /records — History must
+      // show exactly the figures the Confirm tab showed before bucketing.
+      data: records.map(presentSalaryRecord)
     });
   } catch (error) {
     console.error('Error fetching bucket details:', error);
@@ -1787,7 +1846,7 @@ router.get('/history/bucket-details', auth, adminAuth, async (req, res) => {
  * Body: { recordIds: array of record IDs }
  * Admin only
  */
-router.post('/history/create-bucket', auth, adminAuth, async (req, res) => {
+router.post('/history/create-bucket', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordIds } = req.body;
 
@@ -1837,7 +1896,7 @@ router.post('/history/create-bucket', auth, adminAuth, async (req, res) => {
  * Query params: startDate, endDate
  * Admin only
  */
-router.delete('/history/delete-bucket', auth, adminAuth, async (req, res) => {
+router.delete('/history/delete-bucket', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
 
@@ -1890,7 +1949,7 @@ router.delete('/history/delete-bucket', auth, adminAuth, async (req, res) => {
  * Query params: month, year (optional - defaults to current)
  * Admin only
  */
-router.get('/analytics', auth, adminAuth, async (req, res) => {
+router.get('/analytics', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { month, year } = req.query;
     
@@ -2041,7 +2100,7 @@ router.get('/analytics', auth, adminAuth, async (req, res) => {
  * Query params: fromDate, toDate (optional)
  * Admin only
  */
-router.get('/spam-users', auth, adminAuth, async (req, res) => {
+router.get('/spam-users', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { fromDate, toDate } = req.query;
 
@@ -2193,7 +2252,7 @@ router.get('/spam-users', auth, adminAuth, async (req, res) => {
  * Body: { recordId, action: 'validate' | 'spam', reason? }
  * Admin only
  */
-router.post('/spam-users/validate', auth, adminAuth, async (req, res) => {
+router.post('/spam-users/validate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordId, action, reason } = req.body;
 
@@ -2420,7 +2479,7 @@ router.post('/spam-users/validate', auth, adminAuth, async (req, res) => {
  * Body: { recordIds: [], action: 'validate' | 'spam', reason? }
  * Admin only
  */
-router.post('/spam-users/bulk-validate', auth, adminAuth, async (req, res) => {
+router.post('/spam-users/bulk-validate', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { recordIds, action, reason } = req.body;
 

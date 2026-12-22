@@ -21,9 +21,20 @@ jest.mock('../middleware/auth', () => (req, res, next) => {
   req.user = { id: isAdmin ? mockAdminId : mockEmployeeId, role: isAdmin ? 'Admin' : 'Employee' };
   next();
 });
-jest.mock('../middleware/adminAuth', () => (req, res, next) => (
-  req.user?.role === 'Admin' ? next() : res.status(403).json({ error: 'Admin access required' })
-));
+// The route files destructure named gates (e.g. floorManagerOrAboveAuth) off
+// this module, so the mock must carry those properties or Express receives
+// `undefined` as a middleware and the router fails to mount.
+jest.mock('../middleware/adminAuth', () => {
+  const adminGate = (req, res, next) => (
+    req.user?.role === 'Admin' ? next() : res.status(403).json({ error: 'Admin access required' })
+  );
+  return Object.assign(adminGate, {
+    managerOrAboveAuth: adminGate,
+    superAdminAuth: adminGate,
+    adminOnlyAuth: adminGate,
+    floorManagerOrAboveAuth: adminGate
+  });
+});
 jest.mock('../models/Attendance', () => ({
   findOne: mockAttendanceFindOne,
   findOneAndUpdate: mockAttendanceFindOneAndUpdate,

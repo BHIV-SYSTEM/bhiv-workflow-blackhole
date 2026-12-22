@@ -114,7 +114,10 @@ export function EmployeeDetailModal({ employee, onClose }) {
         const isLogActive = keys > 0 || mouseScore >= 10 || Number(log.mouse_event_count || 0) >= 3;
         let idleVal = 0;
         if (!isLogActive) {
-          let raw = Number(log.idle_duration || 0);
+          // Canonical server-classified idle first; raw agent value only as
+          // a fallback for older payloads.
+          let raw = Number(log.idle_seconds);
+          if (!Number.isFinite(raw)) raw = Number(log.idle_duration || 0);
           if (raw > 10000) raw = Math.round(raw / 1000);
           idleVal = Math.min(intervalSec, Math.max(0, raw));
         }
@@ -165,17 +168,25 @@ export function EmployeeDetailModal({ employee, onClose }) {
       const calculatedIdleTime = `${Math.floor(totalIdleSec / 60)}m`;
 
       const summaryActiveSec = backendSummary?.activeSeconds ?? calculatedActiveSec;
-      const summaryIdleSec = backendSummary?.totalIdleSeconds ?? totalIdleSec;
+      const summaryEffectiveActiveSec = backendSummary?.effectiveActiveSeconds ?? summaryActiveSec;
+      const summaryIdleSec = backendSummary?.countedIdleSeconds ?? backendSummary?.idleSeconds ?? Math.max(0, (backendSummary?.totalIdleSeconds ?? totalIdleSec) - 3600);
       const finalActiveHours =
         backendSummary?.activeHours ??
         (backendSummary
           ? `${Math.floor(summaryActiveSec / 3600)}h ${Math.floor((summaryActiveSec % 3600) / 60)}m`
           : ((logCount > 0 || hasEmployeeSession) ? calculatedActiveHours : '0h 0m'));
+      const finalEffectiveActiveHours =
+        backendSummary?.effectiveActiveHoursFormatted ??
+        backendSummary?.effectiveActiveHours ??
+        employee?.effectiveActiveHours ??
+        (backendSummary
+          ? `${Math.floor(summaryEffectiveActiveSec / 3600)}h ${Math.floor((summaryEffectiveActiveSec % 3600) / 60)}m`
+          : finalActiveHours);
       const finalIdleTime =
         backendSummary?.idleTime ??
         (backendSummary
           ? `${Math.floor(summaryIdleSec / 60)}m`
-          : (logCount > 0 ? calculatedIdleTime : '0m'));
+          : (logCount > 0 ? `${Math.floor(Math.max(0, totalIdleSec - 3600) / 60)}m` : '0m'));
       const finalKeystrokes = Number(
         backendSummary?.totalKeystrokes ?? (logCount > 0 ? totalKeystrokes : 0)
       );
@@ -215,6 +226,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
       setMetrics({
         activeHours: finalActiveHours,
+        effectiveActiveHours: finalEffectiveActiveHours,
         idleTime: finalIdleTime,
         keystrokes: finalKeystrokes,
         mouseActivity: finalMouse,
@@ -321,17 +333,24 @@ export function EmployeeDetailModal({ employee, onClose }) {
           </Card>
 
           {/* Key Metrics Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <Card className="p-3 bg-zinc-900/60 border-zinc-800">
               <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-                <Clock className="h-3 w-3 text-emerald-400" /> Active Time
+                <Clock className="h-3 w-3 text-emerald-400" /> Total Active
               </p>
               <p className="font-extrabold text-base mt-1 text-white">{metrics.activeHours}</p>
             </Card>
 
             <Card className="p-3 bg-zinc-900/60 border-zinc-800">
               <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-                <Clock3 className="h-3 w-3 text-amber-400" /> Idle Time
+                <Clock className="h-3 w-3 text-teal-400" /> Effective Active
+              </p>
+              <p className="font-extrabold text-base mt-1 text-teal-300">{metrics.effectiveActiveHours || metrics.activeHours}</p>
+            </Card>
+
+            <Card className="p-3 bg-zinc-900/60 border-zinc-800">
+              <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
+                <Clock3 className="h-3 w-3 text-amber-400" /> Idle (After 1h)
               </p>
               <p className="font-extrabold text-base mt-1 text-white">{metrics.idleTime}</p>
             </Card>

@@ -4,6 +4,7 @@ const Department = require("../models/Department")
 const Task = require("../models/Task")
 const User = require("../models/User")
 const auth = require("../middleware/auth")
+const adminAuth = require("../middleware/adminAuth")
 const { isValidOrgEmail, orgEmailMongoFilter } = require("../utils/orgEmail")
 
 // Helper to get branch filter from request
@@ -90,7 +91,7 @@ router.get("/:id", auth, async (req, res) => {
 })
 
 // Create new department - ONLY ALLOW ACTIVE BLACKHOLE USERS FOR NEW ASSIGNMENTS
-router.post("/", auth, async (req, res) => {
+router.post("/", auth, adminAuth, async (req, res) => {
   try {
     const { lead, members, ...departmentData } = req.body
     const branchQuery = getBranchQuery(req);
@@ -175,7 +176,7 @@ router.post("/", auth, async (req, res) => {
 })
 
 // Update department - ONLY ALLOW ACTIVE BLACKHOLE USERS FOR NEW ASSIGNMENTS
-router.put("/:id", auth, async (req, res) => {
+router.put("/:id", auth, adminAuth, async (req, res) => {
   try {
     const { id } = req.params
     const { lead, members, ...updates } = req.body
@@ -242,7 +243,7 @@ router.put("/:id", auth, async (req, res) => {
 })
 
 // Delete department
-router.delete("/:id", auth, async (req, res) => {
+router.delete("/:id", auth, adminAuth, async (req, res) => {
   try {
     // Check if there are tasks assigned to this department
     const tasksCount = await Task.countDocuments({ department: req.params.id })

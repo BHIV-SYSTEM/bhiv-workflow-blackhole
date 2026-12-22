@@ -1,0 +1,180 @@
+# =============================================================================
+# INFIVERSE - AI WORKFLOW MANAGEMENT SYSTEM
+# Environment Configuration Template
+#
+# Instructions:
+# 1. Copy this file to a new file named .env in the same directory.
+# 2. Fill in the placeholder values with your actual credentials and settings.
+# 3. Do NOT commit the .env file to version control.
+# =============================================================================
+
+# --------------------------------------
+# Core Application Settings
+# ---------------------------
+NODE_ENV=production
+
+PORT=5000
+# The frontend URL is used for CORS and in email links.
+# Use http://localhost:5173 for local development.
+FRONTEND_URL=https://blackhole-workflow.vercel.app
+# --------------------------------------
+# Database & JWT
+# --------------------------------------
+# Your MongoDB connection string.
+MONGODB_URI=mongodb+srv://blackholeinfiverse54_db_user:Gjpl998Z6hsQLjJF@artha.rzneis7.mongodb.net/artha?appName=Artha
+
+# A long, random, and secret string for signing JSON Web Tokens.
+JWT_SECRET=your-super-secret-jwt-key
+
+# Required for the TANTRA execution gateway integration.
+TANTRA_EXECUTION_KEY=your-tantra-execution-key
+
+# --------------------------------------
+# Google OAuth Configuration
+# --------------------------------------
+# Get these from https://console.cloud.google.com/
+GOOGLE_CLIENT_ID=your-google-oauth-client-id
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:5000/api/auth/google/callback
+
+# --------------------------------------
+# Security & CORS
+# --------------------------------------
+# CORS Allowed Origin (should match FRONTEND_URL). Comma-separated origins supported.
+# Production VM: set these in GitHub ENV_FILE to the browser origin (IP or domain).
+CORS_ORIGIN=https://blackhole-workflow.vercel.app
+
+RATE_LIMIT_WINDOW_MS=900000
+RATE_LIMIT_MAX_REQUESTS=100
+
+# --------------------------------------
+# Email Service (Nodemailer)
+# --------------------------------------
+EMAIL_USER=your-email@example.com
+EMAIL_PASSWORD=your-email-app-password
+
+# --------------------------------------
+# Cloudinary (for Screen Capture Storage)
+# --------------------------------------
+CLOUDINARY_STORAGE_ENABLED=true
+CLOUDINARY_CLOUD_NAME=your-cloudinary-cloud-name
+CLOUDINARY_API_KEY=your-cloudinary-api-key
+CLOUDINARY_API_SECRET=your-cloudinary-api-secret
+
+# --------------------------------------
+# Web Push Notifications (VAPID Keys)
+# --------------------------------------
+VAPID_PUBLIC_KEY=BGbsa8c1bAj6TxLvl6TQBENus84yBz9nNn87yo3MI4TMST69_FEPuCrO8hU9irexCluqdLkxWtfdR0Rtad6ZbXk
+VAPID_PRIVATE_KEY=0ZGqd2ZnAXx3n2hiKx_X6xfbgd-BiogASOlfUyudMmM
+
+# --------------------------------------
+# AI Services
+# --------------------------------------
+AI_ANALYSIS_ENABLED=true
+MAX_AI_RETRIES=3
+
+# Google Gemini API Key
+GEMINI_API_KEY=your-gemini-api-key
+
+# UniGuru AI Service Configuration
+UNIGURU_SERVICE_URL=http://163.128.209.18:8007
+UNIGURU_API_TOKEN=your-uniguru-api-token
+UNIGURU_CALLER_NAME=niyantran-workflow
+
+# --------------------------------------
+# Employee Monitoring & Attendance
+# --------------------------------------
+# General Monitoring
+BROWSER_MONITORING_ENABLED=true
+ACTIVITY_TRACKING_INTERVAL=60000
+ACTIVITY_FLUSH_INTERVAL=30000
+IDLE_THRESHOLD=900000
+
+# Browser & Website Monitoring
+BROWSER_CHECK_INTERVAL=5000
+WEBSITE_MONITORING_INTERVAL=8000
+BROWSER_CACHE_TIMEOUT=2000
+BROWSER_RATE_LIMIT=1000
+
+# Screen Capture Settings
+SCREEN_CAPTURE_INTERVAL=300000
+COMPRESSION_QUALITY=80
+SCREENSHOT_QUALITY=80
+MAX_SCREENSHOT_SIZE=5242880
+SCREENSHOT_MAX_SIZE=1920x1080
+SCREENSHOT_STORAGE_PATH=./uploads/employee_data
+ENABLE_LOCAL_BACKUP=false
+
+# Attendance & Geolocation
+AUTO_END_DAY_ENABLED=true
+MAX_WORKING_HOURS=8
+OFFICE_LAT=19.160122
+OFFICE_LNG=72.839720
+OFFICE_RADIUS=100
+OFFICE_ADDRESS="Blackhole Infiverse, Kali Gali, 176/1410, Rd Number 3, near Hathi Circle, above Bright Connection, Motilal Nagar II, Goregaon West, Mumbai, Maharashtra 400104"
+
+# --------------------------------------
+# Company IP (office Wi-Fi) for Start Day
+# Comma-separated public IP addresses of the office internet connection.
+# When set, starting the day as "Office" requires BOTH the geofence and a
+# request from one of these addresses (device connected to office Wi-Fi);
+# geofence range alone starts the day as WFH. Loopback counts as the office
+# network for local development. Leave EMPTY to keep geofence-only
+# classification until the addresses are supplied.
+# Example: OFFICE_IPS=103.21.244.2,49.36.120.45
+# --------------------------------------
+OFFICE_IPS=171.76.239.69
+
+# --------------------------------------
+# Logging
+# --------------------------------------
+LOG_LEVEL=info
+ENABLE_PERFORMANCE_LOGS=false
+
+# --------------------------------------
+# TANTRA Execution Gateway
+# --------------------------------------
+# Required at startup — server will not boot without it.
+# Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+TANTRA_EXECUTION_KEY=your-tantra-execution-key
+
+# --------------------------------------
+# BHIV Bucket Integration (Additive — existing Cloudinary untouched)
+# --------------------------------------
+# Bucket is deployed on VM. No API key needed.
+BUCKET_URL=http://163.128.209.18:8012
+BUCKET_BASE_URL=http://163.128.209.18:8012
+# Optional: API key for service-to-service auth (x-api-key header).
+# Leave empty if Bucket has no auth.
+# BUCKET_API_KEY=
+# HTTP timeout in milliseconds for Bucket calls.
+BUCKET_TIMEOUT_MS=10000
+
+# --------------------------------------
+# BHIV PRANA Integration
+# --------------------------------------
+# PRANA telemetry & runtime activation service:
+PRANA_BASE_URL=http://localhost:8103
+PRANA_API_KEY=
+PRANA_TIMEOUT_MS=5000
+
+# --------------------------------------
+# PARIKSHAK Integration
+# --------------------------------------
+# URL of the running Parikshak FastAPI service.
+# Local dev: http://localhost:8000
+# Production VM: http://163.128.209.18:8000 (or your deployed host)
+PARIKSHAK_URL=http://localhost:8000
+PARIKSHAK_API_KEY=bhiv_live_niyantran_prod_key_77a9c2b4e8
+NIYANTRAN_API_KEY=bhiv_live_niyantran_prod_key_77a9c2b4e8
+
+# --------------------------------------
+# Pravesh (blackhole_auth) SSO bridge
+# One Blackhole sign-in opens Niyantran — read-only, namespaced identity.
+# Copy the JWT_SECRET value from blackhole_auth/backend/.env.
+# Leave PRAVESH_JWT_SECRET empty to keep the bridge disabled (default).
+# --------------------------------------
+PRAVESH_JWT_SECRET=
+PRAVESH_APP_SLUG=niyantran
+PRAVESH_COOKIE_NAME=blackhole_token
+PRAVESH_REQUIRE_APP_CLAIM=false

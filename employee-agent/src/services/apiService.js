@@ -681,6 +681,41 @@ class ApiService {
   }
 
   /**
+   * Download the latest agent installer binary from the server.
+   * Returns the raw bytes (ArrayBuffer) so the caller can verify the sha256
+   * against the hash published by /api/agent/installer/info before running it.
+   * @returns {Promise<{success: boolean, data?: ArrayBuffer, error?: string}>}
+   */
+  async downloadInstaller() {
+    try {
+      const response = await this.client.get('/api/agent/installer/download', {
+        responseType: 'arraybuffer',
+        timeout: 10 * 60 * 1000, // ~77 MB installer on a slow link
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return {
+        success: false,
+        error: error.response?.data?.error || error.message || 'Download failed'
+      };
+    }
+  }
+
+  /**
+   * Installer metadata + release policy (latest version, sha256, size).
+   * @returns {Promise<Object|null>}
+   */
+  async fetchInstallerInfo() {
+    try {
+      const response = await this.client.get('/api/agent/installer/info');
+      return response.data || null;
+    } catch (error) {
+      console.warn('Failed to fetch installer info:', error.response?.data?.error || error.message);
+      return null;
+    }
+  }
+
+  /**
    * Tell the backend this agent is going away (logout or uninstall) so the
    * sticky agentInstalled flag is cleared and the web app's "Download Agent"
    * button returns immediately. Best-effort: failures are ignored.

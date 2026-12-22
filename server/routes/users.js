@@ -7,11 +7,30 @@ const Notification = require("../models/Notification")
 const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
 const auditLogService = require('../services/auditLogService');
+const {
+  ROLES,
+  normalizeRole,
+  isAdminOrAbove,
+  isManagerOrAbove,
+  isFloorManagerOrAbove,
+  canManageTargetUser,
+  canDeleteTargetUser,
+} = require("../utils/roles");
 const { computeUserTaskCounts } = require("../utils/taskStats");
 const {
   computeDayProductivity,
   efficiencyLabelForDay,
 } = require("../utils/dayProductivity");
+// Same 8h regular / 1.5x overtime split (and the same 1-hour daily idle
+// grace) that Salary Management prices, so the day-end report and the
+// payslip can never disagree about an employee's hours.
+const { splitHours, IDLE_GRACE_MINUTES } = require("../utils/salaryHours");
+
+// Seconds -> "Xh Ym", never negative, never NaN.
+const formatHm = (seconds) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+};
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -21,6 +40,12 @@ const getBranchQuery = (req) => {
   }
   return {};
 };
+
+// Escape user input before it is used as a RegExp. Characters such as
+// ( [ * + ? \ are valid regex syntax but invalid/unexpected in a literal
+// search — unescaped they make Mongo reject the query with
+// "invalid regular expression" (500) so the search returns nothing.
+const escapeRegex = require("../utils/escapeRegex");
 
 // Search users - SHOW ALL ACTIVE USERS (for selection in dropdowns)
 router.get("/search", async (req, res) => {
@@ -32,15 +57,17 @@ router.get("/search", async (req, res) => {
       return res.json([]);
     }
 
+    const safeQuery = escapeRegex(q);
+
     const searchQuery = {
       $and: [
         { stillExist: 1 }, // Only show active users
         branchQuery, // Filter by branch
         {
           $or: [
-            { name: { $regex: q, $options: 'i' } },
-            { email: { $regex: q, $options: 'i' } },
-            { role: { $regex: q, $options: 'i' } }
+            { name: { $regex: safeQuery, $options: 'i' } },
+            { email: { $regex: safeQuery, $options: 'i' } },
+            { role: { $regex: safeQuery, $options: 'i' } }
           ]
         }
       ]
@@ -159,8 +186,8 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
   try {
     const userId = req.params.id;
 
-    // Security: Only user or Admin/Manager can view
-    if (req.user.id !== userId && !['Admin', 'Manager', 'Lead', 'Governor'].includes(req.user.role)) {
+    // Security: Only user or management roles can view
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user) && !['Lead', 'Governor'].includes(req.user.role)) {
       return res.status(403).json({ error: "Not authorized to view another user's daily summary" });
     }
 
@@ -173,7 +200,8 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const {
       getLocalDateKey,
       summarizeActivitiesWithSession,
-      resolveSessionsMap
+      resolveSessionsMap,
+      splitSecondsAcrossIstDays
     } = require("../utils/telemetryMetrics");
     const now = new Date();
     const istNow = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
@@ -212,7 +240,11 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
           { startDayTime: { $gte: today, $lt: tomorrow } },
-          { createdAt: { $gte: today, $lt: tomorrow } }
+          { createdAt: { $gte: today, $lt: tomorrow } },
+          {
+            startDayTime: { $lt: today },
+            $or: [{ endDayTime: { $gte: today } }, { endDayTime: null }]
+          }
         ]
       }).sort({ createdAt: -1 }).lean(),
 
@@ -220,7 +252,11 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         user: userId,
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
-          { startDayTime: { $gte: today, $lt: tomorrow } }
+          { startDayTime: { $gte: today, $lt: tomorrow } },
+          {
+            startDayTime: { $lt: today },
+            $or: [{ endDayTime: { $gte: today } }, { endDayTime: null }]
+          }
         ]
       }).sort({ createdAt: -1 }).lean(),
 
@@ -228,7 +264,15 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         employee: userId,
         $or: [
           { date: { $gte: today, $lt: tomorrow } },
-          { startTime: { $gte: today, $lt: tomorrow } }
+          { startTime: { $gte: today, $lt: tomorrow } },
+          {
+            startTime: { $lt: today },
+            $or: [
+              { endTime: { $gte: today } },
+              { endTime: null },
+              { status: { $in: ['active', 'paused'] } }
+            ]
+          }
         ]
       }).sort({ updatedAt: -1, startTime: -1 }).lean(),
 
@@ -247,6 +291,16 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
       .sort((a, b) => new Date(b.startDayTime || b.createdAt || 0) - new Date(a.startDayTime || a.createdAt || 0));
     const latestAttendance = allAttendance[0];
 
+    const todayDateKey = getLocalDateKey(now) || localDateStr;
+    const clipOvernightSeconds = (startDt, endDt, totalSecs) => {
+      const startMs = new Date(startDt).getTime();
+      const endMs = new Date(endDt).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return totalSecs;
+      const segs = splitSecondsAcrossIstDays(startMs, endMs, totalSecs);
+      const todaySeg = segs.find((s) => s.dateKey === todayDateKey);
+      return todaySeg ? todaySeg.seconds : 0;
+    };
+
     if (latestWorkSession && latestWorkSession.startTime) {
       sessionStart = new Date(latestWorkSession.startTime);
       sessionEnd = (latestWorkSession.status === 'completed' && latestWorkSession.endTime)
@@ -258,14 +312,14 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         breakMinutes += Math.max(Math.floor((Date.now() - new Date(latestWorkSession.pausedAt).getTime()) / 60000), 0);
       }
       const activeMinutes = Math.max(totalMinutes - breakMinutes, 0);
-      sessionSeconds = activeMinutes * 60;
+      sessionSeconds = clipOvernightSeconds(sessionStart, sessionEnd, activeMinutes * 60);
     } else if (latestAttendance && latestAttendance.startDayTime) {
       sessionStart = new Date(latestAttendance.startDayTime);
       sessionEnd = latestAttendance.endDayTime ? new Date(latestAttendance.endDayTime) : new Date();
       const totalMinutes = Math.max(Math.floor((sessionEnd - sessionStart) / 60000), 0);
       const breakMinutes = latestAttendance.breakTime || 0;
       const activeMinutes = Math.max(totalMinutes - breakMinutes, 0);
-      sessionSeconds = activeMinutes * 60;
+      sessionSeconds = clipOvernightSeconds(sessionStart, sessionEnd, activeMinutes * 60);
     } else if (latestAttendance && (latestAttendance.totalHoursWorked > 0 || latestAttendance.hoursWorked > 0)) {
       sessionSeconds = Math.round((latestAttendance.totalHoursWorked || latestAttendance.hoursWorked) * 3600);
     }
@@ -273,7 +327,28 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const sessionMapEntry =
       sessionsMap.get(`${userId}_${getLocalDateKey(now)}`) ||
       sessionsMap.get(`${userId}_${localDateStr}`) ||
-      (sessionSeconds > 0 ? { sessionSeconds, startTime: sessionStart } : null);
+      (sessionSeconds > 0 ? { sessionSeconds, startTime: sessionStart, deviceType: latestAttendance?.deviceInfo?.deviceType } : null);
+
+    // If this report is for an overnight shift that began before midnight and
+    // aim/progress were saved pre-midnight under the shift-start date, include them.
+    let resolvedAim = todayAim;
+    let resolvedProgresses = todayProgresses;
+    const shiftStartRef = sessionMapEntry?.startTime || sessionStart;
+    if (shiftStartRef && new Date(shiftStartRef) < today) {
+      const { start: shiftStartDay } = getIstDayBounds(new Date(shiftStartRef));
+      if (!resolvedAim) {
+        resolvedAim = await Aim.findOne({
+          user: userId,
+          date: { $gte: shiftStartDay, $lt: tomorrow }
+        }).sort({ date: -1 }).lean();
+      }
+      if (!resolvedProgresses || resolvedProgresses.length === 0) {
+        resolvedProgresses = await Progress.find({
+          user: userId,
+          date: { $gte: shiftStartDay, $lt: tomorrow }
+        }).populate('task', 'title status priority').sort({ date: -1 }).lean();
+      }
+    }
 
     // 2. Compute unified telemetry metrics via shared telemetryMetrics helper (matches Reports & Monitoring 100%)
     const unified = summarizeActivitiesWithSession(todayActivities || [], sessionMapEntry);
@@ -289,17 +364,42 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     }
 
     const totalKeystrokes = unified.totalKeystrokes;
-    const totalIdleSeconds = unified.totalIdleSeconds;
-    const effectiveActiveSeconds = unified.activeSeconds;
-    const totalHours = Math.round((effectiveActiveSeconds / 3600) * 10) / 10;
-    const h = Math.floor(effectiveActiveSeconds / 3600);
-    const m = Math.floor((effectiveActiveSeconds % 3600) / 60);
+    const rawIdleSeconds = unified.totalIdleSeconds;
+    const countedIdleSeconds = unified.countedIdleSeconds ?? unified.totalIdleSeconds;
+    const totalActiveSeconds = unified.activeSeconds;
+    const effectiveActiveSeconds = unified.effectiveActiveSeconds ?? unified.activeSeconds;
+    const totalHours = Math.round((totalActiveSeconds / 3600) * 10) / 10;
+    const h = Math.floor(totalActiveSeconds / 3600);
+    const m = Math.floor((totalActiveSeconds % 3600) / 60);
     const activeHoursFormatted = `${h}h ${m}m`;
+    const effHours = Math.round((effectiveActiveSeconds / 3600) * 10) / 10;
+    const effH = Math.floor(effectiveActiveSeconds / 3600);
+    const effM = Math.floor((effectiveActiveSeconds % 3600) / 60);
+    const effectiveActiveHoursFormatted = unified.effectiveActiveHoursFormatted || `${effH}h ${effM}m`;
 
     const resolvedSessionSec = sessionMapEntry?.sessionSeconds || sessionSeconds;
     const sessionH = Math.floor(resolvedSessionSec / 3600);
     const sessionM = Math.floor((resolvedSessionSec % 3600) / 60);
     const sessionHoursFormatted = `${sessionH}h ${sessionM}m`;
+
+    // --- Worked vs idle vs payable ---------------------------------------
+    // "Worked" is the time on the clock, "idle" the time spent away from it
+    // (the first hour of the day is free), and the payable figure is what is
+    // left after the free hour — the same equation the monitoring report's
+    // Actual Working Hours column and the salary engine both use.
+    const workedSeconds = totalActiveSeconds;
+    const rawIdleSecondsToday = rawIdleSeconds;
+    const countedIdleSecondsToday = countedIdleSeconds;
+    const actualWorkingSeconds = effectiveActiveSeconds;
+    const actualWorkingHoursFormatted = effectiveActiveHoursFormatted;
+
+    // --- Regular vs overtime ---------------------------------------------
+    // 8h/day regular, anything beyond paid at 1.5x — split from the payable
+    // figure, exactly as POST /new-salary/calculate does for that day.
+    const payableHours = Math.round((actualWorkingSeconds / 3600) * 100) / 100;
+    const daySplit = splitHours(payableHours);
+    const regularHours = daySplit.regularHours;
+    const overtimeHours = daySplit.overtimeHours;
 
     const avgProductivity = unified.legacyAvgProductivityScore;
     const avgMouse = unified.avgMouseActivity;
@@ -325,19 +425,19 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     const taskCounts = computeUserTaskCounts(userTasks);
 
     // Determine current Aim, Blocker, Achievement
-    const latestProgress = todayProgresses[0] || {};
+    const latestProgress = (resolvedProgresses && resolvedProgresses[0]) || {};
     let aimText = "No aim set for today";
     let blockerText = "No blockers reported";
     let achievementText = "In progress";
     let progressPct = 0;
     let completionStatus = "Not Set";
 
-    if (todayAim?.aims && todayAim.aims.trim() !== '') {
-      aimText = todayAim.aims;
-      completionStatus = todayAim.completionStatus || 'Pending';
-      progressPct = todayAim.progressPercentage || 0;
-      if (todayAim.blockers) blockerText = todayAim.blockers;
-      if (todayAim.achievements) achievementText = todayAim.achievements;
+    if (resolvedAim?.aims && resolvedAim.aims.trim() !== '') {
+      aimText = resolvedAim.aims;
+      completionStatus = resolvedAim.completionStatus || 'Pending';
+      progressPct = resolvedAim.progressPercentage || 0;
+      if (resolvedAim.blockers) blockerText = resolvedAim.blockers;
+      if (resolvedAim.achievements) achievementText = resolvedAim.achievements;
     }
 
     if (latestProgress?.blockers && latestProgress.blockers.trim() !== '') {
@@ -349,7 +449,7 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
     if (latestProgress?.progressPercentage !== undefined && latestProgress?.progressPercentage !== null) {
       progressPct = latestProgress.progressPercentage;
     }
-    if ((!todayAim || !todayAim.aims) && latestProgress?.notes && latestProgress.notes.trim() !== '') {
+    if ((!resolvedAim || !resolvedAim.aims) && latestProgress?.notes && latestProgress.notes.trim() !== '') {
       aimText = latestProgress.notes;
       completionStatus = 'Logged in Progress';
     }
@@ -369,15 +469,33 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         achievements: achievementText,
         progressPercentage: progressPct,
         completionStatus,
-        hasAimToday: !!todayAim,
-        hasProgressToday: todayProgresses.length > 0 && !!(latestProgress?.notes || latestProgress?.achievements),
-        updatesCount: todayProgresses.length
+        hasAimToday: !!resolvedAim,
+        hasProgressToday: (resolvedProgresses || []).length > 0 && !!(latestProgress?.notes || latestProgress?.achievements),
+        updatesCount: (resolvedProgresses || []).length
       },
       metrics: {
-        activeSeconds: effectiveActiveSeconds,
+        activeSeconds: totalActiveSeconds,
         activeHours: totalHours,
         activeHoursFormatted,
+        effectiveActiveSeconds,
+        effectiveActiveHours: effHours,
+        effectiveActiveHoursFormatted,
         sessionHoursFormatted,
+        // Worked vs idle vs payable (1h of idle each day is free):
+        workedHoursFormatted: formatHm(workedSeconds),
+        rawIdleHoursFormatted: formatHm(rawIdleSecondsToday),
+        idleDeductionHoursFormatted: formatHm(countedIdleSecondsToday),
+        idleDeductionSeconds: countedIdleSecondsToday,
+        actualWorkingSeconds,
+        actualWorkingHoursFormatted,
+        idleGraceMinutes: IDLE_GRACE_MINUTES,
+        // Regular vs overtime on the payable figure (8h regular, 1.5x OT).
+        regularHours,
+        overtimeHours,
+        regularHoursFormatted: formatHm(regularHours * 3600),
+        overtimeHoursFormatted: formatHm(overtimeHours * 3600),
+        overtimeMultiplier: 1.5,
+        targetHours: 8,
         productivityScore: dayProductivity.score,
         legacyProductivityScore: avgProductivity,
         dayProductivity,
@@ -387,7 +505,9 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
         keystrokes: totalKeystrokes,
         mouseScore: avgMouse,
         mouseEvents: totalMouseEvents,
-        idleDurationMinutes: Math.round(totalIdleSeconds / 60),
+        idleSeconds: countedIdleSeconds,
+        rawIdleSeconds,
+        idleDurationMinutes: Math.round(countedIdleSeconds / 60),
         activitiesCount: scopedActivities.length
       },
       taskCounts,
@@ -411,7 +531,24 @@ router.get("/:id/daily-summary", auth, async (req, res) => {
 router.put("/:id", auth, async (req, res) => {
   try {
     const { id } = req.params
-    const updates = req.body
+    const updates = { ...req.body }
+
+    const targetUser = await User.findById(id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    const isSelf = req.user.id === id
+    const normalizedNextRole = updates.role !== undefined ? normalizeRole(updates.role) : null
+
+    if (updates.role !== undefined || updates.stillExist !== undefined || updates.department !== undefined) {
+      if (!isManagerOrAbove(req.user) || !canManageTargetUser(req.user, targetUser.role, normalizedNextRole)) {
+        return res.status(403).json({ error: "Not authorized to modify role, department, or status for this user" })
+      }
+      if (normalizedNextRole) updates.role = normalizedNextRole
+    } else if (!isSelf && (!isManagerOrAbove(req.user) || !canManageTargetUser(req.user, targetUser.role))) {
+      return res.status(403).json({ error: "Not authorized to update this user" })
+    }
 
     // Remove password from updates (use separate endpoint for password changes)
     if (updates.password) {
@@ -419,10 +556,6 @@ router.put("/:id", auth, async (req, res) => {
     }
 
     const user = await User.findByIdAndUpdate(id, { $set: updates }, { new: true }).select("-password")
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found" })
-    }
 
     await auditLogService.log(req.user.id, 'UPDATE_USER', 'USER', user._id);
 
@@ -433,7 +566,7 @@ router.put("/:id", auth, async (req, res) => {
   }
 })
 
-// Update user status (admin only) - for setting stillExist
+// Update user status (SuperAdmin/Admin/Manager within scope) - for setting stillExist
 router.put("/:id/status", auth, adminAuth, async (req, res) => {
   try {
     const { id } = req.params
@@ -441,6 +574,15 @@ router.put("/:id/status", auth, adminAuth, async (req, res) => {
 
     if (stillExist !== 0 && stillExist !== 1) {
       return res.status(400).json({ error: "stillExist must be 0 or 1" })
+    }
+
+    const targetUser = await User.findById(id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canManageTargetUser(req.user, targetUser.role)) {
+      return res.status(403).json({ error: "Not authorized to change status for this user role" })
     }
 
     const user = await User.findByIdAndUpdate(
@@ -465,8 +607,9 @@ router.put("/:id/status", auth, adminAuth, async (req, res) => {
 })
 
 // Update user work mode (admin only) - WFH or WFO
-// WFH employees have max 8 hours/day cap
-// WFO employees have no hour cap (can work 12, 14, 16+ hours)
+// workMode only records WHERE hours are tracked (remote vs office).
+// Hours and overtime rules are identical for both: past 8h/day is overtime
+// for office employees and work-from-home employees alike.
 router.put("/:id/work-mode", auth, adminAuth, async (req, res) => {
   try {
     const { id } = req.params
@@ -491,22 +634,20 @@ router.put("/:id/work-mode", auth, adminAuth, async (req, res) => {
 
     await auditLogService.log(req.user.id, 'UPDATE_USER_WORK_MODE', 'USER', user._id, {
       newWorkMode: workMode,
-      note: workMode === 'WFH' ? 'Max 8 hours/day cap applied' : 'No hour cap (unlimited hours)'
+      note: 'Location tagging only — no hour cap; overtime counts past 8h/day for both modes'
     });
 
     res.json({
       success: true,
       message: workMode === 'WFH'
-        ? "User set to Work From Home (8h/day max cap)"
-        : "User set to Work From Office (no hour cap)",
+        ? "User set to Work From Home (hours tracked as remote; overtime counts as usual)"
+        : "User set to Work From Office (hours tracked as office; overtime counts as usual)",
       user,
       rules: {
         workMode,
-        maxHoursPerDay: workMode === 'WFH' ? 8 : 'Unlimited',
-        overtimeAllowed: workMode === 'WFO',
-        description: workMode === 'WFH'
-          ? 'WFH employees are capped at 8 hours per calendar day. Sessions spanning midnight are auto-ended.'
-          : 'WFO employees can work unlimited hours (12, 14, 16+ hours). No automatic capping.'
+        maxHoursPerDay: 'Unlimited (hours past 8/day are overtime)',
+        overtimeAllowed: true,
+        description: 'Work mode only tags where the hours were worked. WFH and office employees are paid overtime identically for hours past 8 per calendar day.'
       }
     })
   } catch (error) {
@@ -546,8 +687,8 @@ router.put("/bulk/work-mode", auth, adminAuth, async (req, res) => {
       modifiedCount: result.modifiedCount,
       rules: {
         workMode,
-        maxHoursPerDay: workMode === 'WFH' ? 8 : 'Unlimited',
-        overtimeAllowed: workMode === 'WFO'
+        maxHoursPerDay: 'Unlimited (hours past 8/day are overtime)',
+        overtimeAllowed: true
       }
     })
   } catch (error) {
@@ -556,10 +697,14 @@ router.put("/bulk/work-mode", auth, adminAuth, async (req, res) => {
   }
 })
 
-// Get all users including exited ones (admin only) - SHOW ALL USERS
+// Get all users including exited ones - SCOPED BY ROLE
 router.get("/admin/all", auth, adminAuth, async (req, res) => {
   try {
-    const users = await User.find({}).select("-password").populate("department", "name")
+    const filter = {};
+    if (normalizeRole(req.user?.role) === ROLES.MANAGER) {
+      filter.role = { $in: [ROLES.FLOOR_MANAGER, ROLES.USER, "user", "floor manager"] };
+    }
+    const users = await User.find(filter).select("-password").populate("department", "name")
 
     // Add active indicator to each user
     const usersWithIndicators = users.map(user => ({
@@ -574,9 +719,20 @@ router.get("/admin/all", auth, adminAuth, async (req, res) => {
   }
 })
 
-// Delete user (admin only)
+// Delete user (role-hierarchy enforced)
 router.delete("/:id", auth, adminAuth, async (req, res) => {
   try {
+    const targetUser = await User.findById(req.params.id)
+    if (!targetUser) {
+      return res.status(404).json({ error: "User not found" })
+    }
+
+    if (!canDeleteTargetUser(req.user, targetUser.role)) {
+      return res.status(403).json({
+        error: `Not authorized to delete a ${normalizeRole(targetUser.role)} account. Only SuperAdmin can delete any account.`,
+      })
+    }
+
     // Check if there are tasks assigned to this user
     const tasksCount = await Task.countDocuments({ assignee: req.params.id })
 
@@ -604,9 +760,9 @@ router.get("/:id/tasks", auth, async (req, res) => {
   try {
     const { status } = req.query
 
-    // Check authorization: user can only view their own tasks unless Admin
+    // Check authorization: user can only view their own tasks unless managerial role
     const authUserId = req.user ? (req.user.id || req.user._id) : null;
-    if (!req.user || (req.user.role !== "Admin" && (!authUserId || authUserId.toString() !== req.params.id))) {
+    if (!req.user || (!isFloorManagerOrAbove(req.user) && (!authUserId || authUserId.toString() !== req.params.id))) {
       return res.status(403).json({ error: "Not authorized to access these tasks" });
     }
 
@@ -703,8 +859,8 @@ router.get("/:id/submissions", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own submissions or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own submissions or if requester is managerial
+    if (req.user.id !== req.params.id && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these submissions" })
     }
 
@@ -742,8 +898,8 @@ router.get("/:id/notifications", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own notifications or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own notifications or if requester is admin/superadmin
+    if (req.user.id !== req.params.id && !isAdminOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these notifications" })
     }
 
@@ -786,8 +942,8 @@ router.put("/:id/notifications/read-all", auth, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check if user is requesting their own notifications or if requester is admin
-    if (req.user.id !== req.params.id && req.user.role !== "Admin") {
+    // Check if user is requesting their own notifications or if requester is admin/superadmin
+    if (req.user.id !== req.params.id && !isAdminOrAbove(req.user)) {
       return res.status(403).json({ error: "Not authorized to access these notifications" })
     }
 

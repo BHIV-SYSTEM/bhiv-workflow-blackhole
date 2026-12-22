@@ -10,6 +10,8 @@ const User = require('../models/User');
 const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 
 // Configure multer for Excel file uploads
 const upload = multer({
@@ -53,7 +55,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
     const { latitude, longitude, address, accuracy, workFromHome, homeLocation } = req.body;
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
     
@@ -261,7 +263,7 @@ router.post('/end-day/:userId', auth, async (req, res) => {
     const { latitude, longitude, address, accuracy, notes } = req.body;
     
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
     
@@ -629,7 +631,7 @@ router.get('/user/:userId', auth, async (req, res) => {
     const { startDate, endDate, page = 1, limit = 30 } = req.query;
 
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -716,7 +718,7 @@ router.get('/verify/:userId', auth, async (req, res) => {
 });
 
 // Get live attendance data for dashboard
-router.get('/live', adminAuth, async (req, res) => {
+router.get('/live', floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date, department, status } = req.query;
     const targetDate = date ? new Date(date) : new Date();

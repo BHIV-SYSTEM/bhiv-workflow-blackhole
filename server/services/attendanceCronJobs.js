@@ -9,11 +9,30 @@ const User = require('../models/User');
 // ============================================
 // This service ensures attendance data is permanently stored at end of day
 
-// WFH Maximum Hours Cap - ONLY applies to WFH employees
-const WFH_MAX_HOURS_PER_DAY = 8;
+// Feature 9 — upper bound for an OPEN session's reporting span. A stale
+// un-ended row (agent crashed, user never hit End) must not mint hours —
+// or Present rows — for days on end. Matches the 18h overnight cutoff used
+// by telemetryMetrics/attendanceStatus so both layers agree.
+const MAX_OPEN_SPAN_MS = 18 * 60 * 60 * 1000;
 
 /**
- * Check if a user is WFH based on workMode or workLocationType
+ * Effective reporting end for a session: its real end when completed, else
+ * `now` bounded by the 18h open-session cap. Never auto-ends anything — it
+ * only decides how far hours are counted.
+ */
+function reportingEnd(attendance, now) {
+  if (attendance.endDayTime) return new Date(attendance.endDayTime);
+  if (!attendance.startDayTime) return new Date(now);
+  const startMs = new Date(attendance.startDayTime).getTime();
+  if (Number.isNaN(startMs)) return new Date(now);
+  return new Date(Math.min(new Date(now).getTime(), startMs + MAX_OPEN_SPAN_MS));
+}
+
+/**
+ * Check if a user is WFH based on workMode or workLocationType.
+ * Used only to tag WHERE the hours were worked (remote vs office) — never to
+ * decide how many hours or overtime are earned: those are the same for
+ * everyone.
  * @param {Object} attendance - Attendance record
  * @param {Object} user - User document (optional)
  * @returns {boolean} - True if WFH, false if WFO
@@ -47,24 +66,91 @@ async function isUserWFH(attendance, user = null) {
 }
 
 /**
- * Apply WFH hour cap if applicable
- * @param {number} hoursWorked - Calculated hours worked
- * @param {boolean} isWFH - Whether user is WFH
- * @returns {Object} - { hours: number, capped: boolean, originalHours: number }
+ * Feature 9 — split an overnight work span into per-calendar-day portions.
+ *
+ * A 22:00 → 05:00 session must contribute 2h to day 1 and 5h to day 2: the
+ * portions sum exactly to the span (no hour lost or duplicated) and midnight
+ * only decides WHICH DailyAttendance row each hour lands on — it never ends
+ * the underlying session. `anchorDate` (the record's stored `date`) defines
+ * day 1 so the split matches how the row itself was written.
+ *
+ * @returns {Array<{date: Date, start: Date, end: Date, hours: number}>}
  */
-function applyWFHCap(hoursWorked, isWFH) {
-  if (isWFH && hoursWorked > WFH_MAX_HOURS_PER_DAY) {
-    return {
-      hours: WFH_MAX_HOURS_PER_DAY,
-      capped: true,
-      originalHours: hoursWorked
-    };
+function splitSpanAcrossDays(startDate, endDate, anchorDate) {
+  const portions = [];
+  if (!startDate || !endDate) return portions;
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+    return portions;
   }
-  return {
-    hours: hoursWorked,
-    capped: false,
-    originalHours: hoursWorked
-  };
+
+  let dayStart = new Date(anchorDate || start);
+  dayStart.setHours(0, 0, 0, 0);
+  let cursor = start;
+  let guard = 0;
+  while (cursor < end && guard < 7) {
+    guard += 1;
+    const dayEnd = new Date(dayStart);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+    const portionEnd = end < dayEnd ? new Date(end) : dayEnd;
+    if (portionEnd > cursor) {
+      portions.push({
+        date: new Date(dayStart),
+        start: new Date(cursor),
+        end: portionEnd,
+        hours: Math.max(0, (portionEnd - cursor) / 3600000)
+      });
+    }
+    cursor = portionEnd;
+    dayStart = dayEnd;
+  }
+  return portions;
+}
+
+/**
+ * Persist the overnight remainder of a session (portions AFTER day 1) as its
+ * own DailyAttendance row per calendar day, so day 1 never absorbs day 2's
+ * hours and reports show a clean midnight split.
+ *
+ * A row that already exists for a continuation day is left untouched UNLESS
+ * it is a continuation row this helper created earlier (start exactly at the
+ * day boundary) — those are refreshed while the session is still open. A
+ * real clock-in row for that day is never overwritten.
+ *
+ * @param {Object} args
+ * @param {string|ObjectId} args.userId - Employee the portions belong to
+ * @param {Array} args.portions - Overnight portions (typically slice(1))
+ * @param {Function} args.buildFields - (portion) => fields for DailyAttendance
+ * @returns {number} rows created or updated
+ */
+async function persistOvernightPortions({ userId, portions, buildFields }) {
+  let saved = 0;
+  for (const portion of portions) {
+    const dayEnd = new Date(portion.date);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+    const existing = await DailyAttendance.findOne({
+      user: userId,
+      date: { $gte: portion.date, $lt: dayEnd }
+    });
+    const portionStartMs = portion.start.getTime();
+    const isOurRow = Boolean(
+      existing &&
+      existing.startDayTime &&
+      new Date(existing.startDayTime).getTime() === portionStartMs
+    );
+    if (existing && !isOurRow) continue;
+
+    const fields = buildFields(portion);
+    if (existing) {
+      Object.assign(existing, fields);
+      await existing.save();
+    } else {
+      await new DailyAttendance({ user: userId, date: portion.date, ...fields }).save();
+    }
+    saved += 1;
+  }
+  return saved;
 }
 
 /**
@@ -116,49 +202,41 @@ function startAttendancePersistenceCron() {
         const wfhStatus = await isUserWFH(attendance, attendance.user);
         
         // Calculate hours worked (but don't auto-end - let user manually end)
+        // Hours are never capped by work location: a WFH employee's extra
+        // hours count exactly like an office employee's.
         const now = new Date();
-        let endTime = attendance.endDayTime;
-        let hoursWorked = attendance.hoursWorked || 0;
-        let wfhCapApplied = false;
-        let originalHours = 0;
-        
-        // Only calculate hours if day is already ended by user
-        // If not ended, calculate up to current time for reporting purposes only
-        if (!endTime && attendance.startDayTime) {
-          // Calculate hours worked up to now (for reporting) but don't auto-end
-          hoursWorked = Math.max(0, (now - attendance.startDayTime) / (1000 * 60 * 60));
-          originalHours = hoursWorked;
-          
-          // Apply WFH cap for reporting if applicable
-          if (wfhStatus) {
-            const capResult = applyWFHCap(hoursWorked, true);
-            hoursWorked = capResult.hours;
-            wfhCapApplied = capResult.capped;
-          }
-          
-          console.log(`ℹ️ User ${attendance.user.name} has active work day (${Math.round(hoursWorked * 100) / 100}h${wfhCapApplied ? ' WFH capped' : ''}) - waiting for manual end`);
-        } else if (endTime && attendance.startDayTime) {
-          // Day already ended by user - calculate final hours
-          hoursWorked = Math.max(0, (endTime - attendance.startDayTime) / (1000 * 60 * 60));
-          originalHours = hoursWorked;
-          
-          // Apply WFH cap if applicable (WFO employees keep actual hours)
-          if (wfhStatus) {
-            const capResult = applyWFHCap(hoursWorked, true);
-            hoursWorked = capResult.hours;
-            wfhCapApplied = capResult.capped;
-            
-            if (wfhCapApplied) {
-              console.log(`📍 WFH Cap applied for ${attendance.user.name}: ${originalHours.toFixed(2)}h → ${hoursWorked}h`);
-            }
-          }
-        }
 
         const sessionDate = attendance.date || today;
         const sessionDateStart = new Date(sessionDate);
         sessionDateStart.setHours(0, 0, 0, 0);
         const sessionDateEnd = new Date(sessionDateStart);
         sessionDateEnd.setDate(sessionDateEnd.getDate() + 1);
+
+        // Feature 9 — split the span at midnight. Day 1 keeps only its own
+        // hours (a completed 22:00→05:00 session contributes 2h here, not 7h)
+        // and the overnight remainder is persisted to day 2's row below. The
+        // session itself is NEVER ended here — the reporting end only bounds
+        // how far hours are counted (18h cap for open sessions).
+        const effectiveEnd = reportingEnd(attendance, now);
+        const portions = attendance.startDayTime
+          ? splitSpanAcrossDays(attendance.startDayTime, effectiveEnd, sessionDate)
+          : [];
+        const day1Portion = portions[0] || null;
+        const isOpen = !attendance.endDayTime;
+
+        let hoursWorked = day1Portion
+          ? day1Portion.hours
+          : (attendance.hoursWorked || 0);
+        // Day-1 row keeps `endDayTime = null` while the session is still open
+        // (previous behaviour); a COMPLETED overnight session is clamped to
+        // midnight so day 2's hours never land on day 1.
+        const endTime = attendance.endDayTime
+          ? (day1Portion ? day1Portion.end : attendance.endDayTime)
+          : null;
+
+        if (isOpen && attendance.startDayTime) {
+          console.log(`ℹ️ User ${attendance.user.name} has active work day (${Math.round(hoursWorked * 100) / 100}h on day 1) - waiting for manual end`);
+        }
 
         // Create or update DailyAttendance record
         let dailyRecord = await DailyAttendance.findOne({
@@ -178,11 +256,6 @@ function startAttendancePersistenceCron() {
           breakTimeMinutes = workSession.totalBreakTime;
           console.log(`⏸️ Found ${breakTimeMinutes} minutes of break time for user ${attendance.user.name}`);
         }
-
-        // Prepare system notes for WFH cap if applied
-        const wfhNote = wfhCapApplied 
-          ? `[WFH Cap: ${originalHours.toFixed(2)}h → ${hoursWorked}h]` 
-          : '';
 
         if (!dailyRecord) {
           // Create new daily record
@@ -206,9 +279,9 @@ function startAttendancePersistenceCron() {
             autoEnded: attendance.autoEnded || false,
             spamStatus: (attendance.autoEnded) ? 'Pending Review' : 'Valid',
             spamReason: (attendance.autoEnded) ? (attendance.spamReason || 'Auto-ended by system') : undefined,
-            systemNotes: wfhNote || undefined,
-            // WFH employees have no overtime (capped at 8h)
-            overtimeHours: wfhStatus ? 0 : Math.max(0, hoursWorked - 8),
+            // Overtime applies to WFH and office employees alike: hours past
+            // the standard 8 are paid as overtime for everyone.
+            overtimeHours: Math.max(0, hoursWorked - 8),
             remoteHours: wfhStatus ? hoursWorked : 0,
             officeHours: wfhStatus ? 0 : hoursWorked
           });
@@ -227,11 +300,8 @@ function startAttendancePersistenceCron() {
           if (attendance.autoEnded && attendance.spamReason) {
             dailyRecord.spamReason = attendance.spamReason;
           }
-          // Update WFH-specific fields
-          if (wfhCapApplied) {
-            dailyRecord.systemNotes = (dailyRecord.systemNotes || '') + ' ' + wfhNote;
-          }
-          dailyRecord.overtimeHours = wfhStatus ? 0 : Math.max(0, hoursWorked - 8);
+          // Update location split (work location tags hours, never caps them)
+          dailyRecord.overtimeHours = Math.max(0, hoursWorked - 8);
           if (wfhStatus) {
             dailyRecord.remoteHours = hoursWorked;
             dailyRecord.officeHours = 0;
@@ -241,6 +311,45 @@ function startAttendancePersistenceCron() {
 
         await dailyRecord.save();
         persistedCount++;
+
+        // Persist the overnight remainder on ITS OWN calendar day(s) so the
+        // attendance layer reports the midnight split (2h + 5h) instead of
+        // one inflated day-1 row — and never the same hours twice.
+        if (portions.length > 1) {
+          const overnightSaved = await persistOvernightPortions({
+            userId,
+            portions: portions.slice(1),
+            buildFields: (portion) => {
+              const portionHours = Math.round(portion.hours * 100) / 100;
+              const isFinalDay = !isOpen && portion.end >= effectiveEnd - 1;
+              return {
+                startDayTime: portion.start,
+                endDayTime: isOpen ? null : portion.end,
+                totalHoursWorked: portionHours,
+                breakTime: 0, // the day's break minutes stay on day 1
+                workLocationType: attendance.workLocationType || (wfhStatus ? 'Home' : 'Office'),
+                startDayLocation: attendance.startDayLocation,
+                endDayLocation: isFinalDay ? attendance.endDayLocation : undefined,
+                isPresent: true,
+                status: 'Present',
+                verificationMethod: attendance.verificationMethod || 'manual',
+                // AIM/progress are per calendar day and belong to a real
+                // clock-in row; a pure overnight continuation has none set.
+                dailyProgressCompleted: false,
+                dailyAimCompleted: false,
+                aimCompletionStatus: 'Not Set',
+                aimCompletionComment: '',
+                autoEnded: attendance.autoEnded || false,
+                spamStatus: (attendance.autoEnded) ? 'Pending Review' : 'Valid',
+                ...(attendance.autoEnded && attendance.spamReason ? { spamReason: attendance.spamReason } : {}),
+                overtimeHours: Math.max(0, portionHours - 8),
+                remoteHours: wfhStatus ? portionHours : 0,
+                officeHours: wfhStatus ? 0 : portionHours
+              };
+            }
+          });
+          persistedCount += overnightSaved;
+        }
       }
 
       // Handle employees who didn't start their day (mark as absent)
@@ -329,60 +438,64 @@ async function syncExistingAttendance() {
       const dateEnd = new Date(dateStart);
       dateEnd.setDate(dateEnd.getDate() + 1);
       
-      // Check if DailyAttendance already exists
+      // Feature 9 — split the span at midnight so day 1 only carries its own
+      // hours and the overnight remainder gets its own DailyAttendance row.
+      // Open sessions are bounded by `now` (18h cap); never auto-ended.
+      const effectiveEnd = reportingEnd(attendance, new Date());
+      const portions = attendance.startDayTime
+        ? splitSpanAcrossDays(attendance.startDayTime, effectiveEnd, attendance.date)
+        : [];
+      const day1Portion = portions[0] || null;
+      // Day-1 end: real end clamped at midnight (or `now` for a same-day
+      // open session) — never the overnight end, which belongs to day 2.
+      const endTime = day1Portion ? day1Portion.end : attendance.endDayTime;
+      const hoursWorked = day1Portion ? day1Portion.hours : 0;
+
+      // Create DailyAttendance record
       const existing = await DailyAttendance.findOne({
         user: attendance.user._id,
         date: { $gte: dateStart, $lt: dateEnd }
       });
-      
+
       if (existing) {
         skippedCount++;
-        continue;
+      } else {
+        const dailyRecord = new DailyAttendance({
+          user: attendance.user._id,
+          date: attendance.date,
+          startDayTime: attendance.startDayTime,
+          endDayTime: endTime,
+          totalHoursWorked: Math.round(hoursWorked * 100) / 100,
+          workLocationType: attendance.workLocationType || 'Office',
+          startDayLocation: attendance.startDayLocation,
+          endDayLocation: attendance.endDayLocation,
+          isPresent: !!attendance.startDayTime,
+          status: attendance.startDayTime ? 'Present' : 'Absent',
+          verificationMethod: attendance.verificationMethod || 'manual'
+        });
+
+        await dailyRecord.save();
+        syncedCount++;
       }
-      
-      // Calculate hours even if day is not ended (current time if not ended)
-      let hoursWorked = 0;
-      let endTime = attendance.endDayTime;
-      
-      if (attendance.startDayTime) {
-        // If no end-day, use current time for ongoing sessions
-        if (!endTime) {
-          const now = new Date();
-          const dayStart = new Date(attendance.date);
-          dayStart.setHours(0, 0, 0, 0);
-          const dayEnd = new Date(dayStart);
-          dayEnd.setDate(dayEnd.getDate() + 1);
-          
-          // Only count hours if still on same day
-          if (now < dayEnd) {
-            endTime = now;
-          } else {
-            // Use end of day if session spans multiple days
-            endTime = dayEnd;
-          }
-        }
-        
-        hoursWorked = (endTime - attendance.startDayTime) / (1000 * 60 * 60);
-        hoursWorked = Math.max(0, hoursWorked); // Ensure non-negative
+
+      // Backfill the overnight continuation day(s) even when day 1 exists.
+      if (portions.length > 1) {
+        await persistOvernightPortions({
+          userId: attendance.user._id,
+          portions: portions.slice(1),
+          buildFields: (portion) => ({
+            startDayTime: portion.start,
+            endDayTime: portion.end,
+            totalHoursWorked: Math.round(portion.hours * 100) / 100,
+            workLocationType: attendance.workLocationType || 'Office',
+            startDayLocation: attendance.startDayLocation,
+            endDayLocation: attendance.endDayLocation,
+            isPresent: true,
+            status: 'Present',
+            verificationMethod: attendance.verificationMethod || 'manual'
+          })
+        });
       }
-      
-      // Create DailyAttendance record
-      const dailyRecord = new DailyAttendance({
-        user: attendance.user._id,
-        date: attendance.date,
-        startDayTime: attendance.startDayTime,
-        endDayTime: endTime,
-        totalHoursWorked: Math.round(hoursWorked * 100) / 100,
-        workLocationType: attendance.workLocationType || 'Office',
-        startDayLocation: attendance.startDayLocation,
-        endDayLocation: attendance.endDayLocation,
-        isPresent: !!attendance.startDayTime,
-        status: attendance.startDayTime ? 'Present' : 'Absent',
-        verificationMethod: attendance.verificationMethod || 'manual'
-      });
-      
-      await dailyRecord.save();
-      syncedCount++;
     }
     
     console.log(`✅ Synced ${syncedCount} historical attendance records (${skippedCount} already synced)`);
@@ -420,28 +533,16 @@ async function forceSyncAttendanceRange(startDate, endDate) {
         date: { $gte: dateStart, $lt: dateEnd }
       });
       
-      // Calculate hours even if day is not ended
-      let hoursWorked = 0;
-      let endTime = attendance.endDayTime;
-      
-      if (attendance.startDayTime) {
-        if (!endTime) {
-          const now = new Date();
-          const dayStart = new Date(attendance.date);
-          dayStart.setHours(0, 0, 0, 0);
-          const dayEnd = new Date(dayStart);
-          dayEnd.setDate(dayEnd.getDate() + 1);
-          
-          if (now < dayEnd) {
-            endTime = now;
-          } else {
-            endTime = dayEnd;
-          }
-        }
-        
-        hoursWorked = (endTime - attendance.startDayTime) / (1000 * 60 * 60);
-        hoursWorked = Math.max(0, hoursWorked);
-      }
+      // Feature 9 — split at midnight: day 1 keeps only its own hours; the
+      // overnight remainder is written to its own row below. Open sessions
+      // are bounded by `now` (18h cap), never auto-ended.
+      const effectiveEnd = reportingEnd(attendance, new Date());
+      const portions = attendance.startDayTime
+        ? splitSpanAcrossDays(attendance.startDayTime, effectiveEnd, attendance.date)
+        : [];
+      const day1Portion = portions[0] || null;
+      const endTime = day1Portion ? day1Portion.end : attendance.endDayTime;
+      const hoursWorked = day1Portion ? day1Portion.hours : 0;
       
       if (existing) {
         // Update existing record
@@ -472,6 +573,25 @@ async function forceSyncAttendanceRange(startDate, endDate) {
         });
         await dailyRecord.save();
       }
+
+      // Bring the overnight continuation day(s) in line as well.
+      if (portions.length > 1) {
+        await persistOvernightPortions({
+          userId: attendance.user._id,
+          portions: portions.slice(1),
+          buildFields: (portion) => ({
+            startDayTime: portion.start,
+            endDayTime: portion.end,
+            totalHoursWorked: Math.round(portion.hours * 100) / 100,
+            workLocationType: attendance.workLocationType || 'Office',
+            startDayLocation: attendance.startDayLocation,
+            endDayLocation: attendance.endDayLocation,
+            isPresent: true,
+            status: 'Present',
+            verificationMethod: attendance.verificationMethod || 'manual'
+          })
+        });
+      }
       
       syncedCount++;
     }
@@ -488,5 +608,8 @@ async function forceSyncAttendanceRange(startDate, endDate) {
 module.exports = {
   startAttendancePersistenceCron,
   syncExistingAttendance,
-  forceSyncAttendanceRange
+  forceSyncAttendanceRange,
+  splitSpanAcrossDays,
+  persistOvernightPortions,
+  reportingEnd
 };

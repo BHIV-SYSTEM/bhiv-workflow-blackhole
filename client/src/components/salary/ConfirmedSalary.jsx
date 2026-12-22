@@ -14,7 +14,7 @@ import { useToast } from '@/hooks/use-toast';
 import { sortBySurname } from '@/utils/nameSorting';
 import { priceEmployeeRange } from '@/lib/salaryMath';
 
-const ConfirmedSalary = () => {
+const ConfirmedSalary = ({ selectedUserId }) => {
   const [confirmedRecords, setConfirmedRecords] = useState([]);
   const [loading, setLoading] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -82,15 +82,16 @@ const ConfirmedSalary = () => {
     if (selectedRecord && newRate) {
       const rate = parseFloat(newRate);
       if (rate > 0) {
-        // Use the same pricing logic as the server: 8h regular/day, OT at 1.5x
-        // Holidays count as regular hours only (not OT)
+        // A saved record's regularHours ALREADY includes holiday hours (that
+        // is how /calculate stores it), so holidays are passed as 0 here —
+        // adding them again would price the holidays twice and the preview
+        // would no longer match what the server writes on save.
         const hours = {
           cumulativeHours: selectedRecord.totalCumulativeHours || 0,
           regularHours: selectedRecord.regularHours || 0,
           overtimeHours: selectedRecord.overtimeHours || 0
         };
-        const holidayHours = selectedRecord.holidayHours || 0;
-        const priced = priceEmployeeRange(hours, holidayHours, rate);
+        const priced = priceEmployeeRange(hours, 0, rate);
         setEditSalary(priced.totalEarnings.toFixed(2));
       } else {
         setEditSalary('');
@@ -155,7 +156,13 @@ const ConfirmedSalary = () => {
 
   // Only real confirmations take part in totals, buckets and exports —
   // placeholder rows (employees not yet confirmed) are display-only.
-  const confirmedOnly = confirmedRecords.filter((r) => r.isConfirmed !== false);
+  // The page-wide employee selection scopes the whole tab: rows, totals,
+  // buckets and the printable export all follow it. No selection shows
+  // everyone, as before.
+  const scopedRecords = selectedUserId
+    ? confirmedRecords.filter((r) => String(r.user?._id) === String(selectedUserId))
+    : confirmedRecords;
+  const confirmedOnly = scopedRecords.filter((r) => r.isConfirmed !== false);
 
   const getTotalConfirmedSalary = () => {
     return confirmedOnly.reduce((sum, record) => sum + (record.confirmedSalary || 0), 0);
@@ -337,6 +344,7 @@ const ConfirmedSalary = () => {
               <th class="text-right">Regular Hrs</th>
               <th class="text-right">OT Hrs</th>
               <th class="text-right">Holiday Hrs</th>
+              <th class="text-right">Actual Hrs</th>
               <th class="text-right">Total Hrs</th>
               <th class="text-right">Rate (₹/hr)</th>
               <th class="text-right">Calculated</th>
@@ -353,6 +361,7 @@ const ConfirmedSalary = () => {
                 <td class="text-right">${record.regularHours?.toFixed(2) || 0}</td>
                 <td class="text-right">${record.overtimeHours?.toFixed(2) || 0}</td>
                 <td class="text-right">${record.holidayHours || 0}</td>
+                <td class="text-right">${(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)}</td>
                 <td class="text-right">${record.totalCumulativeHours?.toFixed(2) || 0}</td>
                 <td class="text-right">₹${record.perHourRate || 0}</td>
                 <td class="text-right">₹${record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
@@ -363,7 +372,7 @@ const ConfirmedSalary = () => {
           </tbody>
           <tfoot>
             <tr style="background-color: #16a34a; color: white; font-weight: bold;">
-              <td colspan="9" class="text-right">Grand Total:</td>
+              <td colspan="10" class="text-right">Grand Total:</td>
               <td class="text-right">₹${totalSalary.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               <td></td>
             </tr>
@@ -452,7 +461,7 @@ const ConfirmedSalary = () => {
           <div className="text-center py-8 text-muted-foreground">
             Loading confirmed salaries...
           </div>
-        ) : confirmedRecords.length === 0 ? (
+        ) : scopedRecords.length === 0 ? (
           <div className="text-center py-8 text-muted-foreground">
             <CheckCircle className="h-12 w-12 mx-auto mb-4 opacity-50" />
             <p>No confirmed salaries yet</p>
@@ -475,6 +484,12 @@ const ConfirmedSalary = () => {
                   <TableHead className="text-right">Regular Hrs</TableHead>
                   <TableHead className="text-right">OT Hrs</TableHead>
                   <TableHead className="text-right">Holiday Hrs</TableHead>
+                  <TableHead className="text-right">
+                    Actual Hrs
+                    <span className="block text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
+                      1h idle free
+                    </span>
+                  </TableHead>
                   <TableHead className="text-right">Total Hrs</TableHead>
                   <TableHead className="text-right">Rate (₹/hr)</TableHead>
                   <TableHead className="text-right">Calculated</TableHead>
@@ -484,7 +499,7 @@ const ConfirmedSalary = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {confirmedRecords.map((record) => (
+                {scopedRecords.map((record) => (
                   <TableRow key={record._id}>
                     <TableCell>
                       <div>
@@ -507,6 +522,16 @@ const ConfirmedSalary = () => {
                     <TableCell className="text-right">{record.regularHours?.toFixed(2) || 0} hrs</TableCell>
                     <TableCell className="text-right">{record.overtimeHours?.toFixed(2) || 0} hrs</TableCell>
                     <TableCell className="text-right">{record.holidayHours || 0} hrs</TableCell>
+                    <TableCell className="text-right">
+                      <span className="font-semibold text-teal-600 dark:text-teal-400">
+                        {(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)} hrs
+                      </span>
+                      {(record.idleDeductionHours || 0) > 0 && (
+                        <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                          gross {record.grossWorkingHours?.toFixed(2)} · −{record.idleDeductionHours.toFixed(2)}h idle
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right font-medium">{record.totalCumulativeHours?.toFixed(2) || 0} hrs</TableCell>
                     <TableCell className="text-right">₹{record.perHourRate || '-'}</TableCell>
                     <TableCell className="text-right">

@@ -65,6 +65,14 @@ export default function ForgotPassword() {
       <div className="absolute bottom-20 right-20 w-40 h-40 bg-accent/20 rounded-full blur-3xl animate-float-cyber" style={{animationDelay: '2s'}}></div>
       <div className="absolute top-1/2 left-10 w-24 h-24 bg-secondary/15 rounded-full blur-3xl animate-float-cyber" style={{animationDelay: '4s'}}></div>
 
+      <Link
+        to="/"
+        className="absolute top-5 left-5 z-20 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-border/80 bg-card/85 backdrop-blur-md shadow-sm text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hover:border-primary/40 transition-all"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" />
+        <span>Back to Home</span>
+      </Link>
+
       <Card className="w-full max-w-md relative z-10 neo-card animate-scale-in shadow-2xl border-border/50">
         <CardHeader className="space-y-1 text-center pb-6">
           <div className="mx-auto mb-4 w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center">

@@ -11,6 +11,7 @@ const Feedback = require('../models/Feedback');
 const SalaryAdjustment = require('../models/SalaryAdjustment');
 const User = require('../models/User');
 const auth = require('../middleware/auth');
+const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
 const { Parser } = require('json2csv');
 const { compareBySurname } = require('../utils/nameSorting');
 
@@ -142,9 +143,9 @@ router.post('/upload', auth, upload.single('file'), async (req, res) => {
       return res.status(400).json({ message: 'No Excel file uploaded' });
     }
 
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
-      return res.status(403).json({ message: 'Admin access required' });
+    // Check if user has salary management access (SuperAdmin, Admin, Manager, Floor Manager)
+    if (!isFloorManagerOrAbove(req.user)) {
+      return res.status(403).json({ message: 'Management access required' });
     }
 
     console.log('Processing file:', req.file.path);
@@ -320,7 +321,7 @@ router.get('/', auth, async (req, res) => {
     }
 
     // If user is not admin, only show exposed data for their own records
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       query.userId = req.user.id;
       query.exposed = true;
     } else if (exposed !== undefined) {
@@ -365,7 +366,7 @@ router.get('/user/:userId', auth, async (req, res) => {
       });
 
       // Check if user is admin or if data is exposed
-      if (req.user.role !== 'Admin') {
+      if (!isFloorManagerOrAbove(req.user)) {
         // For non-admin users, only return data if it's exposed
         if (!data.exposed) {
           console.log('Data not exposed to user, returning null');
@@ -386,7 +387,7 @@ router.get('/user/:userId', auth, async (req, res) => {
 // Expose salary data to user
 router.put('/expose/:id', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ message: 'Admin access required' });
     }
 
@@ -419,7 +420,7 @@ router.put('/expose/:id', auth, async (req, res) => {
 // Adjust salary
 router.put('/adjust/:id', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ message: 'Admin access required' });
     }
 
@@ -466,7 +467,7 @@ router.put('/adjust/:id', auth, async (req, res) => {
 // Bulk expose to users
 router.put('/expose-all', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ message: 'Admin access required' });
     }
 
@@ -499,7 +500,7 @@ router.put('/expose-all', auth, async (req, res) => {
 // Download salary report
 router.get('/download', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ message: 'Admin access required' });
     }
 
@@ -577,7 +578,7 @@ router.get('/feedback', auth, async (req, res) => {
     let query = {};
 
     // If not admin, only show user's own feedback
-    if (req.user.role !== 'Admin') {
+    if (!isFloorManagerOrAbove(req.user)) {
       query.userId = req.user.id;
     }
 
@@ -586,7 +587,7 @@ router.get('/feedback', auth, async (req, res) => {
       .sort({ createdAt: -1 });
 
     // Get user details for admin view
-    if (req.user.role === 'Admin') {
+    if (isFloorManagerOrAbove(req.user)) {
       const userIds = [...new Set(feedbacks.map(f => f.userId))];
       const users = await User.find({ _id: { $in: userIds } }, 'name email');
       const userMap = users.reduce((acc, user) => {
@@ -616,9 +617,9 @@ router.get('/feedback', auth, async (req, res) => {
 // Admin: Respond to feedback
 router.put('/feedback/respond/:id', auth, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
-      return res.status(403).json({ message: 'Admin access required' });
+    // Check if user has salary management access (SuperAdmin, Admin, Manager, Floor Manager)
+    if (!isFloorManagerOrAbove(req.user)) {
+      return res.status(403).json({ message: 'Management access required' });
     }
 
     const { adminResponse, status } = req.body;
@@ -658,9 +659,9 @@ router.put('/feedback/respond/:id', auth, async (req, res) => {
 // Admin: Update feedback status
 router.put('/feedback/status/:id', auth, async (req, res) => {
   try {
-    // Check if user is admin
-    if (req.user.role !== 'Admin') {
-      return res.status(403).json({ message: 'Admin access required' });
+    // Check if user has salary management access (SuperAdmin, Admin, Manager, Floor Manager)
+    if (!isFloorManagerOrAbove(req.user)) {
+      return res.status(403).json({ message: 'Management access required' });
     }
 
     const { status } = req.body;

@@ -5,6 +5,7 @@ const Attendance = require('../models/Attendance');
 const MonitoringAlert = require('../models/MonitoringAlert');
 const User = require('../models/User');
 const auth = require('../middleware/auth');
+const { isFloorManagerOrAbove } = require('../utils/roles');
 
 // Office coordinates from environment
 const OFFICE_COORDINATES = {
@@ -134,7 +135,7 @@ router.post('/start/:userId', auth, async (req, res) => {
     } = req.body;
     
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden',
@@ -300,7 +301,7 @@ router.post('/update/:userId', auth, async (req, res) => {
     } = req.body;
     
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden',
@@ -504,7 +505,7 @@ router.post('/stop/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden',
@@ -583,7 +584,7 @@ router.get('/status/:userId', auth, async (req, res) => {
   try {
     const { userId } = req.params;
     
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden',
@@ -647,7 +648,7 @@ router.get('/history/:userId', auth, async (req, res) => {
     const { userId } = req.params;
     const { date, limit = 100 } = req.query;
     
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Forbidden',

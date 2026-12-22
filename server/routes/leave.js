@@ -6,6 +6,7 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
+const { isFloorManagerOrAbove, isAdminOrAbove, normalizeRole, ROLES } = require('../utils/roles');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -136,7 +137,7 @@ router.get('/user/:userId', auth, async (req, res) => {
     const { status, year, page = 1, limit = 20 } = req.query;
 
     // Verify user authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -188,10 +189,10 @@ router.get('/user/:userId', auth, async (req, res) => {
   }
 });
 
-// Get pending leave requests (admin/manager only)
+// Get pending leave requests (SuperAdmin/Admin/Manager/Floor Manager)
 router.get('/pending', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin' && req.user.role !== 'Manager') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -202,7 +203,7 @@ router.get('/pending', auth, async (req, res) => {
     const filter = { status: 'Pending', ...branchQuery };
 
     // If manager, only show requests from their department
-    if (req.user.role === 'Manager' && req.user.department) {
+    if (normalizeRole(req.user.role) === ROLES.MANAGER && req.user.department) {
       const departmentUsers = await User.find({ 
         department: req.user.department,
         ...branchQuery 
@@ -265,7 +266,7 @@ router.get('/pending', auth, async (req, res) => {
 // Approve leave request
 router.put('/:id/approve', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin' && req.user.role !== 'Manager') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -364,7 +365,7 @@ router.put('/:id/approve', auth, async (req, res) => {
 // Reject leave request
 router.put('/:id/reject', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin' && req.user.role !== 'Manager') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
@@ -431,7 +432,7 @@ router.put('/:id/reject', auth, async (req, res) => {
 // Get leave analytics
 router.get('/analytics', auth, async (req, res) => {
   try {
-    if (req.user.role !== 'Admin' && req.user.role !== 'Manager') {
+    if (!isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized' });
     }
 

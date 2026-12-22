@@ -1,5 +1,6 @@
 const jwt = require("jsonwebtoken");
 const { logRejection } = require("../services/executionRejectionLogger");
+const { isManagerOrAbove } = require("../utils/roles");
 
 // Hard guard: refuse to load if TANTRA_EXECUTION_KEY is absent.
 // Without this, any caller knowing the public fallback string bypasses execution auth.
@@ -29,7 +30,7 @@ const executionAuth = async (req, res, next) => {
       );
       req.user = decoded;
 
-      if (decoded.role === "Admin" || decoded.role === "Manager") {
+      if (isManagerOrAbove(decoded)) {
         return next();
       }
     } catch (error) {

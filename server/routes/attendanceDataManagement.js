@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
+const { isAdminOrAbove } = require('../utils/roles');
 
 // Import all attendance-related models
 const Attendance = require('../models/Attendance');
@@ -21,7 +22,7 @@ const Feedback = require('../models/Feedback');
 router.delete('/clear-all', auth, async (req, res) => {
   try {
     // Security check - Only allow Admin users
-    if (req.user.role !== 'Admin') {
+    if (!isAdminOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied. Only administrators can perform this action.',
@@ -153,7 +154,7 @@ router.delete('/clear-all', auth, async (req, res) => {
 router.get('/stats', auth, async (req, res) => {
   try {
     // Security check - Only allow Admin users
-    if (req.user.role !== 'Admin') {
+    if (!isAdminOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied. Only administrators can view this data.',
@@ -224,7 +225,7 @@ router.get('/stats', auth, async (req, res) => {
 router.delete('/clear-by-date', auth, async (req, res) => {
   try {
     // Security check - Only allow Admin users
-    if (req.user.role !== 'Admin') {
+    if (!isAdminOrAbove(req.user)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied. Only administrators can perform this action.',

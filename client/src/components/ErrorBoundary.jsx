@@ -31,12 +31,20 @@ class ErrorBoundary extends React.Component {
                         <br />
                         {this.state.errorInfo && this.state.errorInfo.componentStack}
                     </details>
-                    <button
-                        onClick={() => window.location.reload()}
-                        className="mt-6 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md transition-colors font-semibold text-sm"
-                    >
-                        Re-Initialize Application State
-                    </button>
+                    <div className="mt-6 flex items-center gap-3">
+                        <button
+                            onClick={() => this.setState({ hasError: false, error: null, errorInfo: null })}
+                            className="px-4 py-2 bg-slate-600 hover:bg-slate-700 text-white rounded-md transition-colors font-semibold text-sm"
+                        >
+                            Try Again
+                        </button>
+                        <button
+                            onClick={() => window.location.reload()}
+                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md transition-colors font-semibold text-sm"
+                        >
+                            Re-Initialize Application State
+                        </button>
+                    </div>
                 </div>
             );
         }

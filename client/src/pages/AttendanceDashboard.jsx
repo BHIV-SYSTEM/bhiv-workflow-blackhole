@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { motion } from 'framer-motion';
-import { 
-  Users, UserCheck, UserX, Clock, Activity, MapPin, Upload, Download,
-  Search, BarChart3, Timer, Building, Wifi, Target, FileDown, User, History
+import {
+  Users, UserCheck, UserX, Clock, Activity, MapPin, Upload,
+  Search, BarChart3, Timer, Building, Wifi, Target, FileDown, User, History, RefreshCw
 } from 'lucide-react';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -11,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useAuth } from '../context/auth-context';
+import { isFloorManagerOrAbove } from '../lib/roles';
 import AttendanceGrid from '../components/attendance/AttendanceGrid';
 import BiometricUpload from '../components/attendance/BiometricUpload';
 import AttendanceStats from '../components/attendance/AttendanceStats';
@@ -37,6 +37,10 @@ const AttendanceDashboard = () => {
   const [selectedUserAvg, setSelectedUserAvg] = useState(null);
   const [showHistoryDialog, setShowHistoryDialog] = useState(false);
   const [selectedEmployeeForHistory, setSelectedEmployeeForHistory] = useState(null);
+
+  // The Data View dropdown and the Status dropdown must never disagree:
+  // Present/Absent Data View drives the status used for fetching and filtering.
+  const effectiveStatus = viewMode === 'present' || viewMode === 'absent' ? viewMode : statusFilter;
 
   const fetchDepartments = async () => {
     try {
@@ -79,8 +83,8 @@ const AttendanceDashboard = () => {
         params.department = departmentFilter;
       }
       // Always honor the Status dropdown; if view mode is present/absent, it will match.
-      if (statusFilter && statusFilter !== 'all') {
-        params.status = statusFilter;
+      if (effectiveStatus && effectiveStatus !== 'all') {
+        params.status = effectiveStatus;
       }
       if (selectedDate) {
         params.date = selectedDate;
@@ -213,7 +217,7 @@ const AttendanceDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [viewMode, departmentFilter, selectedDate, statusFilter]);
+  }, [viewMode, departmentFilter, selectedDate, statusFilter, effectiveStatus]);
 
   const exportStartTimes = async () => {
     try {
@@ -253,7 +257,7 @@ const AttendanceDashboard = () => {
     return () => clearInterval(interval);
   }, [refreshDashboardData]);
 
-  const isAdmin = user?.role === 'Admin' || user?.role === 'Manager';
+  const isAdmin = isFloorManagerOrAbove(user);
 
   if (!isAdmin) {
     return (
@@ -280,13 +284,35 @@ const AttendanceDashboard = () => {
     setShowUpload(false);
   };
 
+  // Keep the Status dropdown in step with the Data View so the two never
+  // produce contradictory results.
+  const handleViewModeChange = (value) => {
+    setViewMode(value);
+    if (value === 'present' || value === 'absent') {
+      setStatusFilter(value);
+    } else if (statusFilter === 'present' || statusFilter === 'absent') {
+      setStatusFilter('all');
+    }
+  };
+
+  const handleStatusFilterChange = (value) => {
+    setStatusFilter(value);
+    if (viewMode === 'real-time' || viewMode === 'present' || viewMode === 'absent') {
+      if (value === 'present' || value === 'absent') {
+        setViewMode(value);
+      } else if (viewMode !== 'real-time') {
+        setViewMode('real-time');
+      }
+    }
+  };
+
   const filteredAttendance = liveAttendance?.filter(record => {
     const userName = record.user?.name || '';
     const userEmail = record.user?.email || '';
     const deptName = typeof record.user?.department === 'string' ? record.user.department : record.user?.department?.name || '';
     const matchesSearch = userName.toLowerCase().includes(searchTerm.toLowerCase()) ||
                          userEmail.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = statusFilter === 'all' || record.status?.toLowerCase() === statusFilter;
+    const matchesStatus = effectiveStatus === 'all' || !effectiveStatus || record.status?.toLowerCase() === effectiveStatus;
     const matchesDepartment = departmentFilter === 'all' || 
                               (typeof record.user?.department === 'object' && record.user?.department?._id === departmentFilter) ||
                               deptName === departmentFilter;
@@ -317,465 +343,536 @@ const AttendanceDashboard = () => {
     setShowHistoryDialog(true);
   };
 
+  const formatTime = (value) => {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const departmentNameOf = (record) => {
+    const dept = record?.user?.department;
+    if (dept && typeof dept === 'object' && dept.name) return dept.name;
+    if (typeof dept === 'string' && dept) return dept;
+    return 'No Department';
+  };
+
+  const groupedByDepartment = () => {
+    const groups = {};
+    filteredAttendance.forEach((rec) => {
+      const key = departmentNameOf(rec);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(rec);
+    });
+    return Object.keys(groups)
+      .sort()
+      .map((name) => ({ name, records: groups[name] }));
+  };
+
+  // 🏢 Department-wise Summary — one card per department with its people
+  const renderDepartmentWise = () => {
+    const groups = groupedByDepartment();
+    if (groups.length === 0) return null;
+    return (
+      <div className="space-y-4">
+        {groups.map((group) => (
+          <Card key={group.name} className="border border-border rounded-2xl shadow-sm bg-card">
+            <CardContent className="p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-base font-bold flex items-center gap-2 text-foreground">
+                  <Building className="w-4 h-4 text-primary" />
+                  {group.name}
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
+                  {group.records.length} {group.records.length === 1 ? 'Employee' : 'Employees'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {group.records.map((rec) => {
+                  const isPresent = rec.status?.toLowerCase() === 'present';
+                  return (
+                    <div
+                      key={rec._id || rec.user?._id || rec.user?.name}
+                      className="flex items-center gap-3 p-3 rounded-xl border border-border/80 bg-muted/20 hover:bg-muted/40 transition-colors"
+                    >
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full shrink-0 ${
+                          isPresent ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <User className="h-4 w-4" />
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-sm text-foreground truncate">{rec.user?.name || 'Unknown'}</p>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold shrink-0 ${
+                              isPresent
+                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                            }`}
+                          >
+                            {rec.status || 'Unknown'}
+                          </span>
+                        </div>
+                        {rec.user?.email && (
+                          <p className="text-xs text-muted-foreground truncate">{rec.user.email}</p>
+                        )}
+                        {rec.startTime && (
+                          <p className="text-[11px] text-muted-foreground mt-0.5">Started: {formatTime(rec.startTime)}</p>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleShowEmployeeHistory({
+                            userId: rec.user?._id || rec._id,
+                            userName: rec.user?.name || 'Unknown'
+                          });
+                        }}
+                        title="View attendance history"
+                      >
+                        <History className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    );
+  };
+
+  // ⏰ Start Time Summary — every clock-in of the day, earliest first
+  const renderStartTimeTable = () => {
+    const term = (searchTerm || '').trim().toLowerCase();
+    const rows = ((startTimeSummary && startTimeSummary.tableData) || []).filter((item) => {
+      if (!term) return true;
+      return (
+        (item.name || '').toLowerCase().includes(term) ||
+        (item.department || '').toLowerCase().includes(term) ||
+        (item.employeeId || '').toLowerCase().includes(term)
+      );
+    });
+    const summary = (startTimeSummary && startTimeSummary.summary) || {};
+
+    if (rows.length === 0) {
+      return (
+        <Card className="border border-border rounded-2xl">
+          <CardContent className="p-8 text-center">
+            <Clock className="w-8 h-8 text-muted-foreground/50 mx-auto mb-2" />
+            <p className="text-sm text-muted-foreground">
+              No start-day records found for the selected date or search.
+            </p>
+          </CardContent>
+        </Card>
+      );
+    }
+
+    return (
+      <Card className="border border-border rounded-2xl shadow-sm overflow-hidden">
+        <CardContent className="p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <h3 className="text-base font-bold flex items-center gap-2 text-foreground">
+              <Clock className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+              Start Time Summary
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {rows.length} clocked in · earliest {formatTime(summary.earliestStart)} · latest{' '}
+              {formatTime(summary.latestStart)}
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/40">
+                  <th className="py-2.5 px-3 font-semibold">Employee</th>
+                  <th className="py-2.5 px-3 font-semibold">Department</th>
+                  <th className="py-2.5 px-3 font-semibold">Start Time</th>
+                  <th className="py-2.5 px-3 font-semibold">End Time</th>
+                  <th className="py-2.5 px-3 font-semibold">Work Location</th>
+                  <th className="py-2.5 px-3 font-semibold">Source</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {rows.map((item, idx) => (
+                  <tr
+                    key={`${item.employeeId || 'row'}-${idx}`}
+                    className="hover:bg-muted/30 transition-colors"
+                  >
+                    <td className="py-2.5 px-3">
+                      <p className="font-semibold text-foreground">{item.name}</p>
+                      <p className="text-xs text-muted-foreground">{item.employeeId}</p>
+                    </td>
+                    <td className="py-2.5 px-3 text-muted-foreground">{item.department}</td>
+                    <td className="py-2.5 px-3 font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">{formatTime(item.startTime)}</td>
+                    <td className="py-2.5 px-3 tabular-nums text-foreground">{formatTime(item.endTime)}</td>
+                    <td className="py-2.5 px-3 text-muted-foreground">
+                      {item.workLocationType || 'Office'}
+                      {item.location && item.location !== 'N/A' ? ` · ${item.location}` : ''}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-muted border border-border text-foreground">
+                        {item.source || 'Start Day'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  };
+
   return (
-    <div className="min-h-screen bg-background p-6 transition-colors duration-300">
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="max-w-7xl mx-auto space-y-6 pb-8"
-      >
+    <div className="min-h-screen bg-background space-y-6 pb-8">
+      <div className="w-full space-y-6">
         {/* Header */}
-        <div className="space-y-2">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
-                <Activity className="h-6 w-6 text-blue-600" />
-              </div>
-              <div>
-                <motion.h1 
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: 0.1 }}
-                  className="text-3xl font-bold tracking-tight"
-                >
-                  Live Attendance Dashboard
-                </motion.h1>
-                <motion.p 
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: 0.2 }}
-                  className="text-muted-foreground"
-                >
-                  Real-time employee attendance monitoring and analytics
-                </motion.p>
-              </div>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-5">
+          <div className="flex items-center gap-3.5">
+            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-primary to-primary/80 flex items-center justify-center text-primary-foreground shadow-lg shadow-primary/20 shrink-0">
+              <Activity className="h-6 w-6" />
             </div>
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
+                Live Attendance Dashboard
+              </h1>
+              <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+                Real-time employee attendance monitoring, shift timelines, and location analytics
+              </p>
+            </div>
+          </div>
 
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              onClick={() => setShowUpload(true)}
+              size="sm"
+              className="h-9 px-3.5 flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold shadow-sm"
+            >
+              <Upload className="w-4 h-4" />
+              Upload Biometric Data
+            </Button>
+
+            <Button
+              onClick={refreshDashboardData}
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 flex items-center gap-2 rounded-xl font-semibold"
+            >
+              <RefreshCw data-spinner="true" className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+
+            {viewMode === 'start-time' && (
               <Button
-                onClick={() => setShowUpload(true)}
-                className="flex items-center gap-2 bg-green-600 hover:bg-green-700 rounded-xl border-2 border-green-500/20"
-              >
-                <Upload className="w-4 h-4" />
-                Upload Biometric Data
-              </Button>
-              
-              <Button
-                onClick={refreshDashboardData}
+                onClick={exportStartTimes}
                 variant="outline"
-                className="flex items-center gap-2 border-2 rounded-xl hover:border-green-500/50 hover:bg-green-50 dark:hover:bg-green-900/20"
+                size="sm"
+                className="h-9 px-3.5 flex items-center gap-2 rounded-xl font-semibold"
               >
-                <Activity className="w-4 h-4" />
-                Refresh
+                <FileDown className="w-4 h-4" />
+                Export CSV
               </Button>
-
-              {viewMode === 'start-time' && (
-                <Button
-                  onClick={exportStartTimes}
-                  variant="outline"
-                  className="flex items-center gap-2 border-2 rounded-xl hover:border-blue-500/50 hover:bg-blue-50 dark:hover:bg-blue-900/20"
-                >
-                  <FileDown className="w-4 h-4" />
-                  Export CSV
-                </Button>
-              )}
-            </div>
+            )}
           </div>
         </div>
 
         {/* AIMS Integration Info Banner */}
         {attendanceStats && attendanceStats.withAims > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-          >
-            <Card className="border-l-4 border-l-blue-500 bg-blue-50/50 dark:bg-blue-900/10">
-              <CardContent className="p-4">
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
-                    <Target className="h-5 w-5 text-blue-600" />
-                  </div>
-                  <div className="flex-1">
-                    <p className="text-sm font-semibold text-blue-900 dark:text-blue-100">
-                      AIMS Integration Active
-                    </p>
-                    <p className="text-xs text-blue-700 dark:text-blue-300">
-                      📋 {attendanceStats.withAims} employee{attendanceStats.withAims !== 1 ? 's' : ''} marked present via AIMS (Attendance & Integrated Management System). 
-                      Employees are automatically marked present when they set their daily AIMS.
-                    </p>
-                  </div>
+          <Card className="border-l-4 border-l-blue-500 bg-blue-500/5 border-border shadow-sm">
+            <CardContent className="p-4">
+              <div className="flex items-center gap-3">
+                <div className="h-9 w-9 rounded-xl bg-blue-500/15 flex items-center justify-center shrink-0">
+                  <Target className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                 </div>
-              </CardContent>
-            </Card>
-          </motion.div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold text-foreground">
+                    AIMS Integration Active
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {attendanceStats.withAims} employee{attendanceStats.withAims !== 1 ? 's' : ''} marked present via AIMS. Employees are automatically marked present when they set their daily AIMS.
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
         )}
 
-        {/* Quick Stats */}
-        {attendanceStats && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.3 }}
-            className="w-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6"
-          >
-            <Card className="border-2 rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.03] w-full">
-              <CardContent className="p-8">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-base font-semibold text-green-600">Present Today</p>
-                    <p className="text-4xl font-extrabold text-green-900 dark:text-green-100">
-                      {attendanceStats.presentToday || 0}
-                    </p>
-                    <p className="text-sm text-green-700 dark:text-green-400 mt-2">
-                      {attendanceStats.presentPercentage?.toFixed(1)}% of total
-                    </p>
-                  </div>
-                  <div className="h-14 w-14 rounded-xl bg-green-500/10 flex items-center justify-center">
-                    <UserCheck className="w-7 h-7 text-green-600" />
-                  </div>
+        {/* Quick Stats KPI Banner */}
+        {attendanceStats && viewMode !== 'start-time' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card className="border-l-4 border-l-emerald-500 bg-card border-border shadow-sm">
+              <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap">Present Today</p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+                    {attendanceStats.presentToday || 0}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1 whitespace-nowrap">
+                    {(attendanceStats.presentPercentage ?? 0).toFixed(1)}% of total
+                  </p>
+                </div>
+                <div className="h-11 w-11 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <UserCheck className="w-5 h-5" />
                 </div>
               </CardContent>
             </Card>
 
-            <Card className="border-2 rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.03] w-full">
-              <CardContent className="p-8">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-base font-semibold text-red-600">Absent Today</p>
-                    <p className="text-4xl font-extrabold text-red-900 dark:text-red-100">
-                      {attendanceStats.absentToday || 0}
-                    </p>
-                    <p className="text-sm text-red-700 dark:text-red-400 mt-2">
-                      {attendanceStats.absentPercentage?.toFixed(1)}% of total
-                    </p>
-                  </div>
-                  <div className="h-14 w-14 rounded-xl bg-red-500/10 flex items-center justify-center">
-                    <UserX className="w-7 h-7 text-red-600" />
-                  </div>
+            <Card className="border-l-4 border-l-rose-500 bg-card border-border shadow-sm">
+              <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap">Absent Today</p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
+                    {attendanceStats.absentToday || 0}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1 whitespace-nowrap">
+                    {(attendanceStats.absentPercentage ?? 0).toFixed(1)}% of total
+                  </p>
+                </div>
+                <div className="h-11 w-11 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                  <UserX className="w-5 h-5" />
                 </div>
               </CardContent>
             </Card>
 
-            <Card className="border-2 rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.03] w-full">
-              <CardContent className="p-8">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-base font-semibold text-blue-600">
-                      {viewMode === 'locations' ? 'Working Now' : 'Avg Hours'}
-                    </p>
-                    <p className="text-4xl font-extrabold text-blue-900 dark:text-blue-100">
-                      {viewMode === 'locations' ? 
-                        (attendanceStats.working || 0) : 
-                        `${attendanceStats.avgHoursToday?.toFixed(1) || 0}h`
-                      }
-                    </p>
-                    <p className="text-sm text-blue-700 dark:text-blue-400 mt-2">
-                      {viewMode === 'locations' ? 'Active employees' : 'Per employee today'}
-                    </p>
-                  </div>
-                  <div className="h-14 w-14 rounded-xl bg-blue-500/10 flex items-center justify-center">
-                    {viewMode === 'locations' ? 
-                      <Wifi className="w-7 h-7 text-blue-600" /> :
-                      <Clock className="w-7 h-7 text-blue-600" />
-                    }
-                  </div>
+            <Card className="border-l-4 border-l-blue-500 bg-card border-border shadow-sm">
+              <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap">
+                    {viewMode === 'locations' ? 'Working Now' : 'Avg Hours'}
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-blue-600 dark:text-blue-400 mt-1 tabular-nums">
+                    {viewMode === 'locations'
+                      ? (attendanceStats.working || 0)
+                      : `${attendanceStats.avgHoursToday?.toFixed(1) || '0.0'}h`}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1 whitespace-nowrap">
+                    {viewMode === 'locations' ? 'Active employees' : 'Per employee today'}
+                  </p>
+                </div>
+                <div className="h-11 w-11 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+                  {viewMode === 'locations' ? <Wifi className="w-5 h-5" /> : <Clock className="w-5 h-5" />}
                 </div>
               </CardContent>
             </Card>
 
-            <Card className="border-2 rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 hover:scale-[1.03] w-full">
-              <CardContent className="p-8">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-base font-semibold text-purple-600">
-                      {viewMode === 'start-time' ? 'Started Today' : 
-                       viewMode === 'locations' ? 'With Location' : 'Total Hours'}
-                    </p>
-                    <p className="text-4xl font-extrabold text-purple-900 dark:text-purple-100">
-                      {viewMode === 'start-time' ? (attendanceStats.totalEmployees || 0) :
-                       viewMode === 'locations' ? (attendanceStats.withLocation || 0) :
-                       `${attendanceStats.totalHoursToday?.toFixed(1) || 0}h`
-                      }
-                    </p>
-                    <p className="text-sm text-purple-700 dark:text-purple-400 mt-2">
-                      {viewMode === 'start-time' ? 'Employees clocked in' :
-                       viewMode === 'locations' ? 'Tracked employees' : 'Total worked today'}
-                    </p>
-                  </div>
-                  <div className="h-14 w-14 rounded-xl bg-purple-500/10 flex items-center justify-center">
-                    {viewMode === 'start-time' ? <Target className="w-7 h-7 text-purple-600" /> :
-                     viewMode === 'locations' ? <MapPin className="w-7 h-7 text-purple-600" /> :
-                     <Timer className="w-7 h-7 text-purple-600" />
-                    }
-                  </div>
+            <Card className="border-l-4 border-l-purple-500 bg-card border-border shadow-sm">
+              <CardContent className="p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider whitespace-nowrap">
+                    {viewMode === 'locations' ? 'With Location' : 'Total Hours'}
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-purple-600 dark:text-purple-400 mt-1 tabular-nums">
+                    {viewMode === 'locations'
+                      ? (attendanceStats.withLocation || 0)
+                      : `${attendanceStats.totalHoursToday?.toFixed(1) || '0.0'}h`}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1 whitespace-nowrap">
+                    {viewMode === 'locations' ? 'Tracked employees' : 'Total worked today'}
+                  </p>
+                </div>
+                <div className="h-11 w-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0">
+                  {viewMode === 'locations' ? <MapPin className="w-5 h-5" /> : <Timer className="w-5 h-5" />}
                 </div>
               </CardContent>
             </Card>
-          </motion.div>
+          </div>
         )}
 
-        {/* Filters */}
-        <Card className="border-2 rounded-2xl shadow-xl w-full max-w-7xl mx-auto">
-          <CardContent className="p-8">
-            <div className="flex flex-col gap-6">
-              {/* Data View Dropdown */}
-              <div className="w-full">
-                <label className="text-sm font-semibold text-foreground mb-2 block">Data View</label>
-                <Select value={viewMode} onValueChange={setViewMode}>
-                  <SelectTrigger className="w-full border-2 rounded-xl text-base bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/10 dark:to-blue-900/10">
-                    <SelectValue placeholder="Select view mode" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="real-time">🔴 Real-time Working Data</SelectItem>
-                    <SelectItem value="present">✅ Present Employees</SelectItem>
-                    <SelectItem value="absent">❌ Absent Employees</SelectItem>
-                    <SelectItem value="department-wise">🏢 Department-wise Summary</SelectItem>
-                    <SelectItem value="start-time">⏰ Start Time Summary</SelectItem>
-                    <SelectItem value="locations">📍 Location Map View</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Date Picker */}
-              <div className="w-full">
-                <label className="text-sm font-semibold text-foreground mb-2 block">Date</label>
-                <Input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                  className="w-full border-2 rounded-xl text-base"
-                />
-              </div>
-
-              {/* Filters Row */}
-              <div className="flex flex-col md:flex-row gap-6 items-center justify-between w-full">
-                <div className="flex-1 w-full">
-                  <div className="relative w-full">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground w-5 h-5" />
-                    <Input
-                      placeholder="Search employees..."
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="pl-12 border-2 rounded-xl focus-visible:ring-green-500 w-full text-base py-3"
-                    />
-                  </div>
-                </div>
-                <div className="flex gap-4 w-full md:w-auto">
-                  <Select value={statusFilter} onValueChange={setStatusFilter}>
-                    <SelectTrigger className="w-44 border-2 rounded-xl text-base">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="present">Present</SelectItem>
-                      <SelectItem value="absent">Absent</SelectItem>
-                      <SelectItem value="late">Late</SelectItem>
-                      <SelectItem value="on-leave">On Leave</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
-                    <SelectTrigger className="w-44 border-2 rounded-xl text-base">
-                      <SelectValue placeholder="Department" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Departments</SelectItem>
-                      {departments.map((dept) => (
-                        <SelectItem key={dept._id} value={dept._id}>
-                          <div className="flex items-center gap-2">
-                            <div className={`w-3 h-3 rounded-full ${dept.color}`}></div>
-                            {dept.name}
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+        {/* Compact Unified Filter Toolbar */}
+        <div className="bg-card p-3.5 sm:p-4 rounded-2xl border border-border shadow-sm">
+          <div className="flex flex-col xl:flex-row items-stretch xl:items-center gap-3">
+            {/* Search Box */}
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground w-4 h-4 pointer-events-none" />
+              <Input
+                type="text"
+                role="searchbox"
+                name="attendance-employee-filter"
+                autoComplete="off"
+                placeholder="Search employees..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-9 pr-8 h-9 text-xs sm:text-sm bg-background border-border rounded-xl focus-visible:ring-2 focus-visible:ring-primary"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground hover:text-foreground font-bold p-1"
+                >
+                  ✕
+                </button>
+              )}
             </div>
-          </CardContent>
-        </Card>
 
-        {/* Main Content */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-4 lg:w-auto lg:grid-cols-4 border-2 rounded-xl p-1 bg-muted/20">
-            <TabsTrigger 
-              value="live" 
-              className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
-            >
-              <Activity className="w-4 h-4" />
-              Live View
-            </TabsTrigger>
-            <TabsTrigger 
-              value="analytics" 
-              className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
-            >
-              <BarChart3 className="w-4 h-4" />
-              Analytics
-            </TabsTrigger>
-            <TabsTrigger 
-              value="map" 
-              className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
-            >
-              <MapPin className="w-4 h-4" />
-              Location Map
-            </TabsTrigger>
-            <TabsTrigger
-              value="location-review"
-              className="flex items-center gap-2 rounded-lg data-[state=active]:bg-green-500 data-[state=active]:text-white transition-all"
-            >
-              <Clock className="w-4 h-4" />
-              Location Review
-            </TabsTrigger>
+            {/* Compact Select Controls */}
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5">
+              <Select value={viewMode} onValueChange={handleViewModeChange}>
+                <SelectTrigger className="w-full sm:w-52 h-9 text-xs sm:text-sm bg-background border-border rounded-xl font-medium">
+                  <SelectValue placeholder="Select view mode" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="real-time">Real-time Working Data</SelectItem>
+                  <SelectItem value="present">Present Employees</SelectItem>
+                  <SelectItem value="absent">Absent Employees</SelectItem>
+                  <SelectItem value="department-wise">Department-wise Summary</SelectItem>
+                  <SelectItem value="start-time">Start Time Summary</SelectItem>
+                  <SelectItem value="locations">Location Map View</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="w-full sm:w-40 h-9 text-xs sm:text-sm bg-background border-border rounded-xl"
+              />
+
+              <Select value={statusFilter} onValueChange={handleStatusFilterChange}>
+                <SelectTrigger className="w-full sm:w-36 h-9 text-xs sm:text-sm bg-background border-border rounded-xl">
+                  <SelectValue placeholder="All Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="present">Present</SelectItem>
+                  <SelectItem value="absent">Absent</SelectItem>
+                  <SelectItem value="late">Late</SelectItem>
+                  <SelectItem value="on-leave">On Leave</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                <SelectTrigger className="w-full sm:w-44 h-9 text-xs sm:text-sm bg-background border-border rounded-xl">
+                  <SelectValue placeholder="All Departments" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Departments</SelectItem>
+                  {departments.map((dept) => (
+                    <SelectItem key={dept._id} value={dept._id}>
+                      <div className="flex items-center gap-2">
+                        <div className={`w-2.5 h-2.5 rounded-full ${dept.color || 'bg-primary'}`}></div>
+                        {dept.name}
+                      </div>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Content Tabs */}
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
+          <TabsList className="w-full justify-start h-auto p-1.5 bg-card dark:bg-zinc-950/90 border border-border dark:border-zinc-800 flex flex-wrap gap-1.5 rounded-2xl shadow-sm">
+            {[
+              { value: 'live', label: 'Live View', icon: Activity },
+              { value: 'analytics', label: 'Analytics', icon: BarChart3 },
+              { value: 'map', label: 'Location Map', icon: MapPin },
+              { value: 'location-review', label: 'Location Review', icon: Clock },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all text-muted-foreground hover:text-foreground hover:bg-muted/70 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-900/60 bg-transparent border border-transparent data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:font-bold data-[state=active]:shadow-md data-[state=active]:border-emerald-500"
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {tab.label}
+                </TabsTrigger>
+              );
+            })}
           </TabsList>
 
           <TabsContent value="live" className="space-y-6">
-            {/* Live Dashboard Summary Cards */}
-            {!loading && liveAttendance.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.1 }}
-                className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6"
-              >
-                {/* Present Employees Card */}
-                <Card className="border-2 rounded-2xl shadow-lg hover:shadow-xl transition-all duration-300">
-                  <CardContent className="p-6">
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-green-600 mb-1">Present Employees</p>
-                        <p className="text-3xl font-bold text-green-900 dark:text-green-100">
-                          {liveAttendance.filter(emp => emp.status?.toLowerCase() === 'present').length}
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Currently working
-                        </p>
+            {viewMode === 'department-wise' ? (
+              renderDepartmentWise()
+            ) : viewMode === 'start-time' ? (
+              renderStartTimeTable()
+            ) : (
+              <>
+                {viewMode === 'locations' && !loading && (
+                  <Card className="border border-border rounded-2xl shadow-sm">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-base font-bold flex items-center gap-2">
+                          <MapPin className="w-4 h-4 text-primary" />
+                          Location Map View
+                        </h3>
+                        <span className="text-xs text-muted-foreground">
+                          {filteredAttendance.filter((a) => a.hasLocation).length} of{' '}
+                          {filteredAttendance.length} with location
+                        </span>
                       </div>
-                      <div className="h-12 w-12 rounded-xl bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                        <UserCheck className="w-6 h-6 text-green-600" />
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* Absent Employees Card */}
-                <Card className="border-2 rounded-2xl shadow-lg hover:shadow-xl transition-all duration-300">
-                  <CardContent className="p-6">
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-red-600 mb-1">Absent Employees</p>
-                        <p className="text-3xl font-bold text-red-900 dark:text-red-100">
-                          {liveAttendance.filter(emp => emp.status?.toLowerCase() === 'absent').length}
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Not checked in
-                        </p>
-                      </div>
-                      <div className="h-12 w-12 rounded-xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
-                        <UserX className="w-6 h-6 text-red-600" />
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* Average Working Time Card */}
-                <Card className="border-2 rounded-2xl shadow-lg hover:shadow-xl transition-all duration-300">
-                  <CardContent className="p-6">
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-blue-600 mb-1">Avg Working Time</p>
-                        <p className="text-3xl font-bold text-blue-900 dark:text-blue-100">
-                          {(() => {
-                            const presentEmployees = liveAttendance.filter(emp => 
-                              emp.status?.toLowerCase() === 'present' && emp.totalHoursWorked
-                            );
-                            if (presentEmployees.length === 0) return '0h';
-                            const totalHours = presentEmployees.reduce((sum, emp) => {
-                              const hours = parseFloat(emp.totalHoursWorked) || 0;
-                              return sum + hours;
-                            }, 0);
-                            const avgHours = totalHours / presentEmployees.length;
-                            return `${avgHours.toFixed(1)}h`;
-                          })()}
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Present employees today
-                        </p>
-                      </div>
-                      <div className="h-12 w-12 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
-                        <Clock className="w-6 h-6 text-blue-600" />
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              </motion.div>
+                      <LiveAttendanceMap attendance={filteredAttendance.filter((a) => a.hasLocation)} />
+                    </CardContent>
+                  </Card>
+                )}
+                <AttendanceGrid
+                  attendance={filteredAttendance}
+                  loading={loading}
+                  onRefresh={refreshDashboardData}
+                  onRowClick={(rec) => fetchUserAverage(rec.user?._id || rec._id)}
+                  onHistoryClick={(rec) => handleShowEmployeeHistory({
+                    userId: rec.user?._id || rec._id,
+                    userName: rec.user?.name || 'Unknown'
+                  })}
+                />
+              </>
             )}
 
-            <AttendanceGrid 
-              attendance={filteredAttendance}
-              loading={loading}
-              onRefresh={refreshDashboardData}
-              onRowClick={(rec) => fetchUserAverage(rec.user?._id || rec._id)}
-              onHistoryClick={(rec) => handleShowEmployeeHistory({
-                userId: rec.user?._id || rec._id,
-                userName: rec.user?.name || 'Unknown'
-              })}
-            />
-            
             {/* Employee Names List - Filtered by Status */}
-            {!loading && (statusFilter === 'present' || statusFilter === 'absent') && (
-              <Card className="border-2 rounded-2xl shadow-lg">
-                <CardContent className="p-6">
+            {!loading && (effectiveStatus === 'present' || effectiveStatus === 'absent') && (
+              <Card className="border border-border rounded-2xl shadow-sm">
+                <CardContent className="p-5">
                   <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-lg font-bold flex items-center gap-2">
-                      {statusFilter === 'present' ? (
+                    <h3 className="text-base font-bold flex items-center gap-2 text-foreground">
+                      {effectiveStatus === 'present' ? (
                         <>
-                          <UserCheck className="w-5 h-5 text-green-600" />
-                          <span className="text-green-900 dark:text-green-100">Present Employees</span>
+                          <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          <span>Present Employees</span>
                         </>
                       ) : (
                         <>
-                          <UserX className="w-5 h-5 text-red-600" />
-                          <span className="text-red-900 dark:text-red-100">Absent Employees</span>
+                          <UserX className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                          <span>Absent Employees</span>
                         </>
                       )}
                     </h3>
-                    <span className={`px-3 py-1 rounded-full text-sm font-semibold ${
-                      statusFilter === 'present' 
-                        ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' 
-                        : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                      effectiveStatus === 'present'
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                        : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
                     }`}>
                       {filteredAttendance.length} {filteredAttendance.length === 1 ? 'Employee' : 'Employees'}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {filteredAttendance.map((rec) => (
-                      <div 
-                        key={rec._id} 
-                        className={`flex items-center gap-3 p-3 rounded-lg border transition-all hover:shadow-md ${
-                          statusFilter === 'present'
-                            ? 'bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800'
-                            : 'bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800'
-                        }`}
+                      <div
+                        key={rec._id}
+                        className="flex items-center gap-3 p-3 rounded-xl border border-border/80 bg-muted/20 hover:bg-muted/40 transition-colors"
                       >
-                        <span className={`inline-flex h-8 w-8 items-center justify-center rounded-full ${
-                          statusFilter === 'present'
-                            ? 'bg-green-200 dark:bg-green-800'
-                            : 'bg-red-200 dark:bg-red-800'
+                        <span className={`inline-flex h-8 w-8 items-center justify-center rounded-full shrink-0 ${
+                          effectiveStatus === 'present'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                         }`}>
-                          <User className={`h-4 w-4 ${
-                            statusFilter === 'present'
-                              ? 'text-green-700 dark:text-green-300'
-                              : 'text-red-700 dark:text-red-300'
-                          }`} />
+                          <User className="h-4 w-4" />
                         </span>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
-                            <p className="font-medium text-sm truncate">{rec.user?.name || 'Unknown'}</p>
-                            {rec.hasAim && statusFilter === 'present' && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300" title="Present via AIMS">
-                                📋 AIMS
+                            <p className="font-semibold text-sm text-foreground truncate">{rec.user?.name || 'Unknown'}</p>
+                            {rec.hasAim && effectiveStatus === 'present' && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20" title="Present via AIMS">
+                                AIMS
                               </span>
                             )}
                           </div>
@@ -785,8 +882,8 @@ const AttendanceDashboard = () => {
                           {rec.user?.email && (
                             <p className="text-xs text-muted-foreground truncate">{rec.user.email}</p>
                           )}
-                          {rec.startTime && statusFilter === 'present' && (
-                            <p className="text-xs text-muted-foreground mt-1">
+                          {rec.startTime && effectiveStatus === 'present' && (
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
                               Started: {new Date(rec.startTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                             </p>
                           )}
@@ -801,7 +898,7 @@ const AttendanceDashboard = () => {
                               userName: rec.user?.name || 'Unknown'
                             });
                           }}
-                          className="ml-2"
+                          className="ml-1 shrink-0"
                           title="View attendance history"
                         >
                           <History className="w-4 h-4" />
@@ -812,10 +909,11 @@ const AttendanceDashboard = () => {
                 </CardContent>
               </Card>
             )}
-            {!loading && filteredAttendance.length === 0 && (
-              <Card className="border-2 rounded-2xl">
-                <CardContent className="p-6">
-                  <p className="text-sm text-muted-foreground">
+            {!loading && viewMode !== 'start-time' && filteredAttendance.length === 0 && (
+              <Card className="border border-dashed border-border rounded-2xl">
+                <CardContent className="p-8 text-center">
+                  <Users className="w-8 h-8 text-muted-foreground/50 mx-auto mb-2" />
+                  <p className="text-sm text-muted-foreground max-w-lg mx-auto">
                     No attendance records found for the selected filters.
                     Try switching Data View to Real-time or Start-time, clearing Status/Department, or changing Date.
                   </p>
@@ -823,17 +921,17 @@ const AttendanceDashboard = () => {
               </Card>
             )}
             {selectedUserAvg && (
-              <Card className="border-2 rounded-2xl">
-                <CardContent className="p-6">
+              <Card className="border border-border rounded-2xl shadow-sm">
+                <CardContent className="p-5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-muted-foreground">Average working hours (30 days)</p>
-                      <p className="text-2xl font-semibold">{selectedUserAvg.averageHours} h</p>
-                      <p className="text-sm">Total: {selectedUserAvg.totalHours} h across {selectedUserAvg.daysCount} days</p>
+                      <p className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Average working hours (30 days)</p>
+                      <p className="text-2xl font-extrabold text-foreground mt-1">{selectedUserAvg.averageHours} h</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">Total: {selectedUserAvg.totalHours} h across {selectedUserAvg.daysCount} days</p>
                     </div>
                     <div className="text-right">
-                      <p className="font-medium">{selectedUserAvg.user?.name}</p>
-                      <p className="text-sm text-muted-foreground">{selectedUserAvg.user?.employeeId || '—'}</p>
+                      <p className="font-semibold text-foreground">{selectedUserAvg.user?.name}</p>
+                      <p className="text-xs text-muted-foreground">{selectedUserAvg.user?.employeeId || '—'}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -850,7 +948,7 @@ const AttendanceDashboard = () => {
               <Card className="mb-4 border-l-4 border-l-blue-500">
                 <CardContent className="p-4">
                   <p className="text-sm text-muted-foreground">
-                    💡 Tip: Switch to "Location Map View" in the Data View dropdown above to see real-time employee locations
+                    Tip: Switch to "Location Map View" in the Data View dropdown above to see real-time employee locations
                   </p>
                 </CardContent>
               </Card>
@@ -890,7 +988,7 @@ const AttendanceDashboard = () => {
             )}
           </DialogContent>
         </Dialog>
-      </motion.div>
+      </div>
     </div>
   );
 };

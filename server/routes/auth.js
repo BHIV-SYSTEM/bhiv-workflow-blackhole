@@ -270,9 +270,11 @@ const bcrypt = require("bcryptjs")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const authMiddleware = require("../middleware/auth")
+const adminAuth = require("../middleware/adminAuth") // Manager-or-above gate for /register
 const mongoose = require("mongoose")
 const nodemailer = require("nodemailer")
 const { isValidOrgEmail, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
+const { ROLES, normalizeRole, isAdminOrAbove } = require("../utils/roles")
 const { signalUserLogin, signalUserLogout, signalSessionResume, signalTaskCreated } = require("../services/karmaClient")
 const emsSignals = require("../services/ems_signals")
 require('dotenv').config()
@@ -411,8 +413,13 @@ const sendWelcomeEmail = async (user) => {
   }
 }
 
-// Register route
-router.post("/register", async (req, res) => {
+// Register route — RESTRICTED to authenticated Admin/Manager (and SuperAdmin).
+// Self-service public sign-up is disabled: employee accounts are provisioned
+// only by authorized personnel. `auth` rejects unauthenticated callers with
+// 401; `adminAuth` (Manager-or-above) rejects authenticated non-managers with
+// 403. Even admins can only create the standard "User" role here — elevated
+// roles go through POST /api/admin/users (canCreateRole matrix).
+router.post("/register", authMiddleware, adminAuth, async (req, res) => {
   const { name, email, password, role, department, branch } = req.body
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : ""
 
@@ -427,10 +434,17 @@ router.post("/register", async (req, res) => {
       return res.status(400).json({ error: "User already exists" })
     }
 
-    // Validate role
-    const validRoles = ["Admin", "Manager", "User", "Tester"]
-    if (!validRoles.includes(role)) {
-      return res.status(400).json({ error: "Invalid role" })
+    // Even for Admin/Manager callers, this endpoint only ever creates the
+    // standard "User" role. Admin, Manager, Floor Manager, Tester, and
+    // SuperAdmin accounts must be provisioned via User Management
+    // (POST /api/admin/users), which applies the canCreateRole matrix.
+    const requestedRole = role !== undefined && role !== null && String(role).trim() !== ""
+      ? normalizeRole(role)
+      : ROLES.USER;
+    if (requestedRole !== ROLES.USER) {
+      return res.status(403).json({
+        error: "Account creation via this endpoint is restricted to the User role only. Use User Management for elevated roles.",
+      })
     }
 
     // Validate and convert department if provided
@@ -448,7 +462,7 @@ router.post("/register", async (req, res) => {
       name,
       email: normalizedEmail,
       password: password,
-      role,
+      role: ROLES.USER,
       branch: branch || 'blackhole_mumbai', // Default to blackhole_mumbai if not provided
       ...(departmentId && { department: departmentId }),
     })
@@ -616,9 +630,9 @@ router.post("/verify-password", authMiddleware, async (req, res) => {
   const { password } = req.body
 
   try {
-    // Only allow admin users
-    if (req.user.role !== "Admin") {
-      return res.status(403).json({ error: "Access denied. Admin only." })
+    // Only allow admin or superadmin users
+    if (!isAdminOrAbove(req.user)) {
+      return res.status(403).json({ error: "Access denied. Admin or SuperAdmin only." })
     }
 
     if (!password) {

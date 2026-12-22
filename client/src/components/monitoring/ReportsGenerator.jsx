@@ -111,7 +111,9 @@ export function ReportsGenerator({
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const response = await axios.get(`${API_URL}/monitoring/team-summary?statusTab=active`, {
+      // Identity-only list: the dropdown needs names, not a full day-score
+      // pass, and team-summary is the slowest endpoint on the page.
+      const response = await axios.get(`${API_URL}/monitoring/employee-list`, {
         headers: {
           'x-auth-token': token,
           Authorization: `Bearer ${token}`,
@@ -137,6 +139,11 @@ export function ReportsGenerator({
     null;
   const empId = activeEmployee?._id || activeEmployee?.id || activeEmployee?.employeeId;
 
+  const reportCacheRef = React.useRef(new Map());
+  const teamReportCacheRef = React.useRef(new Map());
+  const reportControllerRef = React.useRef(null);
+  const teamReportControllerRef = React.useRef(null);
+
   // Re-generate individual report data
   useEffect(() => {
     if (reportMode === 'individual' && empId) {
@@ -151,14 +158,26 @@ export function ReportsGenerator({
     }
   }, [reportMode, startDate, endDate, selectedDepartment, statusFilter]);
 
-  const generateReport = async () => {
+  const generateReport = async (forceRefresh = false) => {
     if (!empId) return;
-    setLoading(true);
+    const startStr = format(startDate, 'yyyy-MM-dd');
+    const endStr = format(endDate, 'yyyy-MM-dd');
+    const cacheKey = `${empId}|${startStr}|${endStr}`;
+    const cached = !forceRefresh ? reportCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setReportData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    if (reportControllerRef.current) reportControllerRef.current.abort();
+    const controller = new AbortController();
+    reportControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const startStr = format(startDate, 'yyyy-MM-dd');
-      const endStr = format(endDate, 'yyyy-MM-dd');
 
       const response = await axios.get(
         `${API_URL}/monitoring/reports/${empId}?startDate=${startStr}&endDate=${endStr}`,
@@ -167,32 +186,49 @@ export function ReportsGenerator({
             'x-auth-token': token,
             Authorization: `Bearer ${token}`,
             ...(branch && branch !== 'all' ? { 'x-branch': branch } : {})
-          }
+          },
+          signal: controller.signal
         }
       );
 
       if (response.data) {
+        reportCacheRef.current.set(cacheKey, response.data);
         setReportData(response.data);
       }
     } catch (error) {
+      if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
       console.error('Error generating report:', error);
-      toast({
-        title: 'Error Fetching Report',
-        description: error.response?.data?.error || 'Failed to retrieve telemetry report for selected employee.',
-        variant: 'destructive'
-      });
+      if (!cached) {
+        toast({
+          title: 'Error Fetching Report',
+          description: error.response?.data?.error || 'Failed to retrieve telemetry report for selected employee.',
+          variant: 'destructive'
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
-  const fetchTeamReport = async () => {
-    setTeamLoading(true);
+  const fetchTeamReport = async (forceRefresh = false) => {
+    const startStr = format(startDate, 'yyyy-MM-dd');
+    const endStr = format(endDate, 'yyyy-MM-dd');
+    const cacheKey = `${startStr}|${endStr}|${selectedDepartment || 'all'}`;
+    const cached = !forceRefresh ? teamReportCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setTeamReportData(cached);
+      setTeamLoading(false);
+    } else {
+      setTeamLoading(true);
+    }
+
+    if (teamReportControllerRef.current) teamReportControllerRef.current.abort();
+    const controller = new AbortController();
+    teamReportControllerRef.current = controller;
+
     try {
       const token = getAuthToken();
       const branch = localStorage.getItem('selectedBranch') || localStorage.getItem('branch');
-      const startStr = format(startDate, 'yyyy-MM-dd');
-      const endStr = format(endDate, 'yyyy-MM-dd');
       const deptParam = selectedDepartment && selectedDepartment !== 'all' ? `&department=${selectedDepartment}` : '';
 
       const response = await axios.get(
@@ -202,22 +238,27 @@ export function ReportsGenerator({
             'x-auth-token': token,
             Authorization: `Bearer ${token}`,
             ...(branch && branch !== 'all' ? { 'x-branch': branch } : {})
-          }
+          },
+          signal: controller.signal
         }
       );
 
       if (response.data && response.data.success) {
+        teamReportCacheRef.current.set(cacheKey, response.data);
         setTeamReportData(response.data);
       }
     } catch (err) {
+      if (controller.signal.aborted || err.code === 'ERR_CANCELED') return;
       console.error('Error fetching team report summary:', err);
-      toast({
-        title: 'Error Fetching Team Report',
-        description: 'Could not load consolidated team telemetry data.',
-        variant: 'destructive'
-      });
+      if (!cached) {
+        toast({
+          title: 'Error Fetching Team Report',
+          description: 'Could not load consolidated team telemetry data.',
+          variant: 'destructive'
+        });
+      }
     } finally {
-      setTeamLoading(false);
+      if (!controller.signal.aborted) setTeamLoading(false);
     }
   };
 
@@ -391,15 +432,19 @@ export function ReportsGenerator({
       const totalScreenshots = reportData?.screenshots?.total || 0;
       const flaggedScreenshots = reportData?.screenshots?.flagged || 0;
       const totalAlerts = reportData?.alertStats?.reduce((sum, s) => sum + (s.totalCount || 0), 0) || 0;
+      const totalActiveSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.activeSeconds || 0), 0);
+      const totalEffActiveSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.effectiveActiveSeconds ?? d.activeSeconds ?? 0), 0);
+      const totalCountedIdleSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.idleSeconds || 0), 0);
+      const fmtSec = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 
       const empIdFormatted = activeEmployee.employeeId || formatEmployeeId(activeEmployee.email) || 'N/A';
 
       csv += 'EXECUTIVE KPI SUMMARY\n';
-      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
-      csv += `"${empIdFormatted}","${empName}",${totalActivities},${avgScore}%,${totalScreenshots},${flaggedScreenshots},${totalAlerts}\n\n`;
+      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time (After 1h Grace),Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
+      csv += `"${empIdFormatted}","${empName}",${totalActivities},${avgScore}%,"${fmtSec(totalActiveSec)}","${fmtSec(totalEffActiveSec)}","${fmtSec(totalCountedIdleSec)}",${totalScreenshots},${flaggedScreenshots},${totalAlerts}\n\n`;
 
       csv += 'DAILY PERFORMANCE BREAKDOWN\n';
-      csv += 'Emp ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Active Hours,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
+      csv += 'Emp ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
 
       const cleanIndividualField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -411,13 +456,20 @@ export function ReportsGenerator({
           const score = dayScore(day);
           const eff = dayEfficiencyLabel(score, day?.dayProductivity?.zone || day?.zone);
 
-          const activeText = (day.totalActivities > 0 || day.activeSeconds > 0 || day.activeHours > 0)
+          const hasDayMetrics = day.totalActivities > 0 || day.activeSeconds > 0 || day.activeHours > 0;
+          const activeText = hasDayMetrics
             ? (day.activeHoursFormatted || `${day.activeHours}h`)
+            : '-';
+          const effectiveText = hasDayMetrics
+            ? (day.effectiveActiveHoursFormatted || activeText)
+            : '-';
+          const idleText = (hasDayMetrics || day.idleSeconds > 0)
+            ? (day.idleTimeFormatted || '0h 0m')
             : '-';
           const aim = cleanIndividualField(day.aim || day.aims || day.todayAim);
           const blocker = cleanIndividualField(day.blocker || day.blockers);
           const achievement = cleanIndividualField(day.achievement || day.achievements);
-          csv += `"${empIdFormatted}","${day.date}","${aim}","${blocker}","${achievement}",${day.totalActivities > 0 ? day.totalActivities : '-'},"${day.totalActivities > 0 ? `${score}%` : '-'}","${activeText}",${day.totalKeystroke > 0 ? day.totalKeystroke : '-'},"${day.totalActivities > 0 ? `${day.avgMouseActivity}%` : '-'}","${day.totalActivities > 0 ? eff : '-'}"\n`;
+          csv += `"${empIdFormatted}","${day.date}","${aim}","${blocker}","${achievement}",${day.totalActivities > 0 ? day.totalActivities : '-'},"${day.totalActivities > 0 ? `${score}%` : '-'}","${activeText}","${effectiveText}","${idleText}",${day.totalKeystroke > 0 ? day.totalKeystroke : '-'},"${day.totalActivities > 0 ? `${day.avgMouseActivity}%` : '-'}","${day.totalActivities > 0 ? eff : '-'}"\n`;
         });
       } else {
         csv += 'No daily activity logs recorded for this period\n';
@@ -707,7 +759,7 @@ export function ReportsGenerator({
       }
 
       const members = teamReportData?.members || [];
-      let csv = 'Emp ID,Name,Date,AIM,Blocker,Achievement,Activities,Productivity,Rating,Active Hour,Idle Time,Key Strokes,Mouse Score,Efficiency,Performance Group\n';
+      let csv = 'Emp ID,Name,Date,AIM,Blocker,Achievement,Activities,Productivity,Rating,Total Active Hour,Actual Working Hours (1h idle free),Idle Time,Key Strokes,Mouse Score,Efficiency,Performance Group\n';
 
       const cleanTeamField = (txt) => {
         if (!txt || txt === '-') return '-';
@@ -724,15 +776,17 @@ export function ReportsGenerator({
         const scorePct = dayScore(m);
         const prod = m.totalActivities > 0 ? `${scorePct}%` : '-';
         const rating = Number(m.rating || 0).toFixed(1);
-        const hours = (m.totalActivities > 0 || m.activeSeconds > 0) ? (m.activeHoursFormatted || `${m.activeHours}h`) : '-';
-        const idle = (m.idleSeconds > 0 || m.totalActivities > 0 || m.activeSeconds > 0) ? (m.idleTimeFormatted || '0h 0m') : '-';
+        const hasMemberActivity = m.totalActivities > 0 || m.activeSeconds > 0;
+        const hours = hasMemberActivity ? (m.activeHoursFormatted || `${m.activeHours}h`) : '-';
+        const effHours = hasMemberActivity ? (m.effectiveActiveHoursFormatted || hours) : '-';
+        const idle = (m.idleSeconds > 0 || hasMemberActivity) ? (m.idleTimeFormatted || '0h 0m') : '-';
         const keys = m.totalKeystrokes > 0 ? m.totalKeystrokes : '-';
         const mouse = m.totalActivities > 0 ? `${m.avgMouse}%` : '-';
         const eff = m.totalActivities > 0
           ? dayEfficiencyLabel(scorePct, m.dayProductivity?.zone || m.zone)
           : '-';
         const group = cleanTeamField(m.performanceGroup);
-        csv += `"${empId}","${name}","${dateDisplay}","${aim}","${blocker}","${achievement}",${acts},"${prod}",${rating},"${hours}","${idle}","${keys}","${mouse}","${eff}","${group}"\n`;
+        csv += `"${empId}","${name}","${dateDisplay}","${aim}","${blocker}","${achievement}",${acts},"${prod}",${rating},"${hours}","${effHours}","${idle}","${keys}","${mouse}","${eff}","${group}"\n`;
       });
 
       const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
@@ -1318,6 +1372,10 @@ export function ReportsGenerator({
                     <CalendarIcon className="h-5 w-5 text-primary" />
                     Daily Performance Breakdown
                   </CardTitle>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Actual Working Hours = Total Active − idle. The first idle hour of each day is free
+                    (never deducted); idle beyond that reduces the payable figure.
+                  </p>
                 </CardHeader>
                 <CardContent className="p-0 overflow-x-auto">
                   <table className="w-full text-xs text-left">
@@ -1326,8 +1384,14 @@ export function ReportsGenerator({
                         <th className="p-3.5">Date</th>
                         <th className="p-3.5 text-center">Activities</th>
                         <th className="p-3.5 text-center">Productivity %</th>
-                        <th className="p-3.5 text-center">Active Hours</th>
-                        <th className="p-3.5 text-center">Idle Time</th>
+                        <th className="p-3.5 text-center">Total Active</th>
+                        <th className="p-3.5 text-center">
+                          Actual Working Hours
+                          <span className="block font-normal normal-case tracking-normal text-muted-foreground">
+                            (1h idle free)
+                          </span>
+                        </th>
+                        <th className="p-3.5 text-center">Idle Time (After 1h)</th>
                         <th className="p-3.5 text-center">Keystrokes</th>
                         <th className="p-3.5 text-center">Mouse Activity</th>
                         <th className="p-3.5 text-right">Efficiency Rating</th>
@@ -1351,6 +1415,7 @@ export function ReportsGenerator({
                               </div>
                             </td>
                             <td className="p-3.5 text-center text-foreground font-bold">{(day.totalActivities > 0 || day.activeSeconds > 0) ? (day.activeHoursFormatted || `${day.activeHours}h`) : '-'}</td>
+                            <td className="p-3.5 text-center text-teal-600 dark:text-teal-400 font-bold">{(day.totalActivities > 0 || day.activeSeconds > 0) ? (day.effectiveActiveHoursFormatted || day.activeHoursFormatted || `${day.activeHours}h`) : '-'}</td>
                             <td className="p-3.5 text-center text-muted-foreground font-semibold">{(day.totalActivities > 0 || day.idleSeconds > 0) ? (day.idleTimeFormatted || '0h 0m') : '-'}</td>
                             <td className="p-3.5 text-center text-muted-foreground font-medium">
                               {(day.totalKeystroke || 0).toLocaleString()}
@@ -1401,7 +1466,7 @@ export function ReportsGenerator({
                 </CardTitle>
               </CardHeader>
               <CardContent className="pt-5">
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
                   <div className="text-center p-3 rounded-2xl bg-purple-500/5 border border-purple-500/10">
                     <Users className="h-6 w-6 text-purple-500 mx-auto mb-1.5" />
                     <p className="text-2xl font-black text-foreground">
@@ -1426,10 +1491,20 @@ export function ReportsGenerator({
                   <div className="text-center p-3 rounded-2xl bg-blue-500/5 border border-blue-500/10">
                     <Clock className="h-6 w-6 text-blue-500 mx-auto mb-1.5" />
                     <p className="text-2xl font-black text-foreground">
-                      {teamReportData.teamSummary?.teamTotalHours || 0}h
+                      {teamReportData.teamSummary?.teamTotalHoursFormatted || `${teamReportData.teamSummary?.teamTotalHours || 0}h`}
                     </p>
                     <p className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">
                       Total Active Hours
+                    </p>
+                  </div>
+
+                  <div className="text-center p-3 rounded-2xl bg-teal-500/5 border border-teal-500/10">
+                    <Clock className="h-6 w-6 text-teal-500 mx-auto mb-1.5" />
+                    <p className="text-2xl font-black text-teal-600 dark:text-teal-400">
+                      {teamReportData.teamSummary?.teamTotalEffectiveHoursFormatted || teamReportData.teamSummary?.teamTotalHoursFormatted || `${teamReportData.teamSummary?.teamTotalHours || 0}h`}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground font-semibold uppercase tracking-wider mt-0.5">
+                      Actual Working Hours (1h idle free)
                     </p>
                   </div>
 
@@ -1443,7 +1518,7 @@ export function ReportsGenerator({
                     </p>
                   </div>
 
-                  <div className="text-center p-3 rounded-2xl bg-rose-500/5 border border-rose-500/10 col-span-2 md:col-span-1">
+                  <div className="text-center p-3 rounded-2xl bg-rose-500/5 border border-rose-500/10">
                     <AlertTriangle className="h-6 w-6 text-rose-500 mx-auto mb-1.5" />
                     <p className="text-2xl font-black text-rose-500">
                       {teamReportData.teamSummary?.teamTotalAlerts || 0}
@@ -1513,6 +1588,10 @@ export function ReportsGenerator({
                     Active Hour &lt; 1h / All Work Logs Missing
                   </span>
                 </div>
+                <p className="px-3.5 pb-2 text-[11px] text-muted-foreground">
+                  Actual Working Hours = Total Active − idle. The first idle hour of each day is free
+                  (never deducted); idle beyond that reduces the payable figure.
+                </p>
                 <table className="w-full text-xs text-left">
                   <thead className="bg-muted/50 border-b border-border text-muted-foreground uppercase font-bold text-[11px]">
                     <tr>
@@ -1525,8 +1604,14 @@ export function ReportsGenerator({
                       <th className="p-3.5 text-center">Activities</th>
                       <th className="p-3.5 text-center">Productivity</th>
                       <th className="p-3.5 text-center">Rating</th>
-                      <th className="p-3.5 text-center">Active Hour</th>
-                      <th className="p-3.5 text-center">Idle Time</th>
+                      <th className="p-3.5 text-center">Total Active Hour</th>
+                      <th className="p-3.5 text-center">
+                        Actual Working Hours
+                        <span className="block font-normal normal-case tracking-normal text-muted-foreground">
+                          (1h idle free)
+                        </span>
+                      </th>
+                      <th className="p-3.5 text-center">Idle Time (After 1h)</th>
                       <th className="p-3.5 text-center">Key Strokes</th>
                       <th className="p-3.5 text-center">Mouse Score</th>
                       <th className="p-3.5 text-center">Efficiency</th>
@@ -1537,7 +1622,7 @@ export function ReportsGenerator({
                   <tbody className="divide-y divide-border">
                     {filteredTeamMembers.length === 0 ? (
                       <tr>
-                        <td colSpan={16} className="p-8 text-center text-muted-foreground">
+                        <td colSpan={17} className="p-8 text-center text-muted-foreground">
                           No active team members match "{teamTableSearch}"
                         </td>
                       </tr>
@@ -1645,7 +1730,7 @@ export function ReportsGenerator({
                               {hasMetrics ? `${Number(m.rating || 0).toFixed(1)}/5` : '-'}
                             </td>
 
-                            {/* 5. Active Hour (>8h Purple, <1h Dark Red) */}
+                            {/* 5. Total Active Hour (>8h Purple, <1h Dark Red) */}
                             <td className="p-3.5 text-center font-bold whitespace-nowrap">
                               {hasMetrics ? (
                                 isOverEightHours ? (
@@ -1666,7 +1751,12 @@ export function ReportsGenerator({
                               )}
                             </td>
 
-                            {/* 5b. Idle Time */}
+                            {/* 5a. Actual Working Hours (Total Active - Idle after 1h grace) */}
+                            <td className={`p-3.5 text-center font-bold whitespace-nowrap ${isLowTier ? 'text-emerald-200' : 'text-teal-600 dark:text-teal-400'}`}>
+                              {hasMetrics ? (m.effectiveActiveHoursFormatted || m.activeHoursFormatted || `${m.activeHours}h`) : '-'}
+                            </td>
+
+                            {/* 5b. Idle Time (after 1h daily grace) */}
                             <td className={`p-3.5 text-center font-semibold whitespace-nowrap ${isLowTier ? 'text-red-100' : 'text-muted-foreground'}`}>
                               {(m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-'}
                             </td>

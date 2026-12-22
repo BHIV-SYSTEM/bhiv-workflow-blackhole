@@ -70,8 +70,9 @@ async function monitoringGate(req) {
   // absence of a consent record keeps the platform's existing default.
   const User = require('../models/User');
   const Consent = require('../models/Consent');
+  const { evaluateAgentVersion } = require('../utils/agentRelease');
 
-  const employee = await User.findById(req.user.id).select('monitoringPaused').lean();
+  const employee = await User.findById(req.user.id).select('monitoringPaused agentVersion').lean();
   if (employee && employee.monitoringPaused === true) {
     return {
       status: 403,
@@ -81,6 +82,30 @@ async function monitoringGate(req) {
         code: 'MONITORING_PAUSED'
       }
     };
+  }
+
+  // Mandatory minimum-version enforcement: an agent below the server's
+  // minimum supported version must not continue normal monitoring. The
+  // heartbeat keeps delivering the update decision, so the employee is
+  // prompted to update and monitoring resumes after a verified upgrade.
+  if (employee && employee.agentVersion) {
+    try {
+      const release = await evaluateAgentVersion(employee.agentVersion);
+      if (release.update_required) {
+        return {
+          status: 403,
+          body: {
+            success: false,
+            error: `Agent version ${release.installed_version} is below the minimum supported version ${release.minimum_supported_version}. Update required.`,
+            code: 'UPDATE_REQUIRED',
+            update: release
+          }
+        };
+      }
+    } catch (error) {
+      // Never block telemetry on a policy-read hiccup.
+      console.warn('[agent-ingest] version gate skipped:', error.message);
+    }
   }
 
   const consent = await Consent.findOne({ employeeId: String(req.user.id), isActive: true }).lean();
@@ -132,10 +157,15 @@ async function findActiveDay(userId) {
     }).sort({ startDayTime: -1 });
   }
 
-  // Overnight session support (started yesterday evening, spans past midnight)
+  // Overnight session support (started yesterday evening, spans past midnight).
+  // Bounded to the previous day so a night-shift session started last night is
+  // still found, while a stale un-ended record from weeks ago can no longer be
+  // matched and mis-attribute activity to the wrong day.
   if (!activeDay) {
-    activeDay = (await Attendance.findOne(unendedQuery).sort({ startDayTime: -1 }))
-      || (await DailyAttendance.findOne(unendedQuery).sort({ startDayTime: -1 }));
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    activeDay = (await Attendance.findOne({ ...unendedQuery, date: { $gte: yesterday } }).sort({ startDayTime: -1 }))
+      || (await DailyAttendance.findOne({ ...unendedQuery, date: { $gte: yesterday } }).sort({ startDayTime: -1 }));
   }
 
   return activeDay;
@@ -544,14 +574,26 @@ router.get('/verify', auth, async (req, res) => {
 });
 
 // Heartbeat from the V1 desktop agent — marks the agent as installed/online for this user.
+// The response carries the server's release decision (latest vs minimum vs
+// installed version) so the agent can detect updates and mandatory upgrades
+// on its normal 30 s cadence without any extra polling.
 router.post('/heartbeat', auth, async (req, res) => {
   try {
     const User = require('../models/User');
+    const { evaluateAgentVersion } = require('../utils/agentRelease');
     const version = (req.body && req.body.version) ? String(req.body.version) : null;
     const update = { agentInstalled: true, agentLastSeen: new Date() };
     if (version) update.agentVersion = version;
     await User.findByIdAndUpdate(req.user.id, { $set: update });
-    return res.json({ success: true, online: true, installed: true });
+
+    let release = null;
+    try {
+      release = await evaluateAgentVersion(version);
+    } catch (error) {
+      console.warn('[agent-heartbeat] release evaluation skipped:', error.message);
+    }
+
+    return res.json({ success: true, online: true, installed: true, update: release });
   } catch (error) {
     console.error('Agent heartbeat error:', error);
     return res.status(500).json({ success: false, error: 'Heartbeat failed' });

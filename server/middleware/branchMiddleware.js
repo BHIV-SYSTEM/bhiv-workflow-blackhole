@@ -1,4 +1,5 @@
 const Branch = require('../models/Branch');
+const { isAdminOrAbove } = require('../utils/roles');
 
 /**
  * Middleware to extract branch filter from X-Branch header
@@ -9,13 +10,13 @@ const branchFilter = async (req, res, next) => {
     // Get branch from header or query parameter
     const selectedBranch = req.headers['x-branch'] || req.query.branch;
     
-    // If admin and a branch is selected, apply filter
-    if (req.user && req.user.role === 'Admin' && selectedBranch && selectedBranch !== 'all') {
+    // If admin/superadmin and a branch is selected, apply filter
+    if (req.user && isAdminOrAbove(req.user) && selectedBranch && selectedBranch !== 'all') {
       req.branchFilter = { branch: selectedBranch };
       req.selectedBranch = selectedBranch;
     } 
     // For non-admin users, always filter by their branch
-    else if (req.user && req.user.role !== 'Admin' && req.user.branch) {
+    else if (req.user && !isAdminOrAbove(req.user) && req.user.branch) {
       req.branchFilter = { branch: req.user.branch };
       req.selectedBranch = req.user.branch;
     }

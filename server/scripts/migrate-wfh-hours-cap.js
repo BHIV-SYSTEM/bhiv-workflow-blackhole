@@ -22,6 +22,18 @@
  * --verbose    Show detailed logs for each record
  */
 
+// ============================================================
+// ⚠️ RETIRED — THIS SCRIPT MUST NOT BE RUN ANY MORE.
+// The WFH 8-hour cap it applied has been removed: overtime now
+// counts for work-from-home employees exactly as it does for
+// office employees (extras are extras for everyone). Running
+// this script would re-truncate hours the workflow now pays for
+// — an unwanted data change. Kept only for historical reference.
+// ============================================================
+console.error('❌ migrate-wfh-hours-cap.js is retired: the WFH 8-hour cap no longer exists.');
+console.error('   Overtime now counts for WFH employees too. Nothing was changed.');
+process.exit(1);
+
 require('dotenv').config();
 const mongoose = require('mongoose');
 const Attendance = require('../models/Attendance');

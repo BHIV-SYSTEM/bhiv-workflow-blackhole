@@ -10,10 +10,14 @@
  */
 
 const { EventEmitter } = require('events');
-const { powerMonitor } = require('electron');
+const electron = require('electron');
+const powerMonitor = electron && electron.powerMonitor;
 const { uIOhook } = require('uiohook-napi');
 const { spawn } = require('child_process');
 const activeAppWatcher = require('../utils/activeAppWatcher');
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const PERSIST_THROTTLE_MS = 3000;
 
 // Live telemetry cadence. The admin console polls at the same 5 s and the server
 // normalises every stored counter to a per-minute rate, so shortening this window
@@ -47,11 +51,18 @@ const AI_FOREGROUND_CONTEXTS = [
 const AI_PROCESS_SCAN_INTERVAL_MS = 20_000;
 
 class ActivityTracker {
-  constructor(apiService) {
+  constructor(apiService, options = {}) {
     this.apiService = apiService;
+    this.store = options.store || null;
     this.eventEmitter = new EventEmitter();
     this.isTracking = false;
     this.attendanceId = null;
+
+    // Idle Time Configuration synced from the backend TRINETRA Policy
+    // (GET /api/trinetra/agent/config). Defaults match the server defaults:
+    // idle detection on, 5-minute threshold.
+    this.idlePolicy = { enabled: true, thresholdSeconds: 300 };
+    this.policyInterval = null;
     
     this.stats = {
       mouseEvents: 0,
@@ -69,6 +80,7 @@ class ActivityTracker {
     this.lastAttendanceId = null;
     this.lastStartTime = null;
     this.sessionDateKey = null;
+    this._lastPersistAt = 0;
     
     this.sendInterval = null;
 
@@ -97,6 +109,126 @@ class ActivityTracker {
     this._lastMouseMove = 0;
   }
 
+  getTodayKey(now = new Date()) {
+    return new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+  }
+
+  getCurrentUserId() {
+    try {
+      if (this.apiService && typeof this.apiService.getUserIdFromToken === 'function') {
+        const uid = this.apiService.getUserIdFromToken();
+        return uid ? String(uid) : null;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  loadPersistedTotals(attendanceId, dateKey) {
+    if (!this.store || typeof this.store.get !== 'function') return null;
+    try {
+      const saved = this.store.get('activitySessionTotals');
+      if (!saved || typeof saved !== 'object') return null;
+      if (saved.dateKey !== dateKey) return null;
+
+      const currentUserId = this.getCurrentUserId();
+      if (currentUserId && saved.userId && String(saved.userId) !== currentUserId) {
+        return null;
+      }
+
+      if (attendanceId && saved.attendanceId && String(saved.attendanceId) !== String(attendanceId)) {
+        // Still allow same-day same-user continuity if attendance record was re-opened today.
+        if (!currentUserId || !saved.userId) return null;
+      }
+
+      return {
+        mouseEvents: Math.max(0, Math.floor(Number(saved.mouseEvents) || 0)),
+        keyboardEvents: Math.max(0, Math.floor(Number(saved.keyboardEvents) || 0))
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  persistSessionTotals({ immediate = false } = {}) {
+    if (!this.store || typeof this.store.set !== 'function') return;
+    const now = Date.now();
+    if (!immediate && now - this._lastPersistAt < PERSIST_THROTTLE_MS) return;
+    this._lastPersistAt = now;
+
+    try {
+      this.store.set('activitySessionTotals', {
+        userId: this.getCurrentUserId(),
+        attendanceId: this.attendanceId ? String(this.attendanceId) : null,
+        dateKey: this.sessionDateKey || this.getTodayKey(),
+        mouseEvents: Math.max(0, Math.floor(Number(this.sessionTotals.mouseEvents) || 0)),
+        keyboardEvents: Math.max(0, Math.floor(Number(this.sessionTotals.keyboardEvents) || 0)),
+        updatedAt: now
+      });
+    } catch (e) { /* best-effort persistence */ }
+  }
+
+  clearPersistedTotals() {
+    this.sessionTotals = { mouseEvents: 0, keyboardEvents: 0 };
+    this.sessionDateKey = null;
+    this.lastAttendanceId = null;
+    if (this.store && typeof this.store.delete === 'function') {
+      try {
+        this.store.delete('activitySessionTotals');
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  /**
+   * Reconcile cumulative UI totals against authoritative backend daily-summary
+   * totals so restarts and full reinstalls never reset today's mouse/keystroke counts.
+   * Note: 5s delta transmission (`this.stats`) is unaffected, preventing double-counting.
+   */
+  reconcileTodayTotals({ mouseEvents, keyboardEvents, dateKey, attendanceId } = {}) {
+    const todayKey = this.getTodayKey();
+    const targetDateKey = dateKey || todayKey;
+    if (targetDateKey !== todayKey) return this.sessionTotals;
+
+    if (!this.sessionDateKey) {
+      this.sessionDateKey = targetDateKey;
+    } else if (this.sessionDateKey !== targetDateKey) {
+      return this.sessionTotals;
+    }
+
+    if (attendanceId && !this.attendanceId) {
+      this.attendanceId = attendanceId;
+    }
+
+    const persisted = this.loadPersistedTotals(this.attendanceId || attendanceId, targetDateKey);
+    const serverMouse = Math.max(0, Math.floor(Number(mouseEvents) || 0));
+    const serverKeys = Math.max(0, Math.floor(Number(keyboardEvents) || 0));
+
+    const nextMouse = Math.max(
+      this.sessionTotals.mouseEvents || 0,
+      persisted?.mouseEvents || 0,
+      serverMouse
+    );
+    const nextKeys = Math.max(
+      this.sessionTotals.keyboardEvents || 0,
+      persisted?.keyboardEvents || 0,
+      serverKeys
+    );
+
+    const changed =
+      nextMouse !== this.sessionTotals.mouseEvents ||
+      nextKeys !== this.sessionTotals.keyboardEvents;
+
+    this.sessionTotals = {
+      mouseEvents: nextMouse,
+      keyboardEvents: nextKeys
+    };
+
+    if (changed) {
+      this.persistSessionTotals({ immediate: true });
+    }
+
+    return this.sessionTotals;
+  }
+
   setActiveTask(taskId) {
     this.activeTaskId = taskId ? String(taskId) : null;
     console.log(this.activeTaskId ? `🎯 Active task set: ${this.activeTaskId}` : '🎯 Active task cleared');
@@ -107,7 +239,7 @@ class ActivityTracker {
       this.stats.keyboardEvents++;
       this.sessionTotals.keyboardEvents++;
       this.stats.lastActivity = Date.now();
-
+      this.persistSessionTotals();
     }
   }
 
@@ -116,6 +248,7 @@ class ActivityTracker {
       this.stats.mouseEvents++;
       this.sessionTotals.mouseEvents++;
       this.stats.lastActivity = Date.now();
+      this.persistSessionTotals();
     }
   }
 
@@ -128,6 +261,7 @@ class ActivityTracker {
         this.stats.mouseEvents++;
         this.sessionTotals.mouseEvents++;
         this.stats.lastActivity = now;
+        this.persistSessionTotals();
       }
     }
   }
@@ -137,6 +271,7 @@ class ActivityTracker {
       this.stats.mouseEvents++;
       this.sessionTotals.mouseEvents++;
       this.stats.lastActivity = Date.now();
+      this.persistSessionTotals();
     }
   }
 
@@ -145,7 +280,7 @@ class ActivityTracker {
    * @param {string} attendanceId - The attendance record ID from backend
    */
   start(attendanceId, startTime = null, forceReset = false) {
-    const todayKey = new Date().toLocaleDateString('en-CA');
+    const todayKey = this.getTodayKey();
     const isSameSession =
       !forceReset &&
       this.lastAttendanceId &&
@@ -158,14 +293,16 @@ class ActivityTracker {
         console.log('⚠️  Tracking already started for this session');
         return;
       }
-      // Session rolled over to a new day or restarted: reset counters for the new day
-      console.log('🔄 New workday/session detected — resetting keystroke & mouse counters');
+      // Session rolled over to a new day or restarted: restore persisted today totals if available
+      console.log('🔄 Workday/session update detected — syncing keystroke & mouse counters');
       this.attendanceId = attendanceId;
       this.lastAttendanceId = attendanceId;
       this.lastStartTime = startTime || this.lastStartTime;
       this.sessionDateKey = todayKey;
       this.resetStats();
-      this.sessionTotals = { mouseEvents: 0, keyboardEvents: 0 };
+      const persisted = !forceReset ? this.loadPersistedTotals(attendanceId, todayKey) : null;
+      this.sessionTotals = persisted || { mouseEvents: 0, keyboardEvents: 0 };
+      this.persistSessionTotals({ immediate: true });
       return;
     }
 
@@ -177,9 +314,16 @@ class ActivityTracker {
     this.isTracking = true;
     
     this.resetStats();
-    if (!isSameSession) {
+    const persisted = this.loadPersistedTotals(attendanceId, todayKey);
+    if (persisted) {
+      this.sessionTotals = {
+        mouseEvents: Math.max(this.sessionTotals.mouseEvents || 0, persisted.mouseEvents),
+        keyboardEvents: Math.max(this.sessionTotals.keyboardEvents || 0, persisted.keyboardEvents)
+      };
+    } else if (!isSameSession) {
       this.sessionTotals = { mouseEvents: 0, keyboardEvents: 0 };
     }
+    this.persistSessionTotals({ immediate: true });
     
     // Register uiohook listeners (keyboard, clicks, movement, scrolling)
     uIOhook.on('keydown', this.handleKeyDown);
@@ -192,8 +336,40 @@ class ActivityTracker {
     activeAppWatcher.start();
     
     this.startDataTransmission();
-    
+    this.startIdlePolicySync();
+
     console.log('✅ Activity tracking started successfully with uiohook-napi');
+  }
+
+  /**
+   * Keep the idle threshold in sync with the admin-configured Idle Time
+   * Configuration. Fetched on start and re-fetched every 5 minutes so policy
+   * changes reach running agents without a restart. Failures keep the last
+   * known-good policy.
+   */
+  startIdlePolicySync() {
+    this.refreshIdlePolicy();
+    if (this.policyInterval) return;
+    this.policyInterval = setInterval(() => this.refreshIdlePolicy(), 5 * 60 * 1000);
+  }
+
+  async refreshIdlePolicy() {
+    try {
+      const cfg = await this.apiService.fetchAgentConfig();
+      const idle = cfg && cfg.idle;
+      if (idle) {
+        const thresholdSeconds = Number(idle.threshold_seconds) ||
+          (Number(idle.threshold_minutes) || 5) * 60;
+        this.idlePolicy = {
+          enabled: idle.enabled !== false,
+          thresholdSeconds: Math.max(30, Math.round(thresholdSeconds))
+        };
+        console.log('⚙️  [Agent] Idle policy updated:', this.idlePolicy);
+      }
+    } catch (error) {
+      // Keep the previous policy; retry on the next sync tick.
+      console.warn('⚠️  [Agent] Idle policy refresh failed:', error.message);
+    }
   }
 
   /**
@@ -212,6 +388,10 @@ class ActivityTracker {
       clearInterval(this.sendInterval);
       this.sendInterval = null;
     }
+    if (this.policyInterval) {
+      clearInterval(this.policyInterval);
+      this.policyInterval = null;
+    }
     
     // Stop active window watcher
     activeAppWatcher.stop();
@@ -229,6 +409,9 @@ class ActivityTracker {
       // Ignore errors if already stopped
     }
     
+    // Persist cumulative totals synchronously before flushing final stats
+    this.persistSessionTotals({ immediate: true });
+
     // Send final buffered interval if any events accumulated while active
     if (this.attendanceId && (this.stats.mouseEvents > 0 || this.stats.keyboardEvents > 0)) {
       await this.sendActivityData({ flushFinal: true });
@@ -351,9 +534,11 @@ class ActivityTracker {
       if (aiEngaged) idleSeconds = 0;
       this.stats.idleSeconds = idleSeconds;
 
-      const idleThreshold = 300;
-      const isProductive = idleSeconds < idleThreshold;
-      const productivePercentage = isProductive ? 100 : Math.max(0, 100 - ((idleSeconds - idleThreshold) / 60));
+      const idleThreshold = this.idlePolicy.enabled ? this.idlePolicy.thresholdSeconds : 0;
+      const isProductive = !this.idlePolicy.enabled || idleSeconds < idleThreshold;
+      const productivePercentage = isProductive
+        ? 100
+        : Math.max(0, 100 - ((idleSeconds - idleThreshold) / 60));
 
       const currentApp = activeAppWatcher.getCurrentApp() || 'Desktop';
       this.stats.activeApp = currentApp;
@@ -400,6 +585,7 @@ class ActivityTracker {
           });
 
           this.resetStats();
+          this.persistSessionTotals({ immediate: true });
 
           await this.flushOfflineBuffer();
         }

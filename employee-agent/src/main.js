@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -8,6 +8,7 @@ const ActivityTracker = require('./managers/activityTracker');
 const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
+const UpdateManager = require('./services/updateManager');
 const { resolveLocation, getLocationFailure } = require('./utils/geolocation');
 const { getNetworkInfo } = require('./utils/networkInfo');
 
@@ -165,6 +166,49 @@ let activityTracker = null;
 let attendancePoller = null;
 let agentHeartbeatTimer = null;
 let apiService = null;
+
+function notifyAgentUpdateAvailable(state) {
+  if (!state || !state.updateAvailable || !state.latestVersion) return;
+  const title = state.updateRequired
+    ? `Infiverse Agent Update Required (v${state.latestVersion})`
+    : `Infiverse Agent Update Available (v${state.latestVersion})`;
+  const body = state.autoUpdateEnabled
+    ? `Version v${state.latestVersion} is available. Downloading & updating automatically...`
+    : `Version v${state.latestVersion} is available. Please open the agent and update now.`;
+
+  try {
+    if (Notification && Notification.isSupported()) {
+      const iconPath = path.join(__dirname, '../assets/icon.png');
+      const notif = new Notification({
+        title,
+        body,
+        ...(fs.existsSync(iconPath) ? { icon: iconPath } : {})
+      });
+      notif.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      notif.show();
+    }
+  } catch (e) { /* ignore notification errors */ }
+
+  try {
+    if (process.platform === 'win32' && tray && typeof tray.displayBalloon === 'function') {
+      tray.displayBalloon({ title, content: body });
+    }
+  } catch (e) { /* ignore tray balloon errors */ }
+}
+
+// Auto-update: heartbeat-carried release decisions drive the renderer's
+// update prompt, desktop notifications, and silent automatic upgrade.
+const updateManager = new UpdateManager(() => apiService, {
+  notify: sendToRenderer,
+  onUpdateAvailable: notifyAgentUpdateAvailable
+});
+updateManager.registerIpc();
 let screenshotEngine = null;
 let assignedTasks = [];
 let assignedAims = [];
@@ -180,6 +224,10 @@ let appState = {
   // Open attendance session — kept so the capture watchdog can revive a
   // screenshot engine that stopped while the workday is still open.
   attendanceId: null,
+  // Set once the server's minimum-version floor has paused local monitoring.
+  // Cleared when the policy allows the current version again (or after the
+  // update restarts the agent).
+  updateEnforced: false,
   consentGiven: true
 };
 
@@ -315,6 +363,14 @@ async function beginTracking(attendanceId, startTime = null, forceReset = false)
     console.warn('⚠️ beginTracking skipped: no attendanceId for the open workday');
     return;
   }
+  // Minimum-version enforcement: an outdated agent must not start collectors
+  // the server would refuse anyway (UPDATE_REQUIRED). The renderer shows the
+  // blocking update prompt; the heartbeat clears this once the policy allows.
+  if (updateManager.isUpdateRequired()) {
+    console.warn('⛔ [Agent] beginTracking blocked — agent below minimum supported version');
+    sendToRenderer('agent-update-status', updateManager.getState());
+    return;
+  }
   // Remembered so the capture watchdog can revive a stopped engine (a missed
   // poller transition or a tracker crash must never leave capture on standby
   // for the rest of the day).
@@ -327,6 +383,8 @@ async function beginTracking(attendanceId, startTime = null, forceReset = false)
       console.warn('Activity tracker failed to start:', error.message);
     }
   }
+
+  syncTrackerTotalsFromServer().catch(() => {});
 
   // Restore the task the employee had selected before the app restarted.
   const rawStoredTaskId = store.get('activeTaskId');
@@ -360,6 +418,21 @@ async function endTracking() {
   if (screenshotEngine) {
     screenshotEngine.stop();
   }
+}
+
+async function syncTrackerTotalsFromServer() {
+  if (!apiService || !activityTracker || !appState.isLoggedIn) return null;
+  const res = await apiService.getDailySummary();
+  if (res && res.success && res.summary && res.summary.metrics) {
+    const m = res.summary.metrics;
+    activityTracker.reconcileTodayTotals({
+      mouseEvents: m.mouseEvents,
+      keyboardEvents: m.keystrokes,
+      dateKey: res.summary.date,
+      attendanceId: appState.attendanceId
+    });
+  }
+  return res;
 }
 
 async function refreshTasks() {
@@ -444,6 +517,9 @@ ipcMain.handle('logout', async () => {
   appState.startTime = null;
   store.delete('authToken');
   store.delete('savedCredentials');
+  if (activityTracker) {
+    activityTracker.clearPersistedTotals();
+  }
   apiService.setAuthToken(null);
   updateTrayMenu();
   
@@ -452,6 +528,17 @@ ipcMain.handle('logout', async () => {
 
 ipcMain.handle('start-day', async (event, payload) => {
   try {
+    // Mandatory update gate: refuse to start a monitored day while the
+    // server's minimum-version floor is not met (server would reject it too).
+    if (updateManager.isUpdateRequired()) {
+      const release = updateManager.release || {};
+      return {
+        success: false,
+        code: 'UPDATE_REQUIRED',
+        error: `Agent update required (v${release.installed_version || 'unknown'} → v${release.latest_version || 'latest'}). Update the agent, then retry.`,
+        update: release
+      };
+    }
     const result = await apiService.startDay(payload || {});
     if (result.success) {
       appState.isDayStarted = true;
@@ -511,7 +598,17 @@ ipcMain.handle('end-day', async () => {
 
 ipcMain.handle('get-daily-summary', async () => {
   try {
-    return await apiService.getDailySummary();
+    const res = await apiService.getDailySummary();
+    if (res && res.success && res.summary && res.summary.metrics && activityTracker) {
+      const m = res.summary.metrics;
+      activityTracker.reconcileTodayTotals({
+        mouseEvents: m.mouseEvents,
+        keyboardEvents: m.keystrokes,
+        dateKey: res.summary.date,
+        attendanceId: appState.attendanceId
+      });
+    }
+    return res;
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -662,7 +759,7 @@ app.whenReady().then(async () => {
     console.log('✓ Reusing saved backend:', savedBaseUrl);
   }
 
-  activityTracker = new ActivityTracker(apiService);
+  activityTracker = new ActivityTracker(apiService, { store });
 
   // TRINETRA periodic capture engine (starts/stops with the workday)
   screenshotEngine = new ScreenshotEngine(apiService);
@@ -776,7 +873,7 @@ app.whenReady().then(async () => {
         if (ownsWorkday) {
           console.log('🟢 Workday is active! Starting tracking automatically...');
           appState.isDayPaused = false;
-          await beginTracking(status.attendanceId, status.startTime, true);
+          await beginTracking(status.attendanceId, status.startTime, false);
         } else {
           console.log('⏸️ Workday started on Mobile — desktop tracking paused until switched to PC.');
           appState.isDayPaused = true;
@@ -862,6 +959,9 @@ app.on('before-quit', () => {
   // window 'close' → hide-to-tray handler, otherwise app.quit() is aborted
   // and the old process keeps the lock and status port forever.
   app.isQuitting = true;
+  if (activityTracker) {
+    activityTracker.persistSessionTotals({ immediate: true });
+  }
   endTracking();
   if (attendancePoller) {
     attendancePoller.stop();
@@ -883,6 +983,8 @@ function startCaptureWatchdog() {
   if (captureWatchdogTimer) return;
   captureWatchdogTimer = setInterval(async () => {
     try {
+      // Update enforcement pauses collectors — the watchdog must not fight it.
+      if (updateManager.isUpdateRequired()) return;
       if (!appState.isDayStarted || appState.isDayPaused || !screenshotEngine) return;
       const attendanceId =
         appState.attendanceId ||
@@ -904,10 +1006,48 @@ function startAgentHeartbeat() {
   if (agentHeartbeatTimer) return;
   const send = async () => {
     if (!appState.isLoggedIn) return;
-    try { await apiService.sendHeartbeat(); } catch (e) { /* ignore */ }
+    try {
+      const response = await apiService.sendHeartbeat();
+      // The heartbeat response carries the server's release decision
+      // (latest vs minimum vs installed version). Fold it into the update
+      // manager so the renderer prompt and enforcement stay in sync with the
+      // server on the normal 30 s cadence — no extra polling needed.
+      if (response && response.update) {
+        const changed = updateManager.handleHeartbeatRelease(response.update);
+        if (changed && updateManager.isUpdateRequired()) {
+          await enforceUpdateRequired();
+        } else if (changed && appState.updateEnforced && !updateManager.isUpdateRequired()) {
+          // Admin lowered the floor (or the version was grandfathered in):
+          // resume monitoring on the still-open workday.
+          appState.updateEnforced = false;
+          console.log('✅ [Agent] Version policy allows this agent again — resuming monitoring');
+          if (appState.isDayStarted && appState.attendanceId) {
+            await beginTracking(appState.attendanceId, appState.startTime, false);
+          }
+        }
+      }
+    } catch (e) { /* ignore */ }
   };
   send();
   agentHeartbeatTimer = setInterval(send, 30000);
+}
+
+/**
+ * Local enforcement of the server's minimum-version floor: stop the
+ * collectors so an outdated agent does not keep hammering an ingest API that
+ * refuses it (the server independently blocks with UPDATE_REQUIRED), and tell
+ * the renderer to show the blocking update prompt. The workday itself stays
+ * open server-side; monitoring resumes after the employee updates and the
+ * agent restarts.
+ */
+async function enforceUpdateRequired() {
+  if (appState.updateEnforced) return;
+  appState.updateEnforced = true;
+  console.warn('⛔ [Agent] Below minimum supported version — pausing local monitoring until updated');
+  if (appState.isDayStarted) {
+    try { await endTracking(); } catch (e) { /* ignore */ }
+  }
+  sendToRenderer('agent-update-status', updateManager.getState());
 }
 
 function stopAgentHeartbeat() {

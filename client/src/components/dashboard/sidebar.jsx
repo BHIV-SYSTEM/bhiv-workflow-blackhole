@@ -3,6 +3,7 @@ import { useLocation, Link } from "react-router-dom";
 import { LayoutDashboard, CheckSquare, Network, Users, Sparkles, Settings, LogOut, CheckCircle, BarChart, Airplay, LayoutDashboardIcon, Target, Monitor, DollarSign, Calendar, Clock, UserCog, UserCheck, ShoppingCart, Mail, ChevronLeft, ChevronRight, Building2, FolderKanban, ClipboardCheck, AlertTriangle, FileText, BookOpen, ShieldCheck, MonitorDown } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
 import { api } from "../../lib/api";
+import { ROLES, normalizeRole, getRoleMeta, isFloorManagerOrAbove } from "../../lib/roles";
 
 export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
   const location = useLocation();
@@ -22,7 +23,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       if (!user?.id) return;
 
       try {
-        if (String(user.role || "").toLowerCase() === "tester") {
+        if (normalizeRole(user.role) === ROLES.TESTER) {
           const [notifications, testedTaskRows] = await Promise.all([
             api.get(`/user-notifications/${user.id}`),
             api.tester.getTestedTasksFeed(),
@@ -44,7 +45,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
           return;
         }
 
-        if (["admin", "manager"].includes(String(user.role || "").toLowerCase())) {
+        if (isFloorManagerOrAbove(user)) {
           const testedTaskRows = await api.tester.getTestedTasksFeed();
           if (!mounted) return;
           setSidebarCounts((prev) => ({
@@ -74,14 +75,11 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
     return 0;
   };
 
-  // Unified navigation structure with sections
+  // Unified navigation structure with strict role hierarchy
   const getNavigationSections = () => {
-    // Role names are matched case-insensitively: databases seeded with
-    // lowercase "admin"/"manager" must render the same menus as the
-    // registration-form values "Admin"/"Manager".
-    const role = String(user?.role || "").trim().toLowerCase();
+    const role = normalizeRole(user?.role);
 
-    if (role === "user") {
+    if (role === ROLES.USER) {
       return [
         {
           title: "Main",
@@ -103,7 +101,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "procurement agent") {
+    if (role === ROLES.PROCUREMENT_AGENT) {
       return [
         {
           title: "Main",
@@ -131,7 +129,55 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "admin") {
+    if (role === ROLES.SUPER_ADMIN) {
+      return [
+        {
+          title: "Main",
+          routes: [
+            { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+            { title: "AI Optimization", href: "/optimization", icon: Sparkles },
+          ]
+        },
+        {
+          title: "Work Management",
+          routes: [
+            { title: "Tasks", href: "/tasks", icon: CheckSquare },
+            { title: "Projects", href: "/projects", icon: FolderKanban },
+            { title: "Dependencies", href: "/dependencies", icon: Network },
+            { title: "Departments", href: "/departments", icon: Users },
+            { title: "All Aims", href: "/all-aims", icon: Target },
+            { title: "Completed Tasks", href: "/completedtask", icon: CheckCircle },
+            { title: "Test Tasks", href: "/tested-tasks", icon: FileText },
+          ]
+        },
+        {
+          title: "Employee Management",
+          routes: [
+            { title: "User Management", href: "/user-management", icon: UserCog },
+            { title: "Employee Monitoring", href: "/monitoring", icon: Monitor },
+            { title: "Leaderboard", href: "/leaderboard", icon: Sparkles },
+          ]
+        },
+        {
+          title: "Attendance & Time",
+          routes: [
+            { title: "Live Attendance", href: "/attendance-dashboard", icon: UserCheck },
+            { title: "Salary Management", href: "/new-salary-management", icon: DollarSign },
+          ]
+        },
+        {
+          title: "Operations & Governance",
+          routes: [
+            { title: "Knowledge Admin", href: "/knowledge-admin", icon: BookOpen },
+            { title: "Procurement", href: "/procurement-dashboard", icon: ShoppingCart },
+            { title: "EMS Dashboard", href: "/ems-dashboard", icon: Mail },
+            { title: "Branch Management", href: "/branch-management", icon: Building2 },
+          ]
+        }
+      ];
+    }
+
+    if (role === ROLES.ADMIN) {
       return [
         {
           title: "Main",
@@ -173,13 +219,12 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
             { title: "Knowledge Admin", href: "/knowledge-admin", icon: BookOpen },
             { title: "Procurement", href: "/procurement-dashboard", icon: ShoppingCart },
             { title: "EMS Dashboard", href: "/ems-dashboard", icon: Mail },
-            { title: "Branch Management", href: "/branch-management", icon: Building2 },
           ]
         }
       ];
     }
 
-    if (role === "tester") {
+    if (role === ROLES.TESTER) {
       return [
         {
           title: "Main",
@@ -210,7 +255,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
       ];
     }
 
-    if (role === "manager") {
+    if (role === ROLES.MANAGER) {
       return [
         {
           title: "Main",
@@ -220,9 +265,10 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
           ]
         },
         {
-          title: "Work",
+          title: "Work Management",
           routes: [
             { title: "Tasks", href: "/tasks", icon: CheckSquare },
+            { title: "Projects", href: "/projects", icon: FolderKanban },
             { title: "Dependencies", href: "/dependencies", icon: Network },
             { title: "Departments", href: "/departments", icon: Users },
             { title: "All Aims", href: "/all-aims", icon: Target },
@@ -232,33 +278,67 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
           ]
         },
         {
-          title: "Employee Management",
+          title: "Team & Floor",
+          routes: [
+            { title: "User Management", href: "/user-management", icon: UserCog },
+            { title: "Employee Monitoring", href: "/monitoring", icon: Monitor },
+            { title: "Leaderboard", href: "/leaderboard", icon: Sparkles },
+          ]
+        },
+        {
+          title: "Attendance & Time",
+          routes: [
+            { title: "Live Attendance", href: "/attendance-dashboard", icon: UserCheck },
+            { title: "Salary Management", href: "/new-salary-management", icon: DollarSign },
+          ]
+        }
+      ];
+    }
+
+    if (role === ROLES.FLOOR_MANAGER) {
+      return [
+        {
+          title: "Main",
+          routes: [
+            { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+          ]
+        },
+        {
+          title: "Work Supervision",
+          routes: [
+            { title: "Tasks", href: "/tasks", icon: CheckSquare },
+            { title: "All Aims", href: "/all-aims", icon: Target },
+            { title: "Completed Tasks", href: "/completedtask", icon: CheckCircle },
+            { title: "Test Tasks", href: "/tested-tasks", icon: FileText },
+            { title: "Knowledge Admin", href: "/knowledge-admin", icon: BookOpen },
+          ]
+        },
+        {
+          title: "Monitoring & Payroll",
           routes: [
             { title: "Employee Monitoring", href: "/monitoring", icon: Monitor },
+            { title: "Live Attendance", href: "/attendance-dashboard", icon: UserCheck },
+            { title: "Salary Management", href: "/new-salary-management", icon: DollarSign },
             { title: "Leaderboard", href: "/leaderboard", icon: Sparkles },
           ]
         }
       ];
     }
 
-    // Default for other roles
+    // Default fallback
     return [
       {
         title: "Main",
         routes: [
           { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-          { title: "AI Optimization", href: "/optimization", icon: Sparkles },
         ]
       },
       {
         title: "Work",
         routes: [
           { title: "Tasks", href: "/tasks", icon: CheckSquare },
-          { title: "Dependencies", href: "/dependencies", icon: Network },
-          { title: "Departments", href: "/departments", icon: Users },
           { title: "All Aims", href: "/all-aims", icon: Target },
           { title: "Completed Tasks", href: "/completedtask", icon: CheckCircle },
-          { title: "Test Tasks", href: "/tested-tasks", icon: FileText },
           { title: "Knowledge Admin", href: "/knowledge-admin", icon: BookOpen },
         ]
       },
@@ -272,6 +352,7 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
   };
 
   const navigationSections = getNavigationSections();
+  const userRoleMeta = getRoleMeta(user?.role);
 
   const effectiveCollapsed = isMobile ? false : isCollapsed;
   const isSettingsActive = location.pathname === "/settings";
@@ -406,7 +487,10 @@ export function DashboardSidebar({ onNavigate, isMobile = false } = {}) {
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-semibold truncate">{user?.name || "User"}</div>
-                  <div className="text-xs text-muted-foreground truncate">{user?.role || "User"}</div>
+                  <span className={`inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${userRoleMeta.badgeClass}`}>
+                    <span className={`w-1.5 h-1.5 rounded-full ${userRoleMeta.dotColor}`} />
+                    {userRoleMeta.label}
+                  </span>
                 </div>
               </div>
               <button

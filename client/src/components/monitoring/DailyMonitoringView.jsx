@@ -23,7 +23,7 @@ import {
 import axios from 'axios';
 import { API_URL, getAuthToken } from '@/lib/api';
 
-export function DailyMonitoringView({
+const DailyMonitoringView = React.memo(function DailyMonitoringView({
   onSelectEmployee,
   departmentFilter = 'all',
   statusTab = 'active',
@@ -32,10 +32,13 @@ export function DailyMonitoringView({
   hideLocalSearch = false
 }) {
   const [selectedDate, setSelectedDate] = useState(() => {
-    const today = new Date();
-    const y = today.getFullYear();
-    const m = String(today.getMonth() + 1).padStart(2, '0');
-    const d = String(today.getDate()).padStart(2, '0');
+    // Default to TODAY IN IST. The server interprets ?date= as an IST calendar
+    // day (getIstDayBounds), so using the browser's local date would show the
+    // wrong day for an admin outside IST during the hours around midnight.
+    const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const y = ist.getUTCFullYear();
+    const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(ist.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   });
 
@@ -53,6 +56,7 @@ export function DailyMonitoringView({
     employees: []
   });
   const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const dailyCacheRef = React.useRef(new Map());
 
   useEffect(() => {
     if (initialSearch !== undefined) {
@@ -62,9 +66,15 @@ export function DailyMonitoringView({
 
   useEffect(() => {
     const controller = new AbortController();
+    const cacheKey = `${selectedDate}|${departmentFilter}|${statusTab}`;
+    const cached = reloadKey === 0 ? dailyCacheRef.current.get(cacheKey) : null;
+    if (cached) {
+      setDailyData(cached);
+      setLoading(false);
+    }
 
     const loadDailySummary = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       setLoadError(null);
       try {
         const token = getAuthToken();
@@ -78,20 +88,24 @@ export function DailyMonitoringView({
         );
 
         if (response.data.success) {
-          setDailyData({
+          const payload = {
             teamMetrics: response.data.teamMetrics || {},
             employees: response.data.employees || []
-          });
-        } else {
+          };
+          dailyCacheRef.current.set(cacheKey, payload);
+          setDailyData(payload);
+        } else if (!cached) {
           setLoadError(response.data.error || 'Could not load activity data.');
         }
       } catch (error) {
         if (controller.signal.aborted || error.code === 'ERR_CANCELED') return;
         console.error('Error fetching daily summary:', error);
-        setLoadError(
-          error.response?.data?.error
-          || 'Could not load activity data. Please try again.'
-        );
+        if (!cached) {
+          setLoadError(
+            error.response?.data?.error
+            || 'Could not load activity data. Please try again.'
+          );
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -217,7 +231,7 @@ export function DailyMonitoringView({
       </Card>
 
       {/* Team Daily Overview KPI Banner */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <Card className="p-4 bg-gradient-to-br from-emerald-500/5 to-background border-emerald-500/20">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Active Hours</p>
           <h3 className="text-2xl font-bold mt-1 text-emerald-600 dark:text-emerald-400">
@@ -226,12 +240,20 @@ export function DailyMonitoringView({
           <p className="text-xs text-muted-foreground mt-0.5">Aggregated Working</p>
         </Card>
 
+        <Card className="p-4 bg-gradient-to-br from-teal-500/5 to-background border-teal-500/20">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Effective Active</p>
+          <h3 className="text-2xl font-bold mt-1 text-teal-600 dark:text-teal-400">
+            {dailyData.teamMetrics.totalEffectiveActiveHours || dailyData.teamMetrics.totalActiveHours || '0h 0m'}
+          </h3>
+          <p className="text-xs text-muted-foreground mt-0.5">After Counted Idle</p>
+        </Card>
+
         <Card className="p-4 bg-gradient-to-br from-amber-500/5 to-background border-amber-500/20">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Idle Time</p>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Idle (After 1h Grace)</p>
           <h3 className="text-2xl font-bold mt-1 text-amber-600 dark:text-amber-400">
             {dailyData.teamMetrics.totalIdleTime || '0m'}
           </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Aggregated Idle</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Counted Idle</p>
         </Card>
 
         <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
@@ -294,11 +316,14 @@ export function DailyMonitoringView({
               <thead className="bg-muted/50 text-xs font-semibold uppercase text-muted-foreground border-b border-border">
                 <tr>
                   <th className="p-4">Employee</th>
-                  <th className="p-4">Active Hours</th>
-                  <th className="p-4">Idle Time</th>
+                  <th className="p-4">Total Active Hours</th>
+                  <th className="p-4">Effective Active Time</th>
+                  <th className="p-4">Idle (After 1h)</th>
                   <th className="p-4">Daily Progress</th>
                   <th className="p-4">Keystrokes</th>
                   <th className="p-4">Mouse Score</th>
+                  <th className="p-4">Device</th>
+                  <th className="p-4">Agent Status</th>
                   <th className="p-4">Activity Details (Top Apps)</th>
                   <th className="p-4">Efficiency</th>
                   <th className="p-4 text-right">Action</th>
@@ -321,6 +346,7 @@ export function DailyMonitoringView({
                       </div>
                     </td>
                     <td className="p-4 font-semibold text-emerald-600 dark:text-emerald-400">{emp.totalActiveHours}</td>
+                    <td className="p-4 font-semibold text-teal-600 dark:text-teal-400">{emp.totalEffectiveActiveHours || emp.totalActiveHours}</td>
                     <td className="p-4 font-semibold text-amber-600 dark:text-amber-400">{emp.totalIdleTime}</td>
                     <td className="p-4 font-bold">
                       <div className="flex items-center gap-2">
@@ -332,6 +358,36 @@ export function DailyMonitoringView({
                     </td>
                     <td className="p-4">{emp.keystrokes ? emp.keystrokes.toLocaleString() : 0}</td>
                     <td className="p-4">{emp.mouseActivity}%</td>
+                    <td className="p-4">
+                      <Badge variant="outline" className="text-[10px] font-normal">
+                        {emp.deviceType === 'Mobile'
+                          ? 'Mobile'
+                          : emp.deviceType === 'Desktop'
+                            ? 'PC'
+                            : '—'}
+                      </Badge>
+                    </td>
+                    <td className="p-4">
+                      {(() => {
+                        const status = emp.agentStatus || 'Unknown';
+                        const dotColor = status === 'Running'
+                          ? 'bg-emerald-500'
+                          : status === 'Not Running'
+                            ? 'bg-rose-500'
+                            : 'bg-slate-400';
+                        const textColor = status === 'Running'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : status === 'Not Running'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400';
+                        return (
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${textColor}`}>
+                            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+                            {status}
+                          </span>
+                        );
+                      })()}
+                    </td>
                     <td className="p-4">
                       <div className="flex flex-wrap gap-1">
                         {emp.activityDetails && emp.activityDetails.length > 0 ? (
@@ -366,4 +422,6 @@ export function DailyMonitoringView({
       </Card>
     </div>
   );
-}
+});
+
+export { DailyMonitoringView };

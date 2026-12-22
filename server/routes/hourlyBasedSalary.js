@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const hourlyBasedSalaryController = require('../controllers/hourlyBasedSalaryController');
 const authenticateToken = require('../middleware/auth');
-const adminAuth = require('../middleware/adminAuth');
+const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 
 /**
  * Hourly-Based Salary Management Routes
@@ -63,7 +63,7 @@ router.get(
 router.get(
   '/admin/dashboard/:year/:month',
   authenticateToken,
-  adminAuth,
+  floorManagerOrAboveAuth,
   hourlyBasedSalaryController.getAdminDashboard
 );
 
@@ -94,7 +94,7 @@ router.patch(
 router.post(
   '/admin/hourly-rates/bulk-update',
   authenticateToken,
-  adminAuth,
+  floorManagerOrAboveAuth,
   hourlyBasedSalaryController.bulkUpdateHourlyRates
 );
 
@@ -159,7 +159,7 @@ router.get(
 router.get(
   '/admin/dashboard/current',
   authenticateToken,
-  adminAuth,
+  floorManagerOrAboveAuth,
   async (req, res) => {
     try {
       const now = new Date();

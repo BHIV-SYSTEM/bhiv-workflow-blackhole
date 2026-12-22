@@ -7,6 +7,8 @@ const DailyAttendance = require("../models/DailyAttendance");
 const User = require("../models/User");
 const auth = require("../middleware/auth");
 const adminAuth = require("../middleware/adminAuth");
+const { floorManagerOrAboveAuth } = require("../middleware/adminAuth");
+const { isFloorManagerOrAbove } = require("../utils/roles");
 const { sendAimReminder } = require("../utils/emailService");
 
 // ============================================================================
@@ -16,7 +18,7 @@ const { sendAimReminder } = require("../utils/emailService");
 // @route   GET api/aims
 // @desc    Get all aims (with filters) - Admin only
 // @access  Private (Admin/Manager)
-router.get("/", adminAuth, async (req, res) => {
+router.get("/", floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { department, date, user } = req.query;
 
@@ -60,7 +62,7 @@ router.get("/today/:id", auth, async (req, res) => {
     const userId = req.params.id;
     
     // 🔒 SECURITY: Ensure user can only access their own aims
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       console.log(`❌ Unauthorized access attempt: User ${req.user.id} trying to access aims for user ${userId}`);
       return res.status(403).json({ error: 'Not authorized to access this user\'s aims' });
     }
@@ -109,7 +111,7 @@ router.get("/user/:userId", auth, async (req, res) => {
     const { userId } = req.params;
     
     // 🔒 SECURITY: Ensure user can only access their own aims
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized to access this user\'s aims' });
     }
     
@@ -137,7 +139,7 @@ router.get("/user/:userId", auth, async (req, res) => {
 // @route   GET api/aims/all
 // @desc    Get all aims with user data for admin view
 // @access  Admin only
-router.get("/all", adminAuth, async (req, res) => {
+router.get("/all", floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date } = req.query;
     
@@ -185,8 +187,8 @@ router.get("/with-progress", auth, async (req, res) => {
     // Build filter object for aims
     const aimFilter = {};
     
-    // 🔒 SECURITY FIX: Non-admin users can only see their own aims
-    if (req.user.role !== 'Admin') {
+    // 🔒 SECURITY FIX: Non-management users can only see their own aims
+    if (!isFloorManagerOrAbove(req.user)) {
       aimFilter.user = req.user.id;
       console.log('🔒 Non-admin user - filtering by user ID:', req.user.id);
     } else {
@@ -365,7 +367,7 @@ router.get("/with-progress", auth, async (req, res) => {
 // @route   GET api/aims/all-with-progress
 // @desc    Get all aims with progress data for admin view
 // @access  Admin only
-router.get('/all-with-progress', adminAuth, async (req, res) => {
+router.get('/all-with-progress', floorManagerOrAboveAuth, async (req, res) => {
   try {
     const { date } = req.query;
     const targetDate = date ? new Date(date) : new Date();
@@ -474,7 +476,7 @@ router.get('/user/:userId/with-progress', auth, async (req, res) => {
     const { date } = req.query;
     
     // Verify authorization
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ 
         success: false,
         error: 'Not authorized' 
@@ -570,7 +572,7 @@ router.post("/postaim/:id", auth, async (req, res) => {
     const userId = req.params.id;
 
     // 🔒 SECURITY: Ensure user can only create/update their own aims
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized to create/update aims for this user' });
     }
 
@@ -680,7 +682,7 @@ router.put("/:id", auth, async (req, res) => {
     }
     
     // Check if user owns the aim or is admin
-    if (aim.user.toString() !== req.user.id && req.user.role !== "Admin") {
+    if (aim.user.toString() !== req.user.id && !isFloorManagerOrAbove(req.user)) {
       return res.status(401).json({ error: "Not authorized" });
     }
     
@@ -726,7 +728,7 @@ router.delete("/:id", auth, async (req, res) => {
     }
     
     // Check if user owns the aim or is admin
-    if (aim.user.toString() !== req.user.id && req.user.role !== "Admin") {
+    if (aim.user.toString() !== req.user.id && !isFloorManagerOrAbove(req.user)) {
       return res.status(401).json({ error: "Not authorized" });
     }
     
@@ -844,7 +846,7 @@ router.post("/sync-progress", auth, async (req, res) => {
     const { userId, progressPercentage, notes, achievements, blockers } = req.body;
     
     // 🔒 SECURITY: Ensure user can only sync their own progress
-    if (req.user.id !== userId && req.user.role !== 'Admin') {
+    if (req.user.id !== userId && !isFloorManagerOrAbove(req.user)) {
       return res.status(403).json({ error: 'Not authorized to sync progress for this user' });
     }
     

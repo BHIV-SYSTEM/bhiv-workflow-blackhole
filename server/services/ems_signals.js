@@ -17,6 +17,8 @@ const EventEmitter = require('events');
 const EmployeeActivity = require('../models/EmployeeActivity');
 const MonitoringAlert = require('../models/MonitoringAlert');
 const WorkSession = require('../models/WorkSession');
+const Attendance = require('../models/Attendance');
+const DailyAttendance = require('../models/DailyAttendance');
 
 class EMSSignalLayer extends EventEmitter {
   constructor() {
@@ -24,6 +26,10 @@ class EMSSignalLayer extends EventEmitter {
     
     // Signal storage per employee
     this.employeeSignals = new Map();
+
+    // Per-employee cache of "has an open workday" (60s) so the flush loop does
+    // not run two attendance queries per employee every 30 seconds.
+    this._dayGateCache = new Map();
     
     // Signal thresholds and configurations
     this.config = {
@@ -635,6 +641,52 @@ class EMSSignalLayer extends EventEmitter {
   }
 
   /**
+   * Resolve whether the employee currently has an open workday (Attendance or
+   * DailyAttendance), including overnight sessions. Mirrors findActiveDay() on
+   * /api/agent/activity/ingest so browser telemetry obeys the same
+   * DAY_NOT_ACTIVE gate the desktop agent ingest enforces.
+   */
+  async hasOpenWorkday(employeeId) {
+    const key = String(employeeId);
+    const now = Date.now();
+    const cached = this._dayGateCache.get(key);
+    if (cached && now - cached.at < 60000) return cached.value;
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    const unendedQuery = {
+      user: employeeId,
+      startDayTime: { $ne: null },
+      $or: [{ endDayTime: null }, { endDayTime: { $exists: false } }]
+    };
+
+    let openDay = await Attendance.findOne({
+      ...unendedQuery,
+      date: { $gte: today, $lt: tomorrow }
+    }).select('_id').lean();
+
+    if (!openDay) {
+      openDay = await DailyAttendance.findOne({
+        ...unendedQuery,
+        date: { $gte: today, $lt: tomorrow }
+      }).select('_id').lean();
+    }
+
+    // Overnight session started yesterday evening, spanning past midnight
+    if (!openDay) {
+      openDay = (await Attendance.findOne(unendedQuery).select('_id').lean())
+        || (await DailyAttendance.findOne(unendedQuery).select('_id').lean());
+    }
+
+    const value = Boolean(openDay);
+    this._dayGateCache.set(key, { at: now, value });
+    return value;
+  }
+
+  /**
    * Flush current signal state to MongoDB for all tracked employees
    */
   async flushToMongo() {
@@ -651,6 +703,7 @@ class EMSSignalLayer extends EventEmitter {
         // If inactive for > 2 hours, stop tracking to prevent memory and DB bloat
         if (now - lastActivity > 2 * 60 * 60 * 1000) {
           this.employeeSignals.delete(employeeId);
+          this._dayGateCache.delete(String(employeeId));
           continue;
         }
 
@@ -661,12 +714,21 @@ class EMSSignalLayer extends EventEmitter {
         employee.realtime.intervalKeystrokes = 0;
         employee.realtime.intervalMouseEvents = 0;
 
-        // Skip writing empty 30s browser background rows after 3m of browser inactivity or while tab is unfocused.
-        // Prevents background dashboard tabs from spamming Desktop Workspace 0-score idle samples.
+        // Never fabricate activity. Empty 30s rows (no keystrokes, no mouse)
+        // used to be written for the first 3 minutes after any focus change,
+        // producing exactly 3 minutes of phantom "active time" for employees
+        // whose monitoring agent was not running. Rows are only persisted
+        // when real input occurred inside this window.
         if (intervalKeystrokes === 0 && intervalMouseEvents === 0) {
-          if (now - lastActivity > 3 * 60 * 1000 || !employee.currentState.window_focus) {
-            continue;
-          }
+          continue;
+        }
+
+        // Workday gate: no open day -> no telemetry rows. Browser logins can
+        // no longer create activity records for employees who never started
+        // a monitoring session.
+        const dayOpen = await this.hasOpenWorkday(employeeId);
+        if (!dayOpen) {
+          continue;
         }
 
         // Calculate accurate mouse activity score (0-100%) for this 30s window:
@@ -706,18 +768,27 @@ class EMSSignalLayer extends EventEmitter {
           interval_seconds: intervalSeconds,
           idle_duration: intervalIdleSec,
           active_application: { url: null, name: null, title: null },
+          // Tag the source so telemetryMetrics can distinguish these browser
+          // portal rows from desktop-agent samples.
+          metadata: { source: 'browser' },
           timestamp: new Date(),
         });
         activityDoc.calculateProductivityScore();
         await activityDoc.save();
 
-        // 2. Update WorkSession productivity rollup
+        // 2. Update WorkSession productivity rollup.
+        // productivity.idleTime is intentionally NOT written any more. Idle
+        // time has exactly one source — the canonical evaluator in
+        // utils/telemetryMetrics, driven by the TRINETRA Policy idle
+        // threshold — which salary, the end-of-day summary and every
+        // monitoring view read straight from telemetry. This browser-only
+        // 30-second window rule produced a different number and made the
+        // surfaces disagree.
         const session = await WorkSession.getTodaySession(employeeId);
         if (session) {
           await session.updateProductivity({
             keystrokeCount: (session.productivity.keystrokeCount || 0) + intervalKeystrokes,
-            mouseActivity: Math.round(((session.productivity.mouseActivity || 0) + intervalMouseScore) / 2),
-            idleTime: (session.productivity.idleTime || 0) + Math.floor(intervalIdleSec / 60),
+            mouseActivity: Math.round(((session.productivity.mouseActivity || 0) + intervalMouseScore) / 2)
           });
         }
 
@@ -786,6 +857,7 @@ class EMSSignalLayer extends EventEmitter {
    */
   stopTracking(employeeId) {
     this.employeeSignals.delete(employeeId);
+    this._dayGateCache.delete(String(employeeId));
     console.log(`🛑 [EMS] Stopped tracking employee ${employeeId}`);
   }
 

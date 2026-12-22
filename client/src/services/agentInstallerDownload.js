@@ -1,8 +1,10 @@
 import { API_URL, getAuthToken } from '@/lib/api';
 
-// Keep in sync with employee-agent/package.json and
-// server/routes/agentInstaller.js (INSTALLER_FILE_NAME).
-const DEFAULT_FILE_NAME = 'Employee Activity Agent Setup 1.2.1.exe';
+// Fallback only when /agent/installer/info is unreachable — the server's
+// fileName/version from that endpoint is always preferred. Keep in sync with
+// employee-agent/package.json (server/routes/agentInstaller.js resolves the
+// newest "Setup X.Y.Z.exe" on disk dynamically, so it has no literal).
+const DEFAULT_FILE_NAME = 'Employee Activity Agent Setup 1.3.1.exe';
 
 function authHeaders(token) {
   return token ? { 'x-auth-token': token, Authorization: `Bearer ${token}` } : {};
