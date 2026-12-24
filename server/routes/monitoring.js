@@ -1561,6 +1561,29 @@ router.get('/download/:filename', async (req, res) => {
 
 // Work Session Management Routes
 
+// Shared helper so GET, start, pause, and resume all resolve the exact same
+// latest WorkSession document for the current IST day (or active overnight shift).
+async function findLatestWorkSession(WorkSession, employeeId, { today, tomorrow, includeOvernightActive = false } = {}) {
+  let session = await WorkSession.findOne({
+    employee: employeeId,
+    $or: [
+      { date: { $gte: today, $lt: tomorrow } },
+      { startTime: { $gte: today, $lt: tomorrow } }
+    ]
+  }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
+
+  if (!session && includeOvernightActive) {
+    const overnightStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+    session = await WorkSession.findOne({
+      employee: employeeId,
+      status: { $in: ['active', 'paused'] },
+      startTime: { $gte: overnightStart, $lt: today }
+    }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
+  }
+
+  return session;
+}
+
 // Get current work session
 router.get('/work-session/:employeeId', async (req, res) => {
   try {
@@ -1570,25 +1593,14 @@ router.get('/work-session/:employeeId', async (req, res) => {
     const WorkSession = require('../models/WorkSession');
     const Attendance = require('../models/Attendance');
 
-    let session = await WorkSession.findOne({
-      employee: employeeId,
-      $or: [
-        { date: { $gte: today, $lt: tomorrow } },
-        { startTime: { $gte: today, $lt: tomorrow } }
-      ]
-    }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
-
-    // Guard against overnight sessions started before midnight (e.g. 23:00 -> 03:00)
-    const overnightStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
-    if (!session) {
-      session = await WorkSession.findOne({
-        employee: employeeId,
-        status: { $in: ['active', 'paused'] },
-        startTime: { $gte: overnightStart, $lt: today }
-      }).sort({ startTime: -1, date: -1 }).populate('employee', 'name email');
-    }
+    let session = await findLatestWorkSession(WorkSession, employeeId, {
+      today,
+      tomorrow,
+      includeOvernightActive: true
+    });
 
     // Guard against split-brain when Attendance was restarted/started directly without touching WorkSession
+    const overnightStart = new Date(today.getTime() - 24 * 60 * 60 * 1000);
     const openAttendance = await Attendance.findOne({
       user: employeeId,
       startDayTime: { $exists: true, $ne: null },
@@ -1647,14 +1659,8 @@ router.post('/work-session/start', async (req, res) => {
 
     const WorkSession = require('../models/WorkSession');
 
-    // Check if session already exists for today (IST bounds)
-    let session = await WorkSession.findOne({
-      employee: employeeId,
-      $or: [
-        { date: { $gte: today, $lt: tomorrow } },
-        { startTime: { $gte: today, $lt: tomorrow } }
-      ]
-    });
+    // Check if session already exists for today (IST bounds), picking latest if multiple exist
+    let session = await findLatestWorkSession(WorkSession, employeeId, { today, tomorrow });
 
     if (session) {
       // Reset session fields for a fresh start today
@@ -1699,12 +1705,10 @@ router.post('/work-session/pause', async (req, res) => {
     const tomorrow = new Date(endOfToday.getTime() + 1);
 
     const WorkSession = require('../models/WorkSession');
-    let session = await WorkSession.findOne({
-      employee: employeeId,
-      $or: [
-        { date: { $gte: today, $lt: tomorrow } },
-        { startTime: { $gte: today, $lt: tomorrow } }
-      ]
+    let session = await findLatestWorkSession(WorkSession, employeeId, {
+      today,
+      tomorrow,
+      includeOvernightActive: true
     });
 
     if (!session) {
@@ -1755,12 +1759,10 @@ router.post('/work-session/resume', async (req, res) => {
     const tomorrow = new Date(endOfToday.getTime() + 1);
 
     const WorkSession = require('../models/WorkSession');
-    const session = await WorkSession.findOne({
-      employee: employeeId,
-      $or: [
-        { date: { $gte: today, $lt: tomorrow } },
-        { startTime: { $gte: today, $lt: tomorrow } }
-      ]
+    const session = await findLatestWorkSession(WorkSession, employeeId, {
+      today,
+      tomorrow,
+      includeOvernightActive: true
     });
 
     if (session) {

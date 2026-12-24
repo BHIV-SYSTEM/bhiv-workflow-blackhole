@@ -17,6 +17,7 @@ const DeviceSession = require('../models/DeviceSession');
 const { reverseGeocode } = require('../utils/reverseGeocode');
 const geolocationService = require('../services/geolocationService');
 const {
+  getIstDayBounds,
   findDailyProgressStatus,
   validateAndRecordMissedProgressReason,
   checkPreviousDayMissingProgress,
@@ -650,16 +651,17 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       console.warn('⚠️ Non-fatal: Could not persist monitoring status:', statusErr.message);
     }
 
-    // Keep WorkSession in sync so pause/resume and live timer always use a clean session for today
+    // Keep WorkSession in sync using IST day bounds so it never splits across UTC/IST dates
     try {
       const WorkSession = require('../models/WorkSession');
+      const { start: istToday, end: istTomorrow } = getIstDayBounds(startTime);
       let workSession = await WorkSession.findOne({
         employee: userId,
-        date: {
-          $gte: today,
-          $lt: new Date(today.getTime() + 24 * 60 * 60 * 1000)
-        }
-      });
+        $or: [
+          { date: { $gte: istToday, $lt: istTomorrow } },
+          { startTime: { $gte: istToday, $lt: istTomorrow } }
+        ]
+      }).sort({ startTime: -1, date: -1 });
 
       if (workSession) {
         workSession.startTime = startTime;
@@ -675,7 +677,7 @@ router.post('/start-day/:userId', auth, async (req, res) => {
       } else {
         workSession = new WorkSession({
           employee: userId,
-          date: today,
+          date: istToday,
           startTime,
           startDayTime: startTime,
           targetHours: 8,

@@ -47,8 +47,17 @@ export function WorkHoursManager({ employee }) {
   const [loadingReport, setLoadingReport] = useState(false);
   const [endDayAlert, setEndDayAlert] = useState(null);
   const [progressMissingReminder, setProgressMissingReminder] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null); // 'pause' | 'end' | null
+  const workSessionRef = useRef(null);
   const { toast } = useToast();
   const { user } = useAuth();
+
+  useEffect(() => {
+    workSessionRef.current = workSession;
+    if (workSession?.status === 'active' && frozenProgress) {
+      setFrozenProgress(null);
+    }
+  }, [workSession, frozenProgress]);
 
   // Use current user if no employee prop is provided (for user dashboard)
   const currentEmployee = employee || user;
@@ -204,8 +213,11 @@ export function WorkHoursManager({ employee }) {
       const stored = JSON.parse(rawPause);
       const pausedAtDate = stored?.pausedAt ? new Date(stored.pausedAt) : null;
       const sessionStart = workSession.startTime ? new Date(workSession.startTime) : null;
+      const matchesSessionStart =
+        !stored?.sessionStartTime || stored.sessionStartTime === String(workSession.startTime || '');
       const isValidPause =
         Boolean(stored?.paused) &&
+        matchesSessionStart &&
         pausedAtDate &&
         !isNaN(pausedAtDate.getTime()) &&
         isSameDay(pausedAtDate, new Date()) &&
@@ -228,6 +240,7 @@ export function WorkHoursManager({ employee }) {
   }, [currentEmployee, workSession, clearWorkHoursStorage, frozenProgress]);
 
   const fetchWorkSession = async () => {
+    let monitoringFailed = false;
     try {
       // First check the monitoring system
       const monitoringResponse = await api.get(
@@ -239,7 +252,13 @@ export function WorkHoursManager({ employee }) {
         return;
       }
     } catch {
+      monitoringFailed = true;
       console.log('No monitoring session found, checking attendance system...');
+    }
+
+    // Do not downgrade an active DB-backed session to a client mockSession on transient API failures
+    if (monitoringFailed && workSessionRef.current?._id) {
+      return;
     }
 
     try {
@@ -349,23 +368,6 @@ export function WorkHoursManager({ employee }) {
       const currentProgress = getWorkProgress();
       setFrozenProgress(currentProgress);
 
-      // Persist client fallback pause state only when session has no DB _id
-      if (!workSession?._id) {
-        try {
-          const pauseKey = `workHoursPauseState_${empId}`;
-          localStorage.setItem(
-            pauseKey,
-            JSON.stringify({
-              paused: true,
-              frozenProgress: currentProgress,
-              pausedAt: new Date().toISOString(),
-            })
-          );
-        } catch (e) {
-          console.warn('Failed to persist work hours pause state', e);
-        }
-      }
-      
       const pauseResponse = await api.post(
         `/monitoring/work-session/pause`,
         { employeeId: empId }
@@ -374,8 +376,27 @@ export function WorkHoursManager({ employee }) {
       console.log('Pause successful, updating local session state...');
       
       if (pauseResponse?.session) {
+        if (pauseResponse.session._id) {
+          clearWorkHoursStorage(empId);
+        }
         setWorkSession(pauseResponse.session);
       } else {
+        if (!workSession?._id) {
+          try {
+            const pauseKey = `workHoursPauseState_${empId}`;
+            localStorage.setItem(
+              pauseKey,
+              JSON.stringify({
+                paused: true,
+                frozenProgress: currentProgress,
+                pausedAt: new Date().toISOString(),
+                sessionStartTime: String(workSession?.startTime || ''),
+              })
+            );
+          } catch (e) {
+            console.warn('Failed to persist work hours pause state', e);
+          }
+        }
         setWorkSession(prev => {
           if (!prev) return prev;
           return {
@@ -870,7 +891,8 @@ export function WorkHoursManager({ employee }) {
         {/* Control Buttons */}
         <div className="flex gap-2">
           {!workSession && (
-            <Button 
+            <Button
+              type="button"
               onClick={handleStartWorkDayClick} 
               disabled={loading}
               className="flex-1"
@@ -883,8 +905,16 @@ export function WorkHoursManager({ employee }) {
           {/* Show Pause/Resume + End while there is an ongoing session (active or paused) */}
           {workSession && !isWorkDayCompleted && (
             <>
-              <Button 
-                onClick={togglePauseResume} 
+              <Button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget?.blur();
+                  if (isWorkDayPaused) {
+                    togglePauseResume();
+                  } else if (isWorkDayActive) {
+                    setConfirmAction('pause');
+                  }
+                }}
                 disabled={loading}
                 variant={isWorkDayPaused ? "default" : "outline"}
                 className="flex-1"
@@ -896,13 +926,17 @@ export function WorkHoursManager({ employee }) {
                   </>
                 ) : (
                   <>
-                <Pause className="h-4 w-4 mr-2" />
-                Pause
-            </>
-          )}
+                    <Pause className="h-4 w-4 mr-2" />
+                    Pause
+                  </>
+                )}
               </Button>
-              <Button 
-                onClick={endWorkDay} 
+              <Button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget?.blur();
+                  setConfirmAction('end');
+                }}
                 disabled={loading}
                 variant="destructive"
                 className="flex-1"
@@ -915,7 +949,8 @@ export function WorkHoursManager({ employee }) {
           
           {isWorkDayCompleted && (
             <div className="flex flex-col sm:flex-row gap-2 w-full">
-              <Button 
+              <Button
+                type="button"
                 onClick={fetchDayEndReport} 
                 variant="outline"
                 className="flex-1 border-primary/40 hover:bg-primary/10 text-primary font-medium flex items-center justify-center gap-1.5"
@@ -923,7 +958,8 @@ export function WorkHoursManager({ employee }) {
                 <FileText className="h-4 w-4" />
                 View Day-End Report
               </Button>
-              <Button 
+              <Button
+                type="button"
                 onClick={handleStartWorkDayClick} 
                 disabled={loading}
                 className="flex-1"
@@ -962,6 +998,70 @@ export function WorkHoursManager({ employee }) {
         isLoading={loadingReport}
         progressReminder={progressMissingReminder}
       />
+
+      {/* Confirmation Dialog for Pause / End Day */}
+      <Dialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(open) => {
+          if (!open && !loading) setConfirmAction(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md border border-border bg-card text-card-foreground shadow-2xl rounded-2xl p-6">
+          <DialogHeader>
+            <div className="flex items-center gap-3 mb-1">
+              <div
+                className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  confirmAction === 'end'
+                    ? 'bg-destructive/15 border-destructive/30 text-destructive'
+                    : 'bg-amber-500/15 border-amber-500/30 text-amber-500'
+                }`}
+              >
+                {confirmAction === 'end' ? (
+                  <Square className="h-5 w-5" />
+                ) : (
+                  <Pause className="h-5 w-5" />
+                )}
+              </div>
+              <DialogTitle className="text-lg font-bold text-foreground">
+                {confirmAction === 'end' ? 'End Work Day?' : 'Pause Work Day?'}
+              </DialogTitle>
+            </div>
+            <DialogDescription className="text-sm text-muted-foreground pt-1 leading-relaxed">
+              {confirmAction === 'end'
+                ? `Are you sure you want to end your work day? Your worked time so far is ${progress.hours}h ${String(progress.minutes || 0).padStart(2, '0')}m ${String(progress.seconds || 0).padStart(2, '0')}s. This will stop your timer and finalize today's attendance.`
+                : 'Are you sure you want to pause your work day? Your active timer will stop counting until you click Resume, and paused duration will be recorded as break time.'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="pt-4 flex flex-col sm:flex-row gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading}
+              onClick={() => setConfirmAction(null)}
+              className="w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={confirmAction === 'end' ? 'destructive' : 'default'}
+              disabled={loading}
+              onClick={async () => {
+                const action = confirmAction;
+                setConfirmAction(null);
+                if (action === 'pause') {
+                  await pauseWorkDay();
+                } else if (action === 'end') {
+                  await endWorkDay();
+                }
+              }}
+              className="w-full sm:w-auto font-semibold"
+            >
+              {confirmAction === 'end' ? 'Yes, End Day' : 'Yes, Pause'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* End-Day Validation / Blocking Alert Dialog */}
       <Dialog open={!!endDayAlert} onOpenChange={(open) => !open && setEndDayAlert(null)}>
