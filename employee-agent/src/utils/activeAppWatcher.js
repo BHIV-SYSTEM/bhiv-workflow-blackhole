@@ -5,6 +5,7 @@ class ActiveAppWatcher {
   constructor() {
     this.currentApp = 'Desktop';
     this.currentTitle = '';
+    this.openWindowTitles = [];
     this.process = null;
   }
 
@@ -38,7 +39,9 @@ while ($true) {
     [WinUtils]::GetWindowText($h, $sb, 256) | Out-Null
     $app = if ($proc) { $proc.ProcessName } else { "Desktop" }
     $title = $sb.ToString()
-    Write-Output "APP:$app|$title"
+    $titles = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle } | Select-Object -Unique | ConvertTo-Json -Compress)
+    if (-not $titles -or $titles -eq 'null') { $titles = '[]' }
+    Write-Output "APP:$app|$title|$titles"
   } catch {}
   Start-Sleep -Milliseconds 1500
 }
@@ -62,6 +65,13 @@ while ($true) {
             const parts = trimmed.substring(4).split('|');
             let appName = parts[0] ? parts[0].trim() : 'Desktop';
             const title = parts[1] ? parts[1].trim() : '';
+            try {
+              const titlesJson = parts.slice(2).join('|');
+              const titles = JSON.parse(titlesJson || '[]');
+              this.openWindowTitles = Array.isArray(titles) ? titles : [String(titles)];
+            } catch {
+              this.openWindowTitles = [];
+            }
 
             // Clean up common Windows process names for friendly display
             if (appName.toLowerCase() === 'code') appName = 'VS Code';
@@ -94,6 +104,10 @@ while ($true) {
 
   getCurrentTitle() {
     return this.currentTitle;
+  }
+
+  getOpenWindowTitles() {
+    return this.openWindowTitles.slice();
   }
 
   stop() {

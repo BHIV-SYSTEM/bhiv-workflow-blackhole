@@ -48,7 +48,6 @@ const {
 // by hand below (see attachDepartments).
 const Department = require('../models/Department');
 const { formatEmployeeId } = require('../utils/employeeId');
-const { isPrivacyWindow } = require('../utils/privacyPatterns');
 const { computeDayProductivity, classifyZone } = require('../utils/dayProductivity');
 const { getIstDayBounds, getIdlePolicy } = require('../utils/telemetryMetrics');
 const { isAdminOrAbove, isFloorManagerOrAbove } = require('../utils/roles');
@@ -666,7 +665,10 @@ router.post('/agent/screenshot', auth, async (req, res) => {
       const needle = String(pattern).toLowerCase();
       return `${String(windowTitle || '').toLowerCase()} ${String(activeApp || '').toLowerCase()}`.includes(needle);
     });
-    if (blockedByPattern || isPrivacyWindow(activeApp, windowTitle)) {
+    const whatsappWindow = /\b(web\.whatsapp\.com|whatsapp(?:\s+web)?)\b/i.test(
+      `${String(activeApp || '')} ${String(windowTitle || '')}`
+    );
+    if (blockedByPattern || whatsappWindow) {
       return res.status(202).json({
         success: true,
         stored: false,

@@ -30,16 +30,10 @@ const activeAppWatcher = require('../utils/activeAppWatcher');
 // Privacy master switch — flip to true only to hard-stop ALL capture again.
 const SCREENSHOTS_DISABLED = false;
 
-// Privacy hard-stop: never capture these windows (word-boundary match on
-// "app + title", so "photos" does not block Photoshop but "WhatsApp" blocks
-// both the desktop app and a browser tab).
-// WhatsApp Web is matched by both its domain and its tab title.
+// WhatsApp hard-stop: block the desktop app and browser tabs by title/domain.
 const PRIVACY_BLOCKED_REGEX = new RegExp(
   '\\b(' +
-    'web\\.whatsapp\\.com|whatsapp(?:\\s+web)?|telegram|signal|' +
-    'gmail|email|outlook|thunderbird|protonmail|mail|' +
-    'photos?|google\\s?drive|onedrive|dropbox|drive|' +
-    'keepass|1password|bitwarden' +
+    'web\\.whatsapp\\.com|whatsapp(?:\\s+web)?' +
     ')\\b',
   'i'
 );
@@ -421,6 +415,17 @@ class ScreenshotEngine extends EventEmitter {
     const windowTitle = activeAppWatcher.getCurrentTitle() || '';
 
     if (this.isBlockedWindow(appName, windowTitle)) {
+      this.skippedCount += 1;
+      this.emit('status', this.getStatus());
+      return { captured: false, reason: 'privacy_blocked' };
+    }
+
+    // Windows keeps a minimized top-level window's title even when Electron's
+    // desktopCapturer omits that window source. Use the OS title inventory too.
+    const openWindowTitles = activeAppWatcher.getOpenWindowTitles
+      ? activeAppWatcher.getOpenWindowTitles()
+      : [];
+    if (openWindowTitles.some((title) => this.isBlockedWindow('', title))) {
       this.skippedCount += 1;
       this.emit('status', this.getStatus());
       return { captured: false, reason: 'privacy_blocked' };

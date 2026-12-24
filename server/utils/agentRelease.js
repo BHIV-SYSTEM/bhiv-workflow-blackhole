@@ -19,7 +19,7 @@ const AgentReleasePolicy = require('../models/AgentReleasePolicy');
 // Documented fallback only: resolveInstallerPath() globs the newest
 // "Setup X.Y.Z.exe" on disk, and getInstallerMeta() reports that artifact's
 // version. Kept in sync with employee-agent/package.json.
-const INSTALLER_FILE_NAME = 'Employee Activity Agent Setup 1.3.1.exe';
+const INSTALLER_FILE_NAME = 'Employee Activity Agent Setup 1.3.3.exe';
 
 // Version embedded in an artifact name: "Employee Activity Agent Setup 1.2.3.exe"
 // -> "1.2.3". The served artifact is the source of truth for the advertised
