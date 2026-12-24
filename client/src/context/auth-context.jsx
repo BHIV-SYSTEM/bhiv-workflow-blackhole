@@ -8,7 +8,7 @@ import { initPranaCore, getPacketBuilder } from "../lib/prana-core/prana_packet_
 import { getSignalCapture } from "../lib/prana-core/signals";
 import { getStateEngine } from "../lib/prana-core/prana_state_engine";
 import monitoringService from "../services/monitoring-service";
-import { getAuthToken } from "../lib/api";
+import { getAuthToken, syncUserStorageForMitra, clearMitraUserStorage } from "../lib/api";
 import { normalizeRole, ROLES } from "../lib/roles";
 
 // Determine API URL with fallback logic
@@ -154,6 +154,7 @@ export const AuthProvider = ({ children }) => {
             setPraveshBlocked(null);
             localStorage.setItem("WorkflowToken", data.access_token);
             localStorage.setItem("WorkflowUser", JSON.stringify(data.user));
+            syncUserStorageForMitra(data.user);
             setUser(data.user);
             startMonitoring(data.user);
             setLoading(false);
@@ -175,6 +176,7 @@ export const AuthProvider = ({ children }) => {
             };
             localStorage.removeItem("WorkflowToken");
             localStorage.removeItem("WorkflowUser");
+            clearMitraUserStorage();
             setUser(null);
             setPraveshBlocked(blockedInfo);
             try {
@@ -198,6 +200,7 @@ export const AuthProvider = ({ children }) => {
         try {
           const parsedUser = JSON.parse(storedUser);
           if (!cancelled) {
+            syncUserStorageForMitra(parsedUser);
             setUser(parsedUser);
             startMonitoring(parsedUser);
           }
@@ -227,6 +230,7 @@ export const AuthProvider = ({ children }) => {
   
       localStorage.setItem("WorkflowToken", token);
       localStorage.setItem("WorkflowUser", JSON.stringify(user));
+      syncUserStorageForMitra(user);
       setUser(user);
       startMonitoring(user);
   
@@ -265,6 +269,7 @@ export const AuthProvider = ({ children }) => {
       console.log("user after login", user);
       localStorage.setItem("WorkflowToken", token);
       localStorage.setItem("WorkflowUser", JSON.stringify(user));
+      syncUserStorageForMitra(user);
 
       setUser(user);
       startMonitoring(user);
@@ -317,6 +322,7 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
     localStorage.removeItem("WorkflowToken");
     localStorage.removeItem("WorkflowUser");
+    clearMitraUserStorage();
     navigate("/login");
     toast({
       title: "Logged out",

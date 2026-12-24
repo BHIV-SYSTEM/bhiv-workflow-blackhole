@@ -56,8 +56,34 @@ function undefinedJsxGuard() {
   }
 }
 
+function mitraCompanionHtmlPlugin() {
+  let isServe = false
+
+  return {
+    name: 'mitra-companion-html',
+    configResolved(config) {
+      isServe = config.command === 'serve'
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        if (!isServe) return html
+        return html
+          .replace(
+            'https://mitra.blackholeinfiverse.com/styles/mitra-companion.css',
+            '/mitra-cdn/styles/mitra-companion.css'
+          )
+          .replace(
+            'https://mitra.blackholeinfiverse.com/src/mitra-companion.js',
+            '/mitra-cdn/src/mitra-companion.js'
+          )
+      },
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [undefinedJsxGuard(), react(), tailwindcss(), VitePWA({
+  plugins: [mitraCompanionHtmlPlugin(), undefinedJsxGuard(), react(), tailwindcss(), VitePWA({
     registerType: 'autoUpdate',
     includeAssets: ['favicon.ico', 'favicon-16x16.png', 'favicon-32x32.png', 'apple-touch-icon.png', 'icon-192x192.png', 'icon-512x512.png'],
     workbox: {
@@ -100,6 +126,11 @@ export default defineConfig({
       '/socket.io': {
         target: 'http://localhost:5000',
         ws: true,
+      },
+      '/mitra-cdn': {
+        target: 'https://mitra.blackholeinfiverse.com',
+        changeOrigin: true,
+        rewrite: (reqPath) => reqPath.replace(/^\/mitra-cdn/, ''),
       },
     },
   },

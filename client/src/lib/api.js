@@ -30,18 +30,52 @@ if (import.meta.env.VITE_API_URL) {
 console.log('✅ Final API_URL:', API_URL);
 export { API_URL };
 
-// Single source of truth for the bearer token. Login stores "WorkflowToken";
-// the legacy auth callback stores "token". Reading only one of them made some
-// monitoring tabs send "Bearer null" and fail with 401.
+// Single source of truth for the Workflow bearer token ("WorkflowToken").
+// Note: We intentionally do NOT read or overwrite localStorage "token" / "authToken"
+// so embedded MITRA Companion can manage its own ecosystem JWT independently.
 export function getAuthToken() {
   try {
-    return (
-      localStorage.getItem('WorkflowToken') ||
-      localStorage.getItem('token') ||
-      ''
-    );
-  } catch (e) {
+    return localStorage.getItem('WorkflowToken') || '';
+  } catch {
     return '';
+  }
+}
+
+export function syncUserStorageForMitra(userObj) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!userObj) {
+      localStorage.removeItem('user');
+      localStorage.removeItem('mitra_user_email');
+      localStorage.removeItem('mitra_user_name');
+      return;
+    }
+    const id = String(userObj.id || userObj._id || userObj.user_id || '').trim();
+    const email = String(userObj.email || '').trim().toLowerCase();
+    const name = String(userObj.name || '').trim();
+    if (id || email) {
+      localStorage.setItem('user', JSON.stringify({ id, email, name }));
+      if (email) localStorage.setItem('mitra_user_email', email);
+      if (name) localStorage.setItem('mitra_user_name', name);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+export function clearMitraUserStorage() {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem('user');
+    localStorage.removeItem('mitra_user');
+    localStorage.removeItem('mitra_user_email');
+    localStorage.removeItem('mitra_user_name');
+    localStorage.removeItem('token');
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('jwt');
+    localStorage.removeItem('mitra_auth_token');
+  } catch {
+    // Ignore storage access errors
   }
 }
 
@@ -103,6 +137,7 @@ async function fetchAPI(endpoint, options = {}) {
     if (response.status === 401) {
       localStorage.removeItem("WorkflowToken");
       localStorage.removeItem("WorkflowUser");
+      clearMitraUserStorage();
       throw makeApiError("Unauthorized: Please log in again", 401, { error: "Unauthorized: Please log in again", code: "UNAUTHORIZED" });
     }
 

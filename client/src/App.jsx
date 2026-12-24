@@ -9,6 +9,7 @@ import { AuthProvider, useAuth } from "./context/auth-context";
 import { BranchProvider } from "./context/branch-context";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { DashboardLayout } from "./layouts/DashboardLayout";
+import { MitraContextSync } from "./components/MitraContextSync";
 import { DashboardProvider } from "./context/DashboardContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import axios from "axios";
@@ -553,6 +554,7 @@ function AppContent() {
               </Route>
               </Routes>
             </Suspense>
+            <MitraContextSync />
             <Toaster />
           </DashboardProvider>
         </SidebarProvider>

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/context/auth-context';
+import { syncUserStorageForMitra } from '@/lib/api';
 import { Loader2 } from 'lucide-react';
 
 export default function AuthCallback() {
@@ -23,9 +24,10 @@ export default function AuthCallback() {
       try {
         const user = JSON.parse(decodeURIComponent(userParam));
         
-        // Store in localStorage
-        localStorage.setItem('token', token);
-        localStorage.setItem('user', JSON.stringify(user));
+        // Store in WorkflowToken / WorkflowUser and sync { id, email, name } under "user" for MITRA
+        localStorage.setItem('WorkflowToken', token);
+        localStorage.setItem('WorkflowUser', JSON.stringify(user));
+        syncUserStorageForMitra(user);
         
         // Update auth context if available
         if (setUser) {

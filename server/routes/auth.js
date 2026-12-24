@@ -483,9 +483,13 @@ router.post("/register", authMiddleware, adminAuth, async (req, res) => {
       : (newUser.employeeId && newUser.employeeId !== "N/A" ? newUser.employeeId : null);
     const resolvedEmpId = (newUser.employeeId && newUser.employeeId !== "N/A" ? newUser.employeeId : null) || resolvedCanonical;
 
-    // JWT payload
+    const newUserId = String(newUser._id || newUser.id)
+
+    // JWT payload (standardized with sub, user_id, email, name for MITRA integration)
     const payload = {
-      id: newUser.id,
+      sub: newUserId,
+      user_id: newUserId,
+      id: newUserId,
       name: newUser.name,
       email: newUser.email,
       role: newUser.role,
@@ -497,8 +501,9 @@ router.post("/register", authMiddleware, adminAuth, async (req, res) => {
       organization: newUser.organization || "BHIV",
     }
 
-    // Generate JWT token
+    // Generate JWT token (HS256)
     const token = jwt.sign(payload, process.env.JWT_SECRET || "jwtSecret", {
+      algorithm: "HS256",
       expiresIn: "180d",
     })
 
@@ -574,9 +579,13 @@ router.post("/login", async (req, res) => {
     const resolvedCanonical = (user.canonicalEmployeeId && user.canonicalEmployeeId !== "N/A" ? user.canonicalEmployeeId : null) || fallbackFormatted;
     const resolvedEmpId = (user.employeeId && user.employeeId !== "N/A" ? user.employeeId : null) || resolvedCanonical;
 
-    // Create JWT payload
+    const loginUserId = String(user._id || user.id)
+
+    // Create JWT payload (standardized with sub, user_id, email, name for MITRA integration)
     const payload = {
-      id: user.id,
+      sub: loginUserId,
+      user_id: loginUserId,
+      id: loginUserId,
       name: user.name,
       email: user.email,
       role: user.role,
@@ -588,8 +597,9 @@ router.post("/login", async (req, res) => {
       organization: user.organization || 'BHIV',
     }
 
-    // Generate JWT token
+    // Generate JWT token (HS256)
     const token = jwt.sign(payload, process.env.JWT_SECRET || "jwtSecret", {
+      algorithm: "HS256",
       expiresIn: "180d",
     })
 

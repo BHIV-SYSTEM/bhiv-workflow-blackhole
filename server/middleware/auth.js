@@ -27,7 +27,22 @@ module.exports = (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
+    const resolvedId =
+      decoded.id ||
+      decoded.user_id ||
+      decoded.sub ||
+      (decoded._id ? String(decoded._id) : undefined);
+    if (resolvedId) {
+      const normalizedId = String(resolvedId);
+      decoded.id = normalizedId;
+      decoded.user_id = normalizedId;
+      if (!decoded.sub) {
+        decoded.sub = normalizedId;
+      }
+    }
     req.user = decoded;
     next();
   } catch (error) {

@@ -144,9 +144,11 @@ router.post("/exchange", async (req, res) => {
   const resolvedOrg = existingUser.organization || "BHIV";
 
   // User already has an account on Niyantran: Open their EXACT existing account, role & tasks!
+  const userIdStr = String(existingUser._id);
   const payload = {
-    id: String(existingUser._id),
-    user_id: String(existingUser._id),
+    sub: userIdStr,
+    id: userIdStr,
+    user_id: userIdStr,
     name: existingUser.name,
     email: existingUser.email,
     role: existingUser.role, // Exact role from existing account (User, Manager, Admin, etc.)
@@ -163,6 +165,8 @@ router.post("/exchange", async (req, res) => {
 
   const token = jwt.sign(
     {
+      sub: payload.sub,
+      user_id: payload.user_id,
       id: payload.id,
       name: payload.name,
       email: payload.email,
@@ -177,7 +181,7 @@ router.post("/exchange", async (req, res) => {
       is_guest: payload.is_guest,
     },
     process.env.JWT_SECRET,
-    { expiresIn: "180d" }
+    { algorithm: "HS256", expiresIn: "180d" }
   );
 
   return res.json({

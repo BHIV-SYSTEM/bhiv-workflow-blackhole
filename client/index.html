@@ -27,10 +27,45 @@
         }
       })();
     </script>
+    <!-- MITRA Champion Floating Companion Orb -->
+    <style>
+      mitra-companion {
+        display: block;
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 999999;
+      }
+    </style>
+    <script>
+      try {
+        const raw = localStorage.getItem('mitra_context_store');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed.dockMode = 'floating';
+          parsed.position = null;
+          parsed.windowState = 'minimized';
+          localStorage.setItem('mitra_context_store', JSON.stringify(parsed));
+        } else {
+          localStorage.setItem(
+            'mitra_context_store',
+            JSON.stringify({ dockMode: 'floating', position: null, windowState: 'minimized' })
+          );
+        }
+      } catch (_) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <script src="/ems-signal-collector.js"></script>
-        <script type="module" src="/src/main.jsx"></script>
+    <script type="module" src="/src/main.jsx"></script>
+    <mitra-companion
+      id="workflow-mitra-companion"
+      host-app="workflow"
+      api-base-url="https://mitra.blackholeinfiverse.com"
+      stylesheet-path="https://mitra.blackholeinfiverse.com/styles/mitra-companion.css?v=v61"
+      style="display: block; position: fixed; inset: 0; pointer-events: none; z-index: 999999;"
+    ></mitra-companion>
+    <script type="module" src="https://mitra.blackholeinfiverse.com/src/mitra-companion.js?v=v61"></script>
   </body>
 </html>

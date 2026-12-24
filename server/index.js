@@ -201,6 +201,7 @@ const taskIngestionRoutes = require('./routes/taskIngestion'); // Automated engi
 const setuConvergenceRoutes = require('./routes/setuConvergence'); // SETU EOS Constitutional Convergence Core
 const group2ContextRoutes = require('./routes/group2Context'); // Group 2 Science Context & SANSKAR layer
 const knowledgeAdminRoutes = require('./routes/knowledgeAdmin'); // Knowledge Administration routes
+const workflowActivityRoutes = require('./routes/workflowActivity'); // User-isolated MITRA workflow activity & issue routes
 const { startAttendancePersistenceCron, syncExistingAttendance } = require('./services/attendanceCronJobs'); // Attendance persistence cron
 const { router: trinetraRouter, startTrinetraScheduler } = require('./routes/trinetra'); // TRINETRA AI layer
 // Middleware imports
@@ -226,6 +227,7 @@ const buildOriginAllowlist = () => {
     "niyantran.blackholeinfiverse.com",
     "blackhole-workflow.vercel.app",
     "niyantrankendra.blackholeinfiverse.com",
+    "mitra.blackholeinfiverse.com",
   ]);
   const httpHostsWithPort = new Set([
     "localhost:5173",
@@ -332,6 +334,10 @@ const corsOptions = {
     "x-client-timestamp",
     "X-Pravesh-Token",
     "x-pravesh-token",
+    "X-Mitra-Service-Key",
+    "x-mitra-service-key",
+    "X-User-Email",
+    "x-user-email",
   ],
   optionsSuccessStatus: 204,
 };
@@ -356,7 +362,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Origin, X-Requested-With, Content-Type, Accept, x-auth-token, Authorization, X-Branch, x-branch, X-Execution-Id, x-execution-id, X-Trace-Id, x-trace-id, X-Execution-Key, x-execution-key, X-Tenant-Id, x-tenant-id, X-Governance-Route, x-governance-route, X-Governance-Policy, x-governance-policy, X-Governance-Authority, x-governance-authority, X-Governance-Signature, x-governance-signature, X-Pravesh-Token, x-pravesh-token"
+      "Origin, X-Requested-With, Content-Type, Accept, x-auth-token, Authorization, X-Branch, x-branch, X-Execution-Id, x-execution-id, X-Trace-Id, x-trace-id, X-Execution-Key, x-execution-key, X-Tenant-Id, x-tenant-id, X-Governance-Route, x-governance-route, X-Governance-Policy, x-governance-policy, X-Governance-Authority, x-governance-authority, X-Governance-Signature, x-governance-signature, X-Pravesh-Token, x-pravesh-token, X-Mitra-Service-Key, x-mitra-service-key, X-User-Email, x-user-email"
     );
   }
   next();
@@ -644,6 +650,7 @@ app.use('/api/tasks/ingest', taskIngestionRoutes); // Automated engineering task
 app.use('/api/setu/convergence', setuConvergenceRoutes); // SETU EOS Constitutional Convergence Core
 app.use('/api/group2/context', group2ContextRoutes); // Group 2 Science Context & SANSKAR layer
 app.use('/api/knowledge', knowledgeAdminRoutes); // Knowledge Administration
+app.use('/api/workflow', workflowActivityRoutes); // User-isolated MITRA workflow activity & issue queries
 
 // app.use('/api/new/ai',aiRoutePy)
 
