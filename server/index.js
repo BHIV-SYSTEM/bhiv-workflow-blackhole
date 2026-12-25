@@ -202,6 +202,7 @@ const setuConvergenceRoutes = require('./routes/setuConvergence'); // SETU EOS C
 const group2ContextRoutes = require('./routes/group2Context'); // Group 2 Science Context & SANSKAR layer
 const knowledgeAdminRoutes = require('./routes/knowledgeAdmin'); // Knowledge Administration routes
 const workflowActivityRoutes = require('./routes/workflowActivity'); // User-isolated MITRA workflow activity & issue routes
+const hackaverseProjectsRoutes = require('./routes/hackaverseProjects'); // Read-only HackaVerse project register bridge
 const { startAttendancePersistenceCron, syncExistingAttendance } = require('./services/attendanceCronJobs'); // Attendance persistence cron
 const { router: trinetraRouter, startTrinetraScheduler } = require('./routes/trinetra'); // TRINETRA AI layer
 // Middleware imports
@@ -643,6 +644,7 @@ app.use('/api/new-salary', newSalaryRoutes); // New salary management system
 app.use('/api/geolocation', require('./routes/geolocation')); // Hybrid geolocation endpoints (WiFi, IP, GPS, manual)
 app.use('/api/branches', branchRoutes); // Branch management routes
 app.use('/api/projects', projectRoutes); // Project management routes
+app.use('/api/hackaverse', hackaverseProjectsRoutes); // HackaVerse project register bridge (admin panel)
 app.use('/api/tester', testerRoutes); // Tester routes
 app.use('/api/tantra', tantraExecutionRoutes); // Deterministic execution participation
 app.use('/api/integration', require('./routes/integrationHealth')); // TANTRA ecosystem integration health

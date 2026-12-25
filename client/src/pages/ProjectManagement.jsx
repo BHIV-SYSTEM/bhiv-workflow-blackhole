@@ -51,6 +51,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar"
 import { Checkbox } from "../components/ui/checkbox"
 import { ScrollArea } from "../components/ui/scroll-area"
+import HackaverseProjectsPanel from "../components/HackaverseProjectsPanel"
 
 const statusOptions = [
   { value: "Planning", label: "Planning", color: "bg-gray-100 text-gray-700" },
@@ -585,6 +586,9 @@ export default function ProjectManagement() {
           ))}
         </div>
       )}
+
+      {/* HackaVerse internal project register (read-only bridge) */}
+      <HackaverseProjectsPanel />
 
       {/* Create/Edit Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>

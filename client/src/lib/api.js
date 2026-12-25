@@ -791,6 +791,14 @@ const projects = {
     fetchAPI(`/projects/${id}/recalculate`, { method: "POST" }),
 };
 
+//-----------------------------------------------------
+// HackaVerse bridge API (Admin Panel -> HackaVerse project register)
+//-----------------------------------------------------
+const hackaverse = {
+  getStatus: () => fetchAPI("/hackaverse/status"),
+  getProjects: () => fetchAPI("/hackaverse/projects"),
+};
+
 
 //-----------------------------------------------------
 // Generic HTTP Methods
@@ -897,6 +905,7 @@ export const api = {
   procurement,
   branches,
   projects,
+  hackaverse,
   tester,
   trinetra,
   agent,
