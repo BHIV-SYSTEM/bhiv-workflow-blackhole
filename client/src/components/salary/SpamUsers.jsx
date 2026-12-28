@@ -290,7 +290,7 @@ const SpamUsers = () => {
                     <div className="text-right">
                       <p className="text-sm text-muted-foreground">Total Spam Hours</p>
                       <p className="text-2xl font-bold text-orange-600">
-                        {spamUser.totalSpamHours.toFixed(2)} hrs
+                        {(Number(spamUser.totalSpamHours) || 0).toFixed(2)} hrs
                       </p>
                       <p className="text-xs text-muted-foreground mt-1">
                         {spamUser.totalSpamDays} days
@@ -342,7 +342,7 @@ const SpamUsers = () => {
                                 {formatTime(record.endDayTime)}
                               </TableCell>
                               <TableCell className="text-right font-semibold">
-                                {record.totalHoursWorked.toFixed(2)} hrs
+                                {(Number(record.totalHoursWorked) || 0).toFixed(2)} hrs
                               </TableCell>
                               <TableCell>
                                 {getStatusBadge(record.spamStatus)}

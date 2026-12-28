@@ -14,6 +14,11 @@ import { useToast } from '@/hooks/use-toast';
 import { sortBySurname } from '@/utils/nameSorting';
 import { priceEmployeeRange } from '@/lib/salaryMath';
 
+const toNumber = (value, fallback = 0) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 const ConfirmedSalary = ({ selectedUserId }) => {
   const [confirmedRecords, setConfirmedRecords] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -92,7 +97,7 @@ const ConfirmedSalary = ({ selectedUserId }) => {
           overtimeHours: selectedRecord.overtimeHours || 0
         };
         const priced = priceEmployeeRange(hours, 0, rate);
-        setEditSalary(priced.totalEarnings.toFixed(2));
+        setEditSalary(toNumber(priced.totalEarnings).toFixed(2));
       } else {
         setEditSalary('');
       }
@@ -165,7 +170,7 @@ const ConfirmedSalary = ({ selectedUserId }) => {
   const confirmedOnly = scopedRecords.filter((r) => r.isConfirmed !== false);
 
   const getTotalConfirmedSalary = () => {
-    return confirmedOnly.reduce((sum, record) => sum + (record.confirmedSalary || 0), 0);
+    return confirmedOnly.reduce((sum, record) => sum + toNumber(record.confirmedSalary), 0);
   };
 
   // Create bucket - move all confirmed salaries to history
@@ -358,14 +363,14 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                 <td class="text-center">${index + 1}</td>
                 <td>${record.user?.name || 'Unknown'}</td>
                 <td>${format(new Date(record.startDate), 'dd MMM')} - ${format(new Date(record.endDate), 'dd MMM yyyy')}</td>
-                <td class="text-right">${record.regularHours?.toFixed(2) || 0}</td>
-                <td class="text-right">${record.overtimeHours?.toFixed(2) || 0}</td>
-                <td class="text-right">${record.holidayHours || 0}</td>
-                <td class="text-right">${(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)}</td>
-                <td class="text-right">${record.totalCumulativeHours?.toFixed(2) || 0}</td>
-                <td class="text-right">₹${record.perHourRate || 0}</td>
-                <td class="text-right">₹${record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
-                <td class="text-right confirmed-amount">₹${record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
+                <td class="text-right">${toNumber(record.regularHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.overtimeHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.holidayHours)}</td>
+                <td class="text-right">${toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.totalCumulativeHours).toFixed(2)}</td>
+                <td class="text-right">₹${toNumber(record.perHourRate)}</td>
+                <td class="text-right">₹${toNumber(record.calculatedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                <td class="text-right confirmed-amount">₹${toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                 <td>${record.confirmedBy?.name || 'Admin'}</td>
               </tr>
             `).join('')}
@@ -519,27 +524,27 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right">{record.regularHours?.toFixed(2) || 0} hrs</TableCell>
-                    <TableCell className="text-right">{record.overtimeHours?.toFixed(2) || 0} hrs</TableCell>
-                    <TableCell className="text-right">{record.holidayHours || 0} hrs</TableCell>
+                    <TableCell className="text-right">{toNumber(record.regularHours).toFixed(2)} hrs</TableCell>
+                    <TableCell className="text-right">{toNumber(record.overtimeHours).toFixed(2)} hrs</TableCell>
+                    <TableCell className="text-right">{toNumber(record.holidayHours)} hrs</TableCell>
                     <TableCell className="text-right">
                       <span className="font-semibold text-teal-600 dark:text-teal-400">
-                        {(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)} hrs
+                        {toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)} hrs
                       </span>
-                      {(record.idleDeductionHours || 0) > 0 && (
+                      {toNumber(record.idleDeductionHours) > 0 && (
                         <div className="text-[11px] text-rose-600 dark:text-rose-400">
-                          gross {record.grossWorkingHours?.toFixed(2)} · −{record.idleDeductionHours.toFixed(2)}h idle
+                          gross {toNumber(record.grossWorkingHours ?? record.totalCumulativeHours).toFixed(2)} · −{toNumber(record.idleDeductionHours).toFixed(2)}h idle
                         </div>
                       )}
                     </TableCell>
-                    <TableCell className="text-right font-medium">{record.totalCumulativeHours?.toFixed(2) || 0} hrs</TableCell>
-                    <TableCell className="text-right">₹{record.perHourRate || '-'}</TableCell>
+                    <TableCell className="text-right font-medium">{toNumber(record.totalCumulativeHours).toFixed(2)} hrs</TableCell>
+                    <TableCell className="text-right">₹{toNumber(record.perHourRate) || '-'}</TableCell>
                     <TableCell className="text-right">
                       <span className="text-muted-foreground">
-                        ₹{record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}
+                        ₹{toNumber(record.calculatedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </span>
                       <div className="text-xs text-muted-foreground">
-                        ({record.regularEarnings?.toFixed(0) || 0} reg + {record.overtimeEarnings?.toFixed(0) || 0} OT)
+                        ({toNumber(record.regularEarnings).toFixed(0)} reg + {toNumber(record.overtimeEarnings).toFixed(0)} OT)
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
@@ -550,7 +555,7 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                       ) : (
                         <>
                           <span className="font-bold text-green-600">
-                            ₹{record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            ₹{toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </span>
                           {record.confirmedSalary !== record.calculatedSalary && (
                             <Badge variant="outline" className="ml-2 text-xs">Adjusted</Badge>
@@ -610,19 +615,19 @@ const ConfirmedSalary = ({ selectedUserId }) => {
               <div className="grid grid-cols-4 gap-3 p-3 bg-muted/50 rounded-lg">
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">Regular Hrs</p>
-                  <p className="font-semibold">{selectedRecord?.regularHours?.toFixed(2) || 0}</p>
+                  <p className="font-semibold">{toNumber(selectedRecord?.regularHours).toFixed(2)}</p>
                 </div>
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">OT Hrs</p>
-                  <p className="font-semibold">{selectedRecord?.overtimeHours?.toFixed(2) || 0}</p>
+                  <p className="font-semibold">{toNumber(selectedRecord?.overtimeHours).toFixed(2)}</p>
                 </div>
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">Holiday Hrs</p>
-                  <p className="font-semibold">{selectedRecord?.holidayHours || 0}</p>
+                  <p className="font-semibold">{toNumber(selectedRecord?.holidayHours)}</p>
                 </div>
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">Total Hrs</p>
-                  <p className="font-semibold text-primary">{selectedRecord?.totalCumulativeHours?.toFixed(2) || 0}</p>
+                  <p className="font-semibold text-primary">{toNumber(selectedRecord?.totalCumulativeHours).toFixed(2)}</p>
                 </div>
               </div>
 
@@ -630,11 +635,11 @@ const ConfirmedSalary = ({ selectedUserId }) => {
               <div className="grid grid-cols-2 gap-3 p-3 bg-orange-500/10 border border-orange-500/20 rounded-lg">
                 <div>
                   <p className="text-xs text-muted-foreground">Regular Rate</p>
-                  <p className="font-medium">₹{selectedRecord?.perHourRate || 0}/hr</p>
+                  <p className="font-medium">₹{toNumber(selectedRecord?.perHourRate)}/hr</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Overtime Rate (1.5×)</p>
-                  <p className="font-medium">₹{selectedRecord?.overtimeRate?.toFixed(2) || (selectedRecord?.perHourRate ? (selectedRecord.perHourRate * 1.5).toFixed(2) : '0')}/hr</p>
+                  <p className="font-medium">₹{toNumber(selectedRecord?.overtimeRate || toNumber(selectedRecord?.perHourRate) * 1.5).toFixed(2)}/hr</p>
                 </div>
               </div>
 
@@ -655,7 +660,7 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                   />
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Changing rate will recalculate using 8h/day regular + 1.5× OT: {selectedRecord?.regularHours?.toFixed(2) || 0} reg + {selectedRecord?.overtimeHours?.toFixed(2) || 0} OT @ ₹{editRate || 0} = ₹{editSalary || '0.00'}
+                  Changing rate will recalculate using 8h/day regular + 1.5× OT: {toNumber(selectedRecord?.regularHours).toFixed(2)} reg + {toNumber(selectedRecord?.overtimeHours).toFixed(2)} OT @ ₹{editRate || 0} = ₹{editSalary || '0.00'}
                 </p>
               </div>
 

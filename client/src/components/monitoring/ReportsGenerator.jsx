@@ -434,14 +434,14 @@ export function ReportsGenerator({
       const totalAlerts = reportData?.alertStats?.reduce((sum, s) => sum + (s.totalCount || 0), 0) || 0;
       const totalActiveSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.activeSeconds || 0), 0);
       const totalEffActiveSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.effectiveActiveSeconds ?? d.activeSeconds ?? 0), 0);
-      const totalCountedIdleSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.idleSeconds || 0), 0);
+      const totalIdleSec = (reportData?.dailyMetrics || []).reduce((sum, d) => sum + (d.idleSeconds || 0), 0);
       const fmtSec = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 
       const empIdFormatted = activeEmployee.employeeId || formatEmployeeId(activeEmployee.email) || 'N/A';
 
       csv += 'EXECUTIVE KPI SUMMARY\n';
-      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time (After 1h Grace),Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
-      csv += `"${empIdFormatted}","${empName}",${totalActivities},${avgScore}%,"${fmtSec(totalActiveSec)}","${fmtSec(totalEffActiveSec)}","${fmtSec(totalCountedIdleSec)}",${totalScreenshots},${flaggedScreenshots},${totalAlerts}\n\n`;
+      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time,Total Screenshots,Flagged Screenshots,Total Alerts Triggered\n';
+      csv += `"${empIdFormatted}","${empName}",${totalActivities},${avgScore}%,"${fmtSec(totalActiveSec)}","${fmtSec(totalEffActiveSec)}","${fmtSec(totalIdleSec)}",${totalScreenshots},${flaggedScreenshots},${totalAlerts}\n\n`;
 
       csv += 'DAILY PERFORMANCE BREAKDOWN\n';
       csv += 'Emp ID,Date,AIM,Blocker,Achievement,Total Activities,Productivity Score (%),Total Active Hours,Actual Working Hours (1h idle free),Idle Time,Total Keystrokes,Mouse Activity (%),Efficiency Rating\n';
@@ -1391,7 +1391,7 @@ export function ReportsGenerator({
                             (1h idle free)
                           </span>
                         </th>
-                        <th className="p-3.5 text-center">Idle Time (After 1h)</th>
+                        <th className="p-3.5 text-center">Idle Time</th>
                         <th className="p-3.5 text-center">Keystrokes</th>
                         <th className="p-3.5 text-center">Mouse Activity</th>
                         <th className="p-3.5 text-right">Efficiency Rating</th>
@@ -1756,7 +1756,7 @@ export function ReportsGenerator({
                               {hasMetrics ? (m.effectiveActiveHoursFormatted || m.activeHoursFormatted || `${m.activeHours}h`) : '-'}
                             </td>
 
-                            {/* 5b. Idle Time (after 1h daily grace) */}
+                            {/* 5b. Idle Time (canonical raw idle; 1h grace affects Actual Working Hours) */}
                             <td className={`p-3.5 text-center font-semibold whitespace-nowrap ${isLowTier ? 'text-red-100' : 'text-muted-foreground'}`}>
                               {(m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-'}
                             </td>

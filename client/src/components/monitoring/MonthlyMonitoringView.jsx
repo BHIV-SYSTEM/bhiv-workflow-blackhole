@@ -869,13 +869,13 @@ export function MonthlyMonitoringView({
 
             <Card className="p-4 bg-gradient-to-br from-amber-500/10 via-background to-background border-amber-500/30">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Idle (After 1h/day)</p>
+                <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">Idle Time</p>
                 <Clock3 className="h-4 w-4 text-amber-400" />
               </div>
               <h3 className="text-2xl font-extrabold mt-1 text-amber-500">
                 {empMonthlyData.employee?.totalIdleHours || activeEmployeeObj?.totalIdleHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Counted Month Idle</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Total Month Idle</p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-blue-500/10 via-background to-background border-blue-500/30">
@@ -1110,7 +1110,7 @@ export function MonthlyMonitoringView({
                       <th className="p-3.5">Status</th>
                       <th className="p-3.5">Total Active</th>
                       <th className="p-3.5">Effective Active</th>
-                      <th className="p-3.5">Idle (After 1h)</th>
+                      <th className="p-3.5">Idle Time</th>
                       <th className="p-3.5">Productivity</th>
                       <th className="p-3.5">Keystrokes</th>
                       <th className="p-3.5">Mouse Score</th>
@@ -1200,11 +1200,11 @@ export function MonthlyMonitoringView({
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-amber-500/5 to-background border-amber-500/20">
-              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Idle (After 1h/day)</p>
+              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Idle Time</p>
               <h3 className="text-xl font-bold mt-1 text-amber-600 dark:text-amber-400">
                 {teamMonthlyData.overallSummary.totalIdleHours || '0h 0m'}
               </h3>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Counted Team Idle</p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">Total Team Idle</p>
             </Card>
 
             <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
@@ -1347,7 +1347,7 @@ export function MonthlyMonitoringView({
                       <th className="p-4">Status</th>
                       <th className="p-4">Total Active Hours</th>
                       <th className="p-4">Effective Active Time</th>
-                      <th className="p-4">Idle (After 1h/day)</th>
+                      <th className="p-4">Idle Time</th>
                       <th className="p-4">Avg Productivity</th>
                       <th className="p-4">Total Keystrokes</th>
                       <th className="p-4">Mouse Score</th>

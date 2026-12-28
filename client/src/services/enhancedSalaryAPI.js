@@ -1,7 +1,8 @@
 import axios from 'axios';
-import { getAuthToken } from '@/lib/api';
+import { API_URL as BASE_API_URL, getAuthToken } from '@/lib/api';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
+// VITE_API_URL/BASE_API_URL already ends with /api in every environment
+const API_URL = (BASE_API_URL || 'http://localhost:5000/api').replace(/\/api\/?$/, '');
 
 const getAuthHeader = () => {
   const token = getAuthToken();

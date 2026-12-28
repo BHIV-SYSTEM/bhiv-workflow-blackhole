@@ -20,7 +20,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Badge } from '../components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { useAuth } from '../context/auth-context';
-import api, { getAuthToken } from '../lib/api';
+import { isFloorManagerOrAbove } from '../lib/roles';
+import api, { API_URL, getAuthToken } from '../lib/api';
 import { sortBySurname } from '../utils/nameSorting';
 
 const IndividualSalaryManagement = () => {
@@ -40,7 +41,7 @@ const IndividualSalaryManagement = () => {
   const [loading, setLoading] = useState(false);
 
   // Check if user has admin access
-  const isAdmin = user?.role === 'Admin';
+  const isAdmin = isFloorManagerOrAbove(user);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -130,7 +131,7 @@ const IndividualSalaryManagement = () => {
       };
 
       // Create or update salary
-      const response = await fetch(`${import.meta.env.VITE_API_URL}/api/salary`, {
+      const response = await fetch(`${API_URL}/salary`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

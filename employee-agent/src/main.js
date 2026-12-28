@@ -166,6 +166,7 @@ let activityTracker = null;
 let attendancePoller = null;
 let agentHeartbeatTimer = null;
 let apiService = null;
+let reauthInFlight = false;
 
 function notifyAgentUpdateAvailable(state) {
   if (!state || !state.updateAvailable || !state.latestVersion) return;
@@ -469,6 +470,10 @@ ipcMain.handle('login', async (event, credentials) => {
       store.set('savedCredentials', credentials);
       apiService.setAuthToken(result.token);
       store.set('apiBaseUrl', apiService.getBaseUrl());
+      if (attendancePoller) {
+        attendancePoller.sessionInvalidNotified = false;
+        attendancePoller.lastRecoveryAttemptAt = 0;
+      }
       
       startAttendancePoller();
       startAgentHeartbeat();
@@ -517,6 +522,7 @@ ipcMain.handle('logout', async () => {
   appState.startTime = null;
   store.delete('authToken');
   store.delete('savedCredentials');
+  store.delete('apiBaseUrl');
   if (activityTracker) {
     activityTracker.clearPersistedTotals();
   }
@@ -1233,6 +1239,45 @@ function startAttendancePoller() {
         startTime: appState.startTime,
         endTime: appState.endTime
       });
+    });
+
+    // Poller probed the other known backends with the saved token and found
+    // the right deployment: persist it so future launches start there.
+    attendancePoller.on('backend-recovered', (data = {}) => {
+      const baseUrl = data.baseUrl || apiService.getBaseUrl();
+      if (baseUrl) store.set('apiBaseUrl', baseUrl);
+      console.log('✅ Agent backend recovered:', baseUrl);
+    });
+
+    // Token rejected by every reachable backend: re-login with saved
+    // credentials (which themselves probe all backends) instead of leaving
+    // the agent stuck polling with an expired token.
+    attendancePoller.on('session-invalid', async () => {
+      if (reauthInFlight) return;
+      const savedCredentials = store.get('savedCredentials');
+      if (!savedCredentials) return;
+      reauthInFlight = true;
+      try {
+        const result = await apiService.login(savedCredentials);
+        if (result.success) {
+          apiService.setAuthToken(result.token);
+          store.set('authToken', result.token);
+          store.set('user', result.user);
+          store.set('apiBaseUrl', apiService.getBaseUrl());
+          appState.user = result.user || appState.user;
+          if (attendancePoller) {
+            attendancePoller.sessionInvalidNotified = false;
+            attendancePoller.lastRecoveryAttemptAt = 0;
+          }
+          console.log('✅ Automatic re-login after session rejection succeeded:', apiService.getBaseUrl());
+        } else {
+          console.warn('Automatic re-login failed:', result.error);
+        }
+      } catch (error) {
+        console.warn('Automatic re-login error:', error.message);
+      } finally {
+        reauthInFlight = false;
+      }
     });
   }
   

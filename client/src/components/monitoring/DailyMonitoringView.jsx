@@ -245,15 +245,15 @@ const DailyMonitoringView = React.memo(function DailyMonitoringView({
           <h3 className="text-2xl font-bold mt-1 text-teal-600 dark:text-teal-400">
             {dailyData.teamMetrics.totalEffectiveActiveHours || dailyData.teamMetrics.totalActiveHours || '0h 0m'}
           </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">After Counted Idle</p>
+          <p className="text-xs text-muted-foreground mt-0.5">After 1h Idle Grace</p>
         </Card>
 
         <Card className="p-4 bg-gradient-to-br from-amber-500/5 to-background border-amber-500/20">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Idle (After 1h Grace)</p>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Idle Time</p>
           <h3 className="text-2xl font-bold mt-1 text-amber-600 dark:text-amber-400">
             {dailyData.teamMetrics.totalIdleTime || '0m'}
           </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Counted Idle</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Total Idle Time</p>
         </Card>
 
         <Card className="p-4 bg-gradient-to-br from-blue-500/5 to-background border-blue-500/20">
@@ -318,7 +318,7 @@ const DailyMonitoringView = React.memo(function DailyMonitoringView({
                   <th className="p-4">Employee</th>
                   <th className="p-4">Total Active Hours</th>
                   <th className="p-4">Effective Active Time</th>
-                  <th className="p-4">Idle (After 1h)</th>
+                  <th className="p-4">Idle Time</th>
                   <th className="p-4">Daily Progress</th>
                   <th className="p-4">Keystrokes</th>
                   <th className="p-4">Mouse Score</th>

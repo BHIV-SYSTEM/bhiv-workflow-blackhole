@@ -540,22 +540,28 @@ router.post("/register", authMiddleware, adminAuth, async (req, res) => {
 
 // Login route
 router.post("/login", async (req, res) => {
-  const { email, password } = req.body
+  const body = req.body || {}
+  const { email, password } = body
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : ""
 
   try {
-    if (!normalizedEmail) {
+    if (!normalizedEmail || typeof password !== "string" || password.length === 0) {
       return res.status(400).json({ error: "Invalid credentials" })
     }
 
-    // Find the user by email
-    const user = await User.findOne({ email: normalizedEmail })
+    // Find the user by email. Match case-insensitively and tolerate legacy
+    // records that stored surrounding whitespace or uppercase characters;
+    // the old exact-match query rejected those accounts even with the
+    // correct password.
+    const escapedEmail = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const emailPattern = new RegExp(`^\\s*${escapedEmail}\\s*$`, "i")
+    const user = await User.findOne({ email: { $regex: emailPattern } })
     if (!user) {
       return res.status(400).json({ error: "Invalid credentials" })
     }
 
     // Check if user has exited the company
-    if (user.stillExist === 0) {
+    if (user.stillExist === 0 || user.stillExist === "0") {
       return res.status(403).json({ 
         error: "Your account has been deactivated (marked as exited). Please contact HR/Administrator.",
         code: "ACCOUNT_DEACTIVATED" 
@@ -565,10 +571,10 @@ router.post("/login", async (req, res) => {
     // Check password: support bcrypt-hashed (legacy seeded users) and
     // plaintext (newly registered users) transparently.
     let passwordOk = false;
-    const stored = user.password || '';
-    if (stored.startsWith('$2a$') || stored.startsWith('$2b$') || stored.startsWith('$2y$')) {
+    const stored = typeof user.password === "string" ? user.password : "";
+    if (/^\$2[aby]\$/.test(stored)) {
       try { passwordOk = await bcrypt.compare(password, stored); } catch (e) { passwordOk = false; }
-    } else {
+    } else if (stored.length > 0) {
       passwordOk = (password === stored);
     }
     if (!passwordOk) {

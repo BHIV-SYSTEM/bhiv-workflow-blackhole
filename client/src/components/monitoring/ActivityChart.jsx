@@ -84,19 +84,26 @@ export function ActivityChart({ employee }) {
       });
 
       // One idle source for the whole chart: the server's canonical evaluator.
-      // Day loads carry it on the summary; range loads carry it per date.
-      const countedIdleByDate = response.data.countedIdleSecondsByDate || null;
-      const serverIdleSeconds = Number.isFinite(Number(response.data.summary?.countedIdleSeconds))
-        ? Number(response.data.summary.countedIdleSeconds)
-        : (countedIdleByDate
-          ? Object.values(countedIdleByDate).reduce((sum, value) => sum + (Number(value) || 0), 0)
+      // Display raw canonical idle (same as Live/Daily/Monthly View); day loads
+      // carry it on the summary, range loads carry it per date. Older payloads
+      // without the raw per-date map fall back to the counted map.
+      const rawIdleByDate = response.data.idleSecondsByDate
+        || response.data.countedIdleSecondsByDate
+        || null;
+      const summaryRawIdle = response.data.summary?.totalIdleSeconds
+        ?? response.data.summary?.rawIdleSeconds
+        ?? response.data.summary?.idleSeconds;
+      const serverIdleSeconds = Number.isFinite(Number(summaryRawIdle))
+        ? Number(summaryRawIdle)
+        : (rawIdleByDate
+          ? Object.values(rawIdleByDate).reduce((sum, value) => sum + (Number(value) || 0), 0)
           : null);
 
       const processedData = processActivityData(
         response.data.activities,
         response.data.summary?.dayProductivity?.hourly,
         response.data.dayScoresByDate,
-        countedIdleByDate
+        rawIdleByDate
       );
       setActivityData(processedData);
       
@@ -200,8 +207,8 @@ export function ActivityChart({ employee }) {
           productivity_score: canonicalByDate && Number.isFinite(canonicalByDate[data.dateKey])
             ? canonicalByDate[data.dateKey]
             : Math.round(data.productivity_score / data.count),
-          // Canonical per-day idle (post 1-hour grace) when the server sent it,
-          // so a bar here equals the Daily View row for the same date.
+          // Canonical per-day raw idle when the server sent it, so a bar here
+          // equals the Live/Daily View row for the same date.
           idle_duration: canonicalIdleByDate && Number.isFinite(Number(canonicalIdleByDate[data.dateKey]))
             ? Math.round(Number(canonicalIdleByDate[data.dateKey]) / 60)
             : Math.round(data.idle_duration / 60)

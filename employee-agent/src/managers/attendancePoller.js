@@ -16,10 +16,13 @@
 const EventEmitter = require('events');
 
 class AttendanceStatusPoller extends EventEmitter {
-  constructor(apiService) {
+  constructor(apiService, options = {}) {
     super();
     this.apiService = apiService;
     this.pollInterval = null;
+    this.recoveryIntervalMs = Math.max(5000, Number(options.recoveryIntervalMs) || 15000);
+    this.lastRecoveryAttemptAt = 0;
+    this.sessionInvalidNotified = false;
     this.currentStatus = {
       dayStarted: false,
       dayEndedToday: false,
@@ -76,8 +79,11 @@ class AttendanceStatusPoller extends EventEmitter {
       // Do not treat temporary network/API errors as an ended workday
       if (status.error) {
         console.warn('⚠️  Skipping attendance state transition due to transient poll error:', status.errorMessage || 'Network error');
+        await this.tryRecoverSession();
         return;
       }
+
+      this.sessionInvalidNotified = false;
       
       // Detect state changes
       const previouslyStarted = this.currentStatus.dayStarted;
@@ -171,6 +177,45 @@ class AttendanceStatusPoller extends EventEmitter {
     } catch (error) {
       console.error('❌ Polling error:', error.message);
       // Don't emit error - just log it and continue polling
+    }
+  }
+
+  /**
+   * Recover when the poll fails: probe the known backends with the current
+   * token. If another backend validates it, verifySession() switches
+   * apiService.baseURL and the next poll/heartbeat succeeds. If every reachable
+   * backend rejects the token, ask main to sign in again with saved
+   * credentials instead of polling a dead token forever.
+   */
+  async tryRecoverSession() {
+    if (!this.apiService || typeof this.apiService.verifySession !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastRecoveryAttemptAt < this.recoveryIntervalMs) return;
+    this.lastRecoveryAttemptAt = now;
+
+    try {
+      const session = await this.apiService.verifySession();
+      if (session.valid) {
+        console.log('✅ Backend connection recovered:', this.apiService.getBaseUrl());
+        this.sessionInvalidNotified = false;
+        this.emit('backend-recovered', {
+          baseUrl: this.apiService.getBaseUrl(),
+          switched: !!session.switched
+        });
+        return;
+      }
+      if (!session.network && !this.sessionInvalidNotified) {
+        this.sessionInvalidNotified = true;
+        console.warn('⚠️ Session rejected by backend:', session.error);
+        this.emit('session-invalid', {
+          error: session.error,
+          status: session.status,
+          baseUrl: session.baseUrl || this.apiService.getBaseUrl()
+        });
+      }
+    } catch (error) {
+      // Recovery is best-effort; keep polling.
+      console.warn('⚠️ Session recovery probe failed:', error.message);
     }
   }
 

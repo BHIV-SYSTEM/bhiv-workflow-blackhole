@@ -39,6 +39,7 @@ import { Badge } from '../components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { useAuth } from '../context/auth-context';
+import { isFloorManagerOrAbove } from '../lib/roles';
 import api from '../lib/api';
 
 const ModernSalaryDashboard = () => {
@@ -53,7 +54,7 @@ const ModernSalaryDashboard = () => {
   const [showSalaryAmounts, setShowSalaryAmounts] = useState(true);
 
   // Check if user has admin access
-  const isAdmin = user?.role === 'Admin';
+  const isAdmin = isFloorManagerOrAbove(user);
 
   useEffect(() => {
     if (isAdmin) {

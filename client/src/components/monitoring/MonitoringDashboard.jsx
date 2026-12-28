@@ -189,12 +189,13 @@ export function MonitoringDashboard({ employee, monitoringStatus, isActive = tru
         avgMouseActivity: summary.mouseActivity || 0,
         avgProductivityScore: summary.dayProductivity?.score ?? summary.productivityScore ?? 0,
         dayProductivity: summary.dayProductivity || null,
-        // Counted idle (post 1-hour grace) matches the Daily View headline;
-        // fall back to raw canonical idle on older payloads.
+        // Raw canonical idle matches the Live/Daily View headline; counted
+        // idle stays reserved for Effective Active Time.
         totalIdleTime: Math.round(
-          (Number.isFinite(Number(summary.countedIdleSeconds))
-            ? Number(summary.countedIdleSeconds)
-            : (Number(summary.totalIdleSeconds) || Number(summary.idleSeconds) || 0)) / 60
+          (Number(summary.totalIdleSeconds)
+            || Number(summary.rawIdleSeconds)
+            || Number(summary.idleSeconds)
+            || 0) / 60
         ),
         activeHours: Math.round(((summary.activeSeconds || 0) / 3600) * 100) / 100,
         totalActivities: summary.logCount || (activities?.length || 0)

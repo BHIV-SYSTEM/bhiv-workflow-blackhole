@@ -21,6 +21,11 @@ import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { sortBySurname } from '@/utils/nameSorting';
 
+const toNumber = (value, fallback = 0) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 const SalaryHistory = () => {
   const [buckets, setBuckets] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -100,7 +105,7 @@ const SalaryHistory = () => {
   };
 
   const getTotalSalary = () => {
-    return buckets.reduce((sum, bucket) => sum + (bucket.totalSalary || 0), 0);
+    return buckets.reduce((sum, bucket) => sum + toNumber(bucket.totalSalary), 0);
   };
 
   const getTotalEmployees = () => {
@@ -111,7 +116,7 @@ const SalaryHistory = () => {
   const handleDeleteBucket = async (e, bucket) => {
     e.stopPropagation(); // Prevent opening details dialog
     
-    if (!confirm(`Are you sure you want to delete this bucket?\n\nPeriod: ${format(new Date(bucket.startDate), 'dd MMM yyyy')} - ${format(new Date(bucket.endDate), 'dd MMM yyyy')}\nEmployees: ${bucket.employeeCount}\nTotal Salary: ₹${bucket.totalSalary?.toLocaleString('en-IN')}\n\nThis will permanently delete all salary records in this bucket.`)) {
+    if (!confirm(`Are you sure you want to delete this bucket?\n\nPeriod: ${format(new Date(bucket.startDate), 'dd MMM yyyy')} - ${format(new Date(bucket.endDate), 'dd MMM yyyy')}\nEmployees: ${bucket.employeeCount}\nTotal Salary: ₹${toNumber(bucket.totalSalary).toLocaleString('en-IN')}\n\nThis will permanently delete all salary records in this bucket.`)) {
       return;
     }
 
@@ -270,11 +275,11 @@ const SalaryHistory = () => {
           </div>
           <div class="summary-item">
             <div class="summary-label">Total Hours</div>
-            <div class="summary-value">${records.reduce((sum, r) => sum + (r.totalCumulativeHours || 0), 0).toFixed(2)}</div>
+            <div class="summary-value">${records.reduce((sum, r) => sum + toNumber(r.totalCumulativeHours), 0).toFixed(2)}</div>
           </div>
           <div class="summary-item">
             <div class="summary-label">Total Salary</div>
-            <div class="summary-value">₹${records.reduce((sum, r) => sum + (r.confirmedSalary || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+            <div class="summary-value">₹${records.reduce((sum, r) => sum + toNumber(r.confirmedSalary), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
         
@@ -299,20 +304,20 @@ const SalaryHistory = () => {
                 <td>${index + 1}</td>
                 <td>${record.user?.name || 'Unknown'}</td>
                 <td>${record.user?.department?.name || '-'}</td>
-                <td class="text-right">${(record.regularHours ?? 0).toFixed(2)}</td>
-                <td class="text-right">${(record.overtimeHours ?? 0).toFixed(2)}</td>
-                <td class="text-right">${(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)}</td>
-                <td class="text-right">${record.holidayHours || 0}</td>
-                <td class="text-right">${record.totalCumulativeHours?.toFixed(2) || 0}</td>
-                <td class="text-right">₹${record.perHourRate || 0}</td>
-                <td class="text-right confirmed-amount">₹${record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
+                <td class="text-right">${toNumber(record.regularHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.overtimeHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)}</td>
+                <td class="text-right">${toNumber(record.holidayHours)}</td>
+                <td class="text-right">${toNumber(record.totalCumulativeHours).toFixed(2)}</td>
+                <td class="text-right">₹${toNumber(record.perHourRate)}</td>
+                <td class="text-right confirmed-amount">₹${toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               </tr>
             `).join('')}
           </tbody>
           <tfoot>
             <tr style="background-color: #3b82f6; color: white; font-weight: bold;">
               <td colspan="9" class="text-right">Grand Total:</td>
-              <td class="text-right">₹${records.reduce((sum, r) => sum + (r.confirmedSalary || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+              <td class="text-right">₹${records.reduce((sum, r) => sum + toNumber(r.confirmedSalary), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
             </tr>
           </tfoot>
         </table>
@@ -439,7 +444,7 @@ const SalaryHistory = () => {
                                 {bucket.employeeCount} employees
                               </Badge>
                               <span className="text-sm text-muted-foreground">
-                                {bucket.totalHours?.toFixed(2)} total hours
+                                {toNumber(bucket.totalHours).toFixed(2)} total hours
                               </span>
                             </div>
                           </div>
@@ -448,7 +453,7 @@ const SalaryHistory = () => {
                           <div className="text-right">
                             <p className="text-sm text-muted-foreground">Total Salary</p>
                             <p className="text-xl font-bold text-green-600">
-                              ₹{bucket.totalSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              ₹{toNumber(bucket.totalSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                             </p>
                           </div>
                           <Button
@@ -490,13 +495,13 @@ const SalaryHistory = () => {
                               <div className="text-center">
                                 <p className="text-sm text-muted-foreground">Total Hours</p>
                                 <p className="text-xl font-bold">
-                                  {bucketDetails.reduce((sum, r) => sum + (r.totalCumulativeHours || 0), 0).toFixed(2)}
+                                  {bucketDetails.reduce((sum, r) => sum + toNumber(r.totalCumulativeHours), 0).toFixed(2)}
                                 </p>
                               </div>
                               <div className="text-center">
                                 <p className="text-sm text-muted-foreground">Total Salary</p>
                                 <p className="text-xl font-bold text-green-600">
-                                  ₹{bucketDetails.reduce((sum, r) => sum + (r.confirmedSalary || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                  ₹{bucketDetails.reduce((sum, r) => sum + toNumber(r.confirmedSalary), 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                                 </p>
                               </div>
                             </div>
@@ -570,24 +575,24 @@ const SalaryHistory = () => {
                                           <p className="text-xs text-muted-foreground">{record.user?.department?.name || '-'}</p>
                                         </div>
                                       </TableCell>
-                                      <TableCell className="text-right">{(record.regularHours ?? 0).toFixed(2)} hrs</TableCell>
-                                      <TableCell className="text-right">{(record.overtimeHours ?? 0).toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">{toNumber(record.regularHours).toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">{toNumber(record.overtimeHours).toFixed(2)} hrs</TableCell>
                                       <TableCell className="text-right">
                                         <span className="font-semibold text-teal-600 dark:text-teal-400">
-                                          {(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)} hrs
+                                          {toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)} hrs
                                         </span>
-                                        {(record.idleDeductionHours || 0) > 0 && (
+                                        {toNumber(record.idleDeductionHours) > 0 && (
                                           <div className="text-[11px] text-rose-600 dark:text-rose-400">
-                                            −{record.idleDeductionHours.toFixed(2)}h idle
+                                            −{toNumber(record.idleDeductionHours).toFixed(2)}h idle
                                           </div>
                                         )}
                                       </TableCell>
-                                      <TableCell className="text-right">{record.holidayHours || 0} hrs</TableCell>
-                                      <TableCell className="text-right font-medium">{record.totalCumulativeHours?.toFixed(2)} hrs</TableCell>
-                                      <TableCell className="text-right">₹{record.perHourRate}</TableCell>
+                                      <TableCell className="text-right">{toNumber(record.holidayHours)} hrs</TableCell>
+                                      <TableCell className="text-right font-medium">{toNumber(record.totalCumulativeHours).toFixed(2)} hrs</TableCell>
+                                      <TableCell className="text-right">₹{toNumber(record.perHourRate)}</TableCell>
                                       <TableCell className="text-right">
                                         <span className="font-bold text-green-600">
-                                          ₹{record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                          ₹{toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                                         </span>
                                       </TableCell>
                                     </TableRow>

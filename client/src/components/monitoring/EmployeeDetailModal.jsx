@@ -169,7 +169,11 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
       const summaryActiveSec = backendSummary?.activeSeconds ?? calculatedActiveSec;
       const summaryEffectiveActiveSec = backendSummary?.effectiveActiveSeconds ?? summaryActiveSec;
-      const summaryIdleSec = backendSummary?.countedIdleSeconds ?? backendSummary?.idleSeconds ?? Math.max(0, (backendSummary?.totalIdleSeconds ?? totalIdleSec) - 3600);
+      // Idle Time shows the canonical raw idle (same as Live/Monthly/Daily
+      // View); the 1-hour grace only reduces Effective Active Time.
+      const summaryRawIdleSec = backendSummary
+        ? (Number(backendSummary.rawIdleSeconds ?? backendSummary.totalIdleSeconds ?? backendSummary.idleSeconds) || 0)
+        : totalIdleSec;
       const finalActiveHours =
         backendSummary?.activeHours ??
         (backendSummary
@@ -183,10 +187,9 @@ export function EmployeeDetailModal({ employee, onClose }) {
           ? `${Math.floor(summaryEffectiveActiveSec / 3600)}h ${Math.floor((summaryEffectiveActiveSec % 3600) / 60)}m`
           : finalActiveHours);
       const finalIdleTime =
-        backendSummary?.idleTime ??
-        (backendSummary
-          ? `${Math.floor(summaryIdleSec / 60)}m`
-          : (logCount > 0 ? `${Math.floor(Math.max(0, totalIdleSec - 3600) / 60)}m` : '0m'));
+        backendSummary
+          ? `${Math.floor(summaryRawIdleSec / 60)}m`
+          : (logCount > 0 ? `${Math.floor(totalIdleSec / 60)}m` : '0m');
       const finalKeystrokes = Number(
         backendSummary?.totalKeystrokes ?? (logCount > 0 ? totalKeystrokes : 0)
       );
@@ -350,7 +353,7 @@ export function EmployeeDetailModal({ employee, onClose }) {
 
             <Card className="p-3 bg-zinc-900/60 border-zinc-800">
               <p className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-                <Clock3 className="h-3 w-3 text-amber-400" /> Idle (After 1h)
+                <Clock3 className="h-3 w-3 text-amber-400" /> Idle Time
               </p>
               <p className="font-extrabold text-base mt-1 text-white">{metrics.idleTime}</p>
             </Card>

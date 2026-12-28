@@ -11,11 +11,15 @@ import { format } from 'date-fns';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
+import { isFloorManagerOrAbove } from '@/lib/roles';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
 
 const HoursManagement = ({ selectedUserId }) => {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'Admin';
+  // The salary APIs require Floor Manager or above (see floorManagerOrAboveAuth
+  // on the server), and legacy accounts may store the role as lowercase
+  // "admin"; use the shared role helper instead of an exact 'Admin' match.
+  const isAdmin = isFloorManagerOrAbove(user);
   
   const [allUsersHours, setAllUsersHours] = useState([]);
   const [fromDate, setFromDate] = useState('');
@@ -232,7 +236,7 @@ const HoursManagement = ({ selectedUserId }) => {
         {!isAdmin ? (
           <div className="text-center py-8 text-muted-foreground">
             <p className="text-lg font-medium">Access Restricted</p>
-            <p className="text-sm">Only Administrators can view hours management.</p>
+            <p className="text-sm">Only Floor Managers and above can view hours management.</p>
           </div>
         ) : loading ? (
           <div className="text-center py-8 text-muted-foreground">
@@ -294,9 +298,9 @@ const HoursManagement = ({ selectedUserId }) => {
                     </TableCell>
                     <TableCell className="text-right font-semibold text-teal-600 dark:text-teal-400">
                       {(Number(user.actualHours) || 0).toFixed(2)} hrs
-                      {(user.idleDeductionHours || 0) > 0 && (
+                      {(Number(user.idleDeductionHours) || 0) > 0 && (
                         <div className="text-[11px] font-normal text-rose-600 dark:text-rose-400">
-                          −{user.idleDeductionHours.toFixed(2)}h idle
+                          −{(Number(user.idleDeductionHours) || 0).toFixed(2)}h idle
                         </div>
                       )}
                     </TableCell>

@@ -414,46 +414,15 @@ class ScreenshotEngine extends EventEmitter {
     const appName = activeAppWatcher.getCurrentApp() || 'Desktop';
     const windowTitle = activeAppWatcher.getCurrentTitle() || '';
 
+    // Only the foreground window decides whether this capture is private.
+    // A WhatsApp window that merely exists in the background/minimized must
+    // not stop every capture on the machine (that bug left employees with
+    // zero screenshots all day). Per-window captures are filtered individually
+    // in grabWindows() below.
     if (this.isBlockedWindow(appName, windowTitle)) {
       this.skippedCount += 1;
       this.emit('status', this.getStatus());
       return { captured: false, reason: 'privacy_blocked' };
-    }
-
-    // Windows keeps a minimized top-level window's title even when Electron's
-    // desktopCapturer omits that window source. Use the OS title inventory too.
-    const openWindowTitles = activeAppWatcher.getOpenWindowTitles
-      ? activeAppWatcher.getOpenWindowTitles()
-      : [];
-    if (openWindowTitles.some((title) => this.isBlockedWindow('', title))) {
-      this.skippedCount += 1;
-      this.emit('status', this.getStatus());
-      return { captured: false, reason: 'privacy_blocked' };
-    }
-
-    // Screen captures include background windows, so foreground app detection
-    // alone is not enough. Check all window titles first; if a private window
-    // is open (including a background or minimized WhatsApp window), skip the
-    // entire screen capture rather than risk including its contents.
-    try {
-      const windowSources = await desktopCapturer.getSources({
-        types: ['window'],
-        thumbnailSize: { width: 320, height: 200 },
-        fetchWindowIcons: false
-      });
-      const hasBlockedWindow = (windowSources || []).some((source) =>
-        this.isBlockedWindow('', source && source.name)
-      );
-      if (hasBlockedWindow) {
-        this.skippedCount += 1;
-        this.emit('status', this.getStatus());
-        return { captured: false, reason: 'privacy_blocked' };
-      }
-    } catch (error) {
-      // Fail closed: when window enumeration fails, do not risk a screen grab.
-      this.skippedCount += 1;
-      this.emit('status', this.getStatus());
-      return { captured: false, reason: 'privacy_check_unavailable' };
     }
 
     this.capturing = true;

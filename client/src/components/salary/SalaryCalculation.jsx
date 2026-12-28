@@ -16,11 +16,20 @@ import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/auth-context';
+import { isFloorManagerOrAbove } from '@/lib/roles';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
 import { priceEmployeeRange } from '@/lib/salaryMath';
 
+const toNumber = (value, fallback = 0) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, onStateChange }) => {
   const { user } = useAuth();
+  // Salary endpoints allow Floor Manager and above, including legacy
+  // lowercase "admin" accounts. Normalizing avoids an empty page for them.
+  const isAdmin = isFloorManagerOrAbove(user);
   
   // Use persisted state if available, otherwise use default values
   const [startDate, setStartDate] = useState(persistedState?.startDate || null);
@@ -61,7 +70,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
   // Fetch all users with their hours when date range changes
   useEffect(() => {
-    if (startDate && endDate && user?.role === 'Admin') {
+    if (startDate && endDate && isAdmin) {
       // Only fetch if we don't have data or dates changed
       if (usersData.length === 0 || 
           persistedState?.startDate?.getTime?.() !== startDate?.getTime?.() ||
@@ -70,7 +79,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, endDate, user?.role]);
+  }, [startDate, endDate, isAdmin]);
 
   // Calculate holiday hours when holidays change
   useEffect(() => {
@@ -87,7 +96,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
   // save, so the number in the table matches the number that gets confirmed.
   const pricedUsers = useMemo(
     () => usersData.map(userData => {
-      const perHourRate = parseFloat(userRates[userData.userId] || 0);
+      const perHourRate = toNumber(userRates[userData.userId]);
       const priced = priceEmployeeRange(userData, holidayHours, perHourRate);
 
       return {
@@ -106,7 +115,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
   // Employees with worked hours — only these take part in bulk calculate/confirm.
   const usersWithWorkingHours = useMemo(
-    () => pricedUsers.filter(u => Number.isFinite(u.cumulativeHours) && u.cumulativeHours > 0),
+    () => pricedUsers.filter(u => toNumber(u.cumulativeHours) > 0),
     [pricedUsers]
   );
   // Page-wide employee selection: the table and its status counts follow the
@@ -401,8 +410,8 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
     // Get users who have rates entered and have working hours
     const usersToConfirm = usersWithWorkingHours.filter(u => {
-      const rate = parseFloat(userRates[u.userId] || 0);
-      return rate > 0 && u.cumulativeHours > 0;
+      const rate = toNumber(userRates[u.userId]);
+      return rate > 0 && toNumber(u.cumulativeHours) > 0;
     });
 
     if (usersToConfirm.length === 0) {
@@ -420,7 +429,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
     try {
       for (const userData of usersToConfirm) {
-        const perHourRate = parseFloat(userRates[userData.userId]);
+        const perHourRate = toNumber(userRates[userData.userId]);
 
         // First save the calculation — the server returns the authoritative
         // amount, which is what must be confirmed. Confirming a figure worked
@@ -483,8 +492,8 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
   // Get count of users ready to confirm (have rate entered)
   const usersReadyToConfirm = usersWithWorkingHours.filter(u => {
-    const rate = parseFloat(userRates[u.userId] || 0);
-    return rate > 0 && u.cumulativeHours > 0;
+    const rate = toNumber(userRates[u.userId]);
+    return rate > 0 && toNumber(u.cumulativeHours) > 0;
   });
 
   return (
@@ -686,18 +695,18 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                             // Every figure in this row — Actual, Total and the
                             // salary — is derived from the SAME payable base,
                             // so the columns can never disagree with each other.
-                            const actualHours = Number.isFinite(userData.actualHours)
-                              ? userData.actualHours
-                              : (userData.cumulativeHours || 0);
+                            const actualHours = Number.isFinite(Number(userData.actualHours))
+                              ? Number(userData.actualHours)
+                              : toNumber(userData.cumulativeHours);
                             // The priced total follows the payable hours the
                             // server will save (payable + holidays); fall back
                             // to payable + holidays for payloads without it —
                             // never gross + holidays, which would show more
                             // hours than the salary was priced on.
-                            const totalHours = Number.isFinite(userData.totalCumulativeHours)
-                              ? userData.totalCumulativeHours
+                            const totalHours = Number.isFinite(Number(userData.totalCumulativeHours))
+                              ? Number(userData.totalCumulativeHours)
                               : actualHours + holidayHours;
-                            const salary = userData.calculatedSalary || 0;
+                            const salary = toNumber(userData.calculatedSalary);
                             const days = Array.isArray(userData.days) ? userData.days : [];
                             const isExpanded = expandedUserId === userData.userId;
 
@@ -746,10 +755,10 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                                   {userData.department || '-'}
                                 </TableCell>
                                 <TableCell className="text-right align-middle">
-                                  <div>{(userData.cumulativeHours || 0).toFixed(2)} hrs</div>
-                                  {(userData.overtimeHours || 0) > 0 && (
+                                  <div>{toNumber(userData.cumulativeHours).toFixed(2)} hrs</div>
+                                  {toNumber(userData.overtimeHours) > 0 && (
                                     <div className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                                      incl. {(userData.overtimeHours || 0).toFixed(2)} OT
+                                      incl. {toNumber(userData.overtimeHours).toFixed(2)} OT
                                     </div>
                                   )}
                                 </TableCell>
@@ -757,9 +766,9 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                                   <div className="font-semibold text-teal-600 dark:text-teal-400">
                                     {actualHours.toFixed(2)} hrs
                                   </div>
-                                  {(userData.idleDeductionHours || 0) > 0 && (
+                                  {toNumber(userData.idleDeductionHours) > 0 && (
                                     <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-                                      −{userData.idleDeductionHours.toFixed(2)}h after 1h idle free
+                                      −{toNumber(userData.idleDeductionHours).toFixed(2)}h after 1h idle free
                                     </div>
                                   )}
                                 </TableCell>
@@ -819,34 +828,39 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                                           <span className="text-right">Idle / Active</span>
                                         </div>
                                         {days.map((day) => {
-                                          const idleH = (day.idleMinutes || 0) / 60;
-                                          const activeH = (day.activeMinutes || 0) / 60;
-                                          const dayActual = Number.isFinite(day.actualHours) ? day.actualHours : (day.hours || 0);
+                                          const idleH = toNumber(day.idleMinutes) / 60;
+                                          const activeH = toNumber(day.activeMinutes) / 60;
+                                          const dayActual = Number.isFinite(Number(day.actualHours)) ? Number(day.actualHours) : toNumber(day.hours);
+                                          const dayHours = toNumber(day.hours);
+                                          const dayIdleDeduction = toNumber(day.idleDeductionHours);
+                                          const dayRegular = toNumber(day.regularHours);
+                                          const dayOvertime = toNumber(day.overtimeHours);
+                                          const dayCumulative = toNumber(day.cumulativeHours);
                                           return (
                                             <div
                                               key={day.date}
                                               className="grid grid-cols-7 gap-2 px-3 py-1.5 text-sm border-t border-border/40 odd:bg-background even:bg-muted/20"
                                             >
                                               <span>{day.date}</span>
-                                              <span className="text-right font-medium">{(day.hours || 0).toFixed(2)}</span>
+                                              <span className="text-right font-medium">{dayHours.toFixed(2)}</span>
                                               <span
                                                 className="text-right font-semibold text-teal-600 dark:text-teal-400"
-                                                title={(day.idleDeductionHours || 0) > 0
-                                                  ? `${day.countedIdleMinutes} idle min beyond the 1h free grace → −${day.idleDeductionHours}h`
+                                                title={dayIdleDeduction > 0
+                                                  ? `${toNumber(day.countedIdleMinutes)} idle min beyond the 1h free grace → −${dayIdleDeduction}h`
                                                   : 'After the daily 1-hour idle concession'}
                                               >
                                                 {dayActual.toFixed(2)}
-                                                {(day.idleDeductionHours || 0) > 0 && (
+                                                {dayIdleDeduction > 0 && (
                                                   <span className="ml-1 text-[10px] font-normal text-rose-600 dark:text-rose-400">
-                                                    −{day.idleDeductionHours.toFixed(2)}
+                                                    −{dayIdleDeduction.toFixed(2)}
                                                   </span>
                                                 )}
                                               </span>
-                                              <span className="text-right">{(day.regularHours || 0).toFixed(2)}</span>
-                                              <span className={`text-right ${(day.overtimeHours || 0) > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'}`}>
-                                                {(day.overtimeHours || 0) > 0 ? `+${(day.overtimeHours || 0).toFixed(2)}` : '0.00'}
+                                              <span className="text-right">{dayRegular.toFixed(2)}</span>
+                                              <span className={`text-right ${dayOvertime > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'}`}>
+                                                {dayOvertime > 0 ? `+${dayOvertime.toFixed(2)}` : '0.00'}
                                               </span>
-                                              <span className="text-right text-muted-foreground">{(day.cumulativeHours || 0).toFixed(2)}</span>
+                                              <span className="text-right text-muted-foreground">{dayCumulative.toFixed(2)}</span>
                                               <span className="text-right text-muted-foreground">
                                                 {idleH.toFixed(1)}h / {activeH.toFixed(1)}h
                                               </span>
@@ -855,17 +869,17 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                                         })}
                                         <div className="grid grid-cols-7 gap-2 px-3 py-2 bg-muted/60 text-sm font-semibold border-t border-border/60">
                                           <span>Total</span>
-                                          <span className="text-right">{(userData.cumulativeHours || 0).toFixed(2)}</span>
+                                          <span className="text-right">{toNumber(userData.cumulativeHours).toFixed(2)}</span>
                                           <span className="text-right text-teal-600 dark:text-teal-400">{actualHours.toFixed(2)}</span>
                                           <span className="text-right">
-                                            {(userData.regularHours || 0).toFixed(2)}
+                                            {toNumber(userData.regularHours).toFixed(2)}
                                             {holidayHours > 0 && (
                                               <span className="ml-1 text-[10px] font-normal text-muted-foreground">
                                                 incl. {holidayHours} holiday
                                               </span>
                                             )}
                                           </span>
-                                          <span className="text-right text-amber-600 dark:text-amber-400">{(userData.overtimeHours || 0).toFixed(2)}</span>
+                                          <span className="text-right text-amber-600 dark:text-amber-400">{toNumber(userData.overtimeHours).toFixed(2)}</span>
                                           <span className="text-right text-muted-foreground font-normal">—</span>
                                           <span className="text-right text-muted-foreground font-normal">
                                             {((days.reduce((s, d) => s + (Number(d.countedIdleMinutes) || Number(d.idleMinutes) || 0), 0)) / 60).toFixed(1)}h idle
@@ -931,7 +945,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                 <div>
                   <p className="text-sm text-muted-foreground">Working Hours (payable)</p>
                   <p className="font-semibold">
-                    {(selectedUserForConfirm?.workingHours ?? selectedUserForConfirm?.cumulativeHours ?? 0).toFixed(2)} hrs
+                    {toNumber(selectedUserForConfirm?.workingHours ?? selectedUserForConfirm?.cumulativeHours).toFixed(2)} hrs
                   </p>
                 </div>
                 <div>
@@ -941,32 +955,30 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                 <div>
                   <p className="text-sm text-muted-foreground">Actual Working Hours</p>
                   <p className="font-semibold text-teal-600 dark:text-teal-400">
-                    {(selectedUserForConfirm?.actualHours
+                    {toNumber(selectedUserForConfirm?.actualHours
                       ?? selectedUserForConfirm?.workingHours
-                      ?? selectedUserForConfirm?.cumulativeHours
-                      ?? 0).toFixed(2)} hrs
+                      ?? selectedUserForConfirm?.cumulativeHours).toFixed(2)} hrs
                   </p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">Gross Worked Hours</p>
                   <p className="font-semibold">
-                    {(selectedUserForConfirm?.grossWorkingHours
-                      ?? selectedUserForConfirm?.cumulativeHours
-                      ?? 0).toFixed(2)} hrs
-                    {(selectedUserForConfirm?.idleDeductionHours || 0) > 0 && (
+                    {toNumber(selectedUserForConfirm?.grossWorkingHours
+                      ?? selectedUserForConfirm?.cumulativeHours).toFixed(2)} hrs
+                    {toNumber(selectedUserForConfirm?.idleDeductionHours) > 0 && (
                       <span className="ml-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                        −{selectedUserForConfirm.idleDeductionHours.toFixed(2)}h idle (1h free)
+                        −{toNumber(selectedUserForConfirm.idleDeductionHours).toFixed(2)}h idle (1h free)
                       </span>
                     )}
                   </p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">Total Hours</p>
-                  <p className="font-semibold">{selectedUserForConfirm?.totalCumulativeHours?.toFixed(2) || 0} hrs</p>
+                  <p className="font-semibold">{toNumber(selectedUserForConfirm?.totalCumulativeHours).toFixed(2)} hrs</p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">Rate (₹/hr)</p>
-                  <p className="font-semibold">₹{selectedUserForConfirm?.perHourRate || 0}</p>
+                  <p className="font-semibold">₹{toNumber(selectedUserForConfirm?.perHourRate)}</p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">
@@ -976,13 +988,13 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                     </span>
                   </p>
                   <p className="font-semibold">
-                    {(selectedUserForConfirm?.regularHours ?? 0).toFixed(2)} hrs
+                    {toNumber(selectedUserForConfirm?.regularHours).toFixed(2)} hrs
                   </p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">OT Hrs (1.5×)</p>
-                  <p className={`font-semibold ${(selectedUserForConfirm?.overtimeHours || 0) > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
-                    {(selectedUserForConfirm?.overtimeHours ?? 0).toFixed(2)} hrs
+                  <p className={`font-semibold ${toNumber(selectedUserForConfirm?.overtimeHours) > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
+                    {toNumber(selectedUserForConfirm?.overtimeHours).toFixed(2)} hrs
                   </p>
                 </div>
               </div>
@@ -991,11 +1003,11 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
               <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg">
                 <p className="text-sm text-muted-foreground">Calculated Salary</p>
                 <p className="text-2xl font-bold text-blue-600">
-                  ₹{selectedUserForConfirm?.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}
+                  ₹{toNumber(selectedUserForConfirm?.calculatedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  ₹{(selectedUserForConfirm?.regularEarnings || 0).toFixed(2)} regular + ₹
-                  {(selectedUserForConfirm?.overtimeEarnings || 0).toFixed(2)} OT
+                  ₹{toNumber(selectedUserForConfirm?.regularEarnings).toFixed(2)} regular + ₹
+                  {toNumber(selectedUserForConfirm?.overtimeEarnings).toFixed(2)} OT
                 </p>
               </div>
 

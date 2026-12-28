@@ -344,7 +344,7 @@ async function buildTeamReportWorkbook({ rawMembers = [], startDate, endDate, re
   sheet.getCell('A6').value = 'Cell Highlight & Idle Rules:';
   sheet.getCell('A6').font = { name: 'Calibri', size: 9.5, bold: true };
   sheet.mergeCells('B6:R6');
-  sheet.getCell('B6').value = "• Idle Time: First 1h/day is waived (grace); only excess idle is counted | Effective Active Time = Total Active Hour - Counted Idle Time | Key Strokes (Blue): Missing (-) | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all three missing.";
+  sheet.getCell('B6').value = "• Idle Time: total canonical idle time | Effective Active Time = Total Active Hour - Counted Idle Time (first 1h/day waived as grace) | Key Strokes (Blue): Missing (-) | Active Hours (Purple >8h, Dark Red <1h) | AIMS/Blockers/Achievements: Dark Red if all three missing.";
   sheet.getCell('B6').font = { name: 'Calibri', size: 9, color: { argb: 'FF475569' } };
   sheet.getCell('B6').alignment = { wrapText: true };
   sheet.getRow(6).height = 28;

@@ -22,8 +22,14 @@ const salaryHours = require('../utils/salaryHours');
 const {
   evaluateSample,
   getIdlePolicy,
-  canonicalIdleByEmployeeDay
+  canonicalIdleByEmployeeDay,
+  summarizeActivitiesWithSession
 } = require('../utils/telemetryMetrics');
+const {
+  idleDisplayFields,
+  formatIdleMinutes,
+  formatIdleHoursMinutes
+} = require('../utils/idleDisplay');
 
 const POLICY_DEFAULT_THRESHOLD_SECONDS = 300; // 5 minutes
 
@@ -145,5 +151,53 @@ describe('idle consumers', () => {
     // (Full grouping behaviour needs a database; the no-DB path above proves
     // the helper never blocks waiting for one.)
     expect(typeof canonicalIdleByEmployeeDay).toBe('function');
+  });
+});
+
+describe('idle display reconciliation (Live Team Overview == Daily View)', () => {
+  // 45 minutes of canonical idle in one day: the 1-hour grace leaves counted
+  // idle at 0, which used to make Daily View show "0m" while live surfaces
+  // showed the real 45m idle time.
+  const buildIdleSamples = (count = 45) => Array.from({ length: count }, (_, idx) => ({
+    timestamp: new Date(Date.parse('2026-12-18T06:00:00.000Z') + idx * 60000).toISOString(),
+    keystroke_count: 0,
+    mouse_activity_score: 0,
+    mouse_event_count: 0,
+    idle_duration: 300,
+    interval_seconds: 60,
+    active_application: { name: 'Visual Studio Code' },
+    metadata: { source: 'desktop_agent' }
+  }));
+
+  it('shows raw canonical idle even when it is under the 1-hour grace', () => {
+    const metrics = summarizeActivitiesWithSession(buildIdleSamples());
+    expect(metrics.totalIdleSeconds).toBe(2700);
+    expect(metrics.countedIdleSeconds).toBe(0);
+
+    const fields = idleDisplayFields(metrics);
+    // Displayed idle = real idle time on Live/Daily/Monthly/Modal.
+    expect(fields.idleSeconds).toBe(2700);
+    expect(fields.rawIdleSeconds).toBe(2700);
+    expect(fields.idleTime).toBe('45m');
+    // Grace still applies only to Effective Active Time / salary.
+    expect(fields.countedIdleSeconds).toBe(0);
+    expect(fields.countedIdleTime).toBe('0m');
+  });
+
+  it('keeps counted idle beyond the grace available for Effective Active Time', () => {
+    const metrics = summarizeActivitiesWithSession(buildIdleSamples(63));
+    expect(metrics.totalIdleSeconds).toBe(3780);
+    expect(metrics.countedIdleSeconds).toBe(180);
+
+    const fields = idleDisplayFields(metrics);
+    expect(fields.idleTime).toBe('63m');
+    expect(fields.countedIdleTime).toBe('3m');
+  });
+
+  it('formats aggregate idle strings consistently', () => {
+    expect(formatIdleMinutes(2700)).toBe('45m');
+    expect(formatIdleMinutes(0)).toBe('0m');
+    expect(formatIdleHoursMinutes(3780)).toBe('1h 3m');
+    expect(formatIdleHoursMinutes(0)).toBe('0h 0m');
   });
 });

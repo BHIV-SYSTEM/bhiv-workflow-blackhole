@@ -264,6 +264,21 @@
 }
 }
 
+/*
+ * Keep Niyantran's own theme background authoritative.
+ *
+ * The external MITRA companion (<mitra-companion>) loads its SettingsModal
+ * module, which calls applyTheme() on load and on every theme change and sets
+ * `document.body.style.background = '#0B0B0E'` (or another dark Mitra color).
+ * That inline style overrides the body background from the active Niyantran
+ * theme and leaves a dark backdrop behind the app. An !important theme rule
+ * beats Mitra's inline style without touching the external MITRA integration.
+ */
+body {
+  background-color: hsl(var(--background)) !important;
+  background-image: none !important;
+}
+
 /* Remove auth-container overrides to use global theme */
 
 

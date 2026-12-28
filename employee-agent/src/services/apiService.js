@@ -3,6 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const { resolveLocation, getLocationFailure, isNearOffice } = require('../utils/geolocation');
 
+const LOGIN_TIMEOUT_MS = 8000;
+const SESSION_TIMEOUT_MS = 6000;
+
 function normalizeBaseUrl(url) {
   if (!url || typeof url !== 'string') return null;
   let normalized = url.trim().replace(/\/+$/, '');
@@ -149,33 +152,122 @@ class ApiService {
     return this.baseURL;
   }
 
+  /** Every known backend, current one first and without duplicates. */
+  getCandidateUrls() {
+    const candidates = [];
+    const add = (url) => {
+      const normalized = normalizeBaseUrl(url);
+      if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+    };
+    add(this.baseURL);
+    (this.loginCandidates || []).forEach(add);
+    return candidates;
+  }
+
   /**
-   * Ask the current backend whether it actually knows this token's account.
+   * Ask the backend(s) whether they know this token's account.
    *
    * JWTs can be accepted by more than one deployment when JWT_SECRET is
    * shared, which previously let the agent restore a session against a
    * database that has no record of the employee. `/api/auth/me` returns 404
    * when the account does not exist on that backend.
+   *
+   * The saved backend may be stale/unreachable while another known backend
+   * (normally production) accepts the token. Probe every candidate instead of
+   * only the current one; whichever validates the token becomes the permanent
+   * backend so the poller/heartbeat reconnect automatically.
    */
-  async verifySession() {
-    try {
-      const response = await this.client.get('/api/auth/me');
-      const user = response.data || null;
-      if (user && (user._id || user.id)) {
-        return { valid: true, user };
+  async verifySession({ timeout = SESSION_TIMEOUT_MS } = {}) {
+    const candidates = this.getCandidateUrls();
+    const attempts = [];
+    let currentNetworkError = null;
+
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      const isCurrent = index === 0;
+      try {
+        const response = await this.client.get(`${candidate}/api/auth/me`, { timeout });
+        const user = response.data || null;
+        if (user && (user._id || user.id)) {
+          const switched = candidate !== this.baseURL;
+          this.setBaseUrl(candidate);
+          return { valid: true, user, baseUrl: candidate, switched, attempts };
+        }
+        const attempt = {
+          baseUrl: candidate,
+          status: response.status,
+          network: false,
+          error: 'Session verification failed'
+        };
+        attempts.push(attempt);
+        if (isCurrent) currentNetworkError = null;
+      } catch (error) {
+        const status = error.response?.status;
+        const attempt = {
+          baseUrl: candidate,
+          status,
+          network: !error.response,
+          error: error.response?.data?.error || error.message
+        };
+        attempts.push(attempt);
+        if (isCurrent && attempt.network) {
+          currentNetworkError = attempt;
+        }
       }
-      return { valid: false, status: response.status, error: 'Session verification failed' };
-    } catch (error) {
-      if (!error.response) {
-        // No HTTP response at all — unreachable backend, not an auth verdict.
-        return { valid: false, network: true, error: error.message };
-      }
+    }
+
+    const firstAttempt = attempts[0];
+    const authStatuses = [401, 403, 404];
+    const authRejections = attempts.filter(
+      (attempt) => !attempt.network && authStatuses.includes(attempt.status)
+    );
+
+    // If the backend we are configured against is simply unreachable, treat
+    // this as a network outage rather than an auth verdict: another backend
+    // may still reject the token (e.g. same JWT secret, different database)
+    // while the real one is temporarily down.
+    if (currentNetworkError) {
       return {
         valid: false,
-        status: error.response.status,
-        error: error.response.data?.error || error.message,
+        network: true,
+        error: currentNetworkError.error,
+        baseUrl: currentNetworkError.baseUrl,
+        attempts
       };
     }
+
+    if (authRejections.length > 0) {
+      const primary = currentNetworkError || firstAttempt || authRejections[0];
+      const rejection = authRejections[0];
+      return {
+        valid: false,
+        status: rejection.status,
+        error: rejection.error,
+        baseUrl: (primary && primary.baseUrl) || rejection.baseUrl,
+        attempts
+      };
+    }
+
+    const primary = firstAttempt || {};
+
+    if (primary.network || attempts.every((attempt) => attempt.network)) {
+      // No HTTP response from any backend — unreachable, not an auth verdict.
+      return {
+        valid: false,
+        network: true,
+        error: primary.error || 'Unable to reach backend',
+        baseUrl: primary.baseUrl,
+        attempts
+      };
+    }
+
+    return {
+      valid: false,
+      status: primary.status,
+      error: primary.error || 'Session verification failed',
+      baseUrl: primary.baseUrl,
+      attempts
+    };
   }
 
   setAuthToken(token) {
@@ -189,6 +281,15 @@ class ApiService {
    */
   async login(credentials) {
     const attempts = [];
+    const payload = {
+      ...credentials,
+      email: typeof credentials?.email === 'string'
+        ? credentials.email.trim().toLowerCase()
+        : credentials?.email
+    };
+    if (!payload.email || typeof payload.password !== 'string' || payload.password.length === 0) {
+      return { success: false, error: 'Email and password are required', attempts };
+    }
 
     for (const baseUrl of this.loginCandidates) {
       try {
@@ -196,8 +297,8 @@ class ApiService {
 
         const response = await this.client.post(
           `${baseUrl}/api/auth/login`,
-          credentials,
-          { timeout: 10000 }
+          payload,
+          { timeout: LOGIN_TIMEOUT_MS }
         );
 
         if (response.data && response.data.token) {
@@ -209,7 +310,7 @@ class ApiService {
           return {
             success: true,
             token: response.data.token,
-            user: response.data.user || { email: credentials.email }
+            user: response.data.user || { email: payload.email }
           };
         }
 

@@ -413,7 +413,7 @@ class ReportGenerator {
         color: '#0d9488'
       },
       {
-        label: 'Idle (After 1h Grace)',
+        label: 'Idle Time',
         value: summary.idleTimeFormatted || '0h 0m',
         color: '#6366f1'
       },
@@ -546,9 +546,12 @@ class ReportGenerator {
         activeHoursFormatted: summary.hasActivity ? formatActiveTime(summary.activeSeconds) : '-',
         effectiveActiveSeconds: effActiveSeconds,
         effectiveActiveHoursFormatted: summary.hasActivity ? (summary.effectiveActiveHoursFormatted || formatActiveTime(effActiveSeconds)) : '-',
-        idleSeconds: countedIdleSeconds,
+        // Idle Time is the canonical raw idle (same as Live/Daily View);
+        // counted idle is kept for Effective Active Time.
+        idleSeconds: summary.totalIdleSeconds,
         rawIdleSeconds: summary.totalIdleSeconds,
-        idleTimeFormatted: summary.hasActivity ? (summary.countedIdleTimeFormatted || formatActiveTime(countedIdleSeconds)) : '-',
+        countedIdleSeconds,
+        idleTimeFormatted: summary.hasActivity ? (summary.idleTimeFormatted || formatActiveTime(summary.totalIdleSeconds)) : '-',
         keystrokes: summary.totalKeystrokes,
         avgMouse: summary.avgMouseActivity,
         hasActivity: summary.hasActivity,
@@ -1026,7 +1029,7 @@ class ReportGenerator {
     const activeHoursFormatted = formatActiveTime(totalActiveSec);
     const effectiveActiveHours = Math.round((totalEffectiveActiveSec / 3600) * 10) / 10;
     const effectiveActiveHoursFormatted = formatActiveTime(totalEffectiveActiveSec);
-    const idleTimeFormatted = formatActiveTime(totalCountedIdleSec);
+    const idleTimeFormatted = formatActiveTime(totalRawIdleSec);
     const avgMouse = overallSummary.avgMouseActivity;
 
     return {
@@ -1040,8 +1043,9 @@ class ReportGenerator {
       effectiveActiveHours,
       effectiveActiveHoursFormatted,
       effectiveActiveSeconds: totalEffectiveActiveSec,
-      idleSeconds: totalCountedIdleSec,
+      idleSeconds: totalRawIdleSec,
       rawIdleSeconds: totalRawIdleSec,
+      countedIdleSeconds: totalCountedIdleSec,
       idleTimeFormatted,
       totalKeystrokes: totalKeys,
       avgMouseActivity: avgMouse,
@@ -1203,7 +1207,7 @@ class ReportGenerator {
       const empIdFormatted = employee.employeeId || formatEmployeeId(employee.email) || 'N/A';
 
       csv += 'EXECUTIVE KPI SUMMARY\n';
-      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time (After 1h Grace),Total Keystrokes,Total Alerts\n';
+      csv += 'Employee ID,Employee Name,Total Activities,Average Productivity Score (%),Total Active Hours,Effective Active Time,Idle Time,Total Keystrokes,Total Alerts\n';
       csv += `"${empIdFormatted}","${employee.name}",${reportData.activities.length},${summary.productivityScore}%,${summary.activeHoursFormatted || `${summary.activeHours}h`},${summary.effectiveActiveHoursFormatted || summary.activeHoursFormatted || `${summary.activeHours}h`},${summary.idleTimeFormatted || '0h 0m'},${summary.totalKeystrokes},${summary.violations}\n\n`;
 
       const cleanField = (txt) => {
@@ -1498,8 +1502,8 @@ class ReportGenerator {
       const activeHoursFormatted = formatActiveTime(totalActiveSec);
       const effectiveActiveHoursDecimal = Math.round((effectiveActiveSec / 3600) * 10) / 10;
       const effectiveActiveHoursFormatted = formatActiveTime(effectiveActiveSec);
-      const idleTimeFormatted = formatActiveTime(totalCountedIdleSec);
-      const idleTime = `${Math.floor(totalCountedIdleSec / 60)}m`;
+      const idleTimeFormatted = formatActiveTime(totalRawIdleSec);
+      const idleTime = `${Math.floor(totalRawIdleSec / 60)}m`;
       const avgMouse = mouseDayCount > 0 ? Math.round(mouseDaySum / mouseDayCount) : 0;
       const hasActivity = workedDays > 0 || totalActiveSec > 0;
 
@@ -1542,8 +1546,9 @@ class ReportGenerator {
         effectiveActiveHours: effectiveActiveHoursDecimal,
         effectiveActiveHoursFormatted,
         effectiveActiveSeconds: effectiveActiveSec,
-        idleSeconds: totalCountedIdleSec,
+        idleSeconds: totalRawIdleSec,
         rawIdleSeconds: totalRawIdleSec,
+        countedIdleSeconds: totalCountedIdleSec,
         idleTime,
         idleTimeFormatted,
         totalKeystrokes: keystrokes,
@@ -1712,7 +1717,7 @@ class ReportGenerator {
           color: '#0d9488'
         },
         {
-          label: 'Idle (After 1h Grace)',
+          label: 'Idle Time',
           value: formatActiveTime(totalIdleSecSum),
           color: '#6366f1'
         },
@@ -1858,7 +1863,7 @@ class ReportGenerator {
         const effectiveActiveText = hasMetrics ? (m.effectiveActiveHoursFormatted || activeText) : '-';
         doc.fillColor(isLowTier ? '#bbf7d0' : '#0f766e').font('Helvetica-Bold').text(effectiveActiveText, tableX + 504, currentY + 5, { width: 40, align: 'center' });
 
-        // 9. Idle Time (after 1h daily grace)
+        // 9. Idle Time (canonical raw idle; 1h grace affects Effective Active Time)
         const idleText = (m.idleSeconds > 0 || hasMetrics) ? (m.idleTimeFormatted || '0h 0m') : '-';
         doc.fillColor(isLowTier ? '#f8fafc' : '#334155').font('Helvetica').text(idleText, tableX + 546, currentY + 5, { width: 36, align: 'center' });
 

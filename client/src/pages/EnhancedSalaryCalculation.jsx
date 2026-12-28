@@ -37,6 +37,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Input } from '../components/ui/input';
 import { useAuth } from '../context/auth-context';
+import { isFloorManagerOrAbove } from '../lib/roles';
 import api from '../lib/api';
 import { toast } from 'react-hot-toast';
 import { compareBySurname } from '../utils/nameSorting';
@@ -56,7 +57,7 @@ const EnhancedSalaryCalculation = () => {
   const [sortBy, setSortBy] = useState('name');
   const [sortOrder, setSortOrder] = useState('asc');
 
-  const isAdmin = user?.role === 'Admin';
+  const isAdmin = isFloorManagerOrAbove(user);
 
   useEffect(() => {
     if (isAdmin) {
