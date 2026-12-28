@@ -63,8 +63,19 @@ function getIdlePolicy() {
   return _idlePolicy;
 }
 
+// Bounded per-employee-day cache for canonicalIdleByEmployeeDay.
+// Historical days (before today IST) are immutable and cached longer;
+// today refreshes frequently. Cleared immediately on invalidateIdlePolicy().
+const IDLE_DAY_CACHE_PAST_TTL_MS = 30 * 60 * 1000;
+const IDLE_DAY_CACHE_TODAY_TTL_MS = 30 * 1000;
+const IDLE_DAY_CACHE_MAX_ENTRIES = 5000;
+const _idleDayCache = new Map();
+let _idlePolicyVersion = 0;
+
 function invalidateIdlePolicy() {
   _idlePolicyLoadedAt = 0;
+  _idlePolicyVersion += 1;
+  _idleDayCache.clear();
 }
 
 /**
@@ -819,20 +830,77 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
   const { start: from, end: to } = getIstRangeBounds(start, end);
   const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 4));
   const docLimit = Math.max(1, Number(options.limit) || 1000000);
+  const useCache = options.useCache !== false;
+  const keyFnId = typeof options.dateKeyFn === 'function'
+    ? (options.dateKeyFn.name || 'custom')
+    : 'ist';
+  const idlePolicy = getIdlePolicy();
+  const policySig = `${_idlePolicyVersion}:${idlePolicy.enabled ? 1 : 0}:${idlePolicy.thresholdSeconds}:${keyFnId}`;
+  const todayKey = getLocalDateKey(new Date());
+  const nowMs = Date.now();
+  const expectedDayKeys = eachIstDateKey(from, to);
+
+  // Fast path: reuse cached per-employee-day metrics so repeat loads of
+  // Salary Management / Daily Summary return in <1ms without re-streaming
+  // millions of raw telemetry rows.
+  const uncachedIds = [];
+  if (useCache && expectedDayKeys.length > 0 && expectedDayKeys.length <= 62) {
+    for (const id of uniqueIds) {
+      const empKey = String(id);
+      let allCached = true;
+      for (const dk of expectedDayKeys) {
+        const cKey = `${empKey}|${dk}|${policySig}`;
+        const entry = _idleDayCache.get(cKey);
+        if (!entry || nowMs >= entry.expiresAt) {
+          allCached = false;
+          break;
+        }
+      }
+      if (allCached) {
+        for (const dk of expectedDayKeys) {
+          const cKey = `${empKey}|${dk}|${policySig}`;
+          const entry = _idleDayCache.get(cKey);
+          if (entry && entry.value) {
+            result.set(`${empKey}|${dk}`, entry.value);
+          }
+        }
+      } else {
+        uncachedIds.push(id);
+      }
+    }
+  } else {
+    uncachedIds.push(...uniqueIds);
+  }
+
+  if (uncachedIds.length === 0) return result;
 
   // Session wall-time feeds activeSeconds, exactly as the monitoring views do.
   let sessionsMap = new Map();
   try {
-    sessionsMap = await resolveSessionsMap(uniqueIds, from, to, new Date());
+    sessionsMap = await resolveSessionsMap(uncachedIds, from, to, new Date());
   } catch (err) {
     console.warn('⚠️ canonicalIdleByEmployeeDay: sessions unavailable:', err.message);
   }
+
+  const writeCache = (empKey, dk, value) => {
+    if (!useCache) return;
+    if (_idleDayCache.size >= IDLE_DAY_CACHE_MAX_ENTRIES) {
+      const oldestKey = _idleDayCache.keys().next().value;
+      if (oldestKey !== undefined) _idleDayCache.delete(oldestKey);
+    }
+    const ttl = dk < todayKey ? IDLE_DAY_CACHE_PAST_TTL_MS : IDLE_DAY_CACHE_TODAY_TTL_MS;
+    _idleDayCache.set(`${empKey}|${dk}|${policySig}`, {
+      value,
+      expiresAt: Date.now() + ttl
+    });
+  };
 
   let nextIndex = 0;
   const runEmployee = async (employeeId) => {
     const empKey = String(employeeId);
     let dayKey = null;
     let bucket = [];
+    const seenDays = new Set();
 
     const flush = () => {
       if (!dayKey || bucket.length === 0) return;
@@ -842,11 +910,14 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
         const metrics = summarizeActivitiesWithSession(bucket, sessionInfo, null, {
           skipAppDetails: true
         });
-        result.set(mapKey, {
+        const value = {
           idleSeconds: metrics.totalIdleSeconds,
           countedIdleSeconds: metrics.countedIdleSeconds,
           activeSeconds: metrics.activeSeconds
-        });
+        };
+        result.set(mapKey, value);
+        seenDays.add(dayKey);
+        writeCache(empKey, dayKey, value);
       }
       bucket = [];
     };
@@ -878,6 +949,15 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
         bucket.push(doc);
       }
       flush();
+
+      // Cache days with zero telemetry too so empty ranges never re-scan Mongo.
+      if (useCache && expectedDayKeys.length > 0 && expectedDayKeys.length <= 62) {
+        for (const dk of expectedDayKeys) {
+          if (!seenDays.has(dk)) {
+            writeCache(empKey, dk, null);
+          }
+        }
+      }
     } catch (err) {
       console.warn(`⚠️ canonicalIdleByEmployeeDay failed for ${empKey}:`, err.message);
     }
@@ -886,12 +966,12 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
   const worker = async () => {
     for (;;) {
       const index = nextIndex++;
-      if (index >= uniqueIds.length) return;
-      await runEmployee(uniqueIds[index]);
+      if (index >= uncachedIds.length) return;
+      await runEmployee(uncachedIds[index]);
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(concurrency, uniqueIds.length) }, () => worker())
+    Array.from({ length: Math.min(concurrency, uncachedIds.length) }, () => worker())
   );
 
   return result;

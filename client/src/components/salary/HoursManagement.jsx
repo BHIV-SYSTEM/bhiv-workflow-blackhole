@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,9 @@ import { useAuth } from '@/context/auth-context';
 import { isFloorManagerOrAbove } from '@/lib/roles';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
 
+const HOURS_CACHE_TTL_MS = 60 * 1000;
+const hoursResponseCache = new Map();
+
 const HoursManagement = ({ selectedUserId }) => {
   const { user } = useAuth();
   // The salary APIs require Floor Manager or above (see floorManagerOrAboveAuth
@@ -26,6 +29,7 @@ const HoursManagement = ({ selectedUserId }) => {
   const [toDate, setToDate] = useState('');
   const [statusTab, setStatusTab] = useState('active');
   const [loading, setLoading] = useState(false);
+  const requestSeqRef = useRef(0);
   const { toast } = useToast();
 
   // Set default date range (last month)
@@ -51,36 +55,52 @@ const HoursManagement = ({ selectedUserId }) => {
     }
   }, [fromDate, toDate]);
 
-  // Fetch hours data when dates change
+  // Fetch hours data when dates or selected employee change
   useEffect(() => {
     if (fromDate && toDate && isAdmin) {
-      fetchAllUsersHours();
+      fetchAllUsersHours(false);
     }
-  }, [fromDate, toDate, isAdmin]);
+  }, [fromDate, toDate, selectedUserId, isAdmin]);
 
-  const fetchAllUsersHours = async () => {
+  const fetchAllUsersHours = async (forceRefresh = false) => {
     if (!fromDate || !toDate) return;
 
+    const cacheKey = `${fromDate}|${toDate}|${selectedUserId || 'all'}`;
+    if (!forceRefresh) {
+      const cached = hoursResponseCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < HOURS_CACHE_TTL_MS) {
+        setAllUsersHours(cached.users);
+        setLoading(false);
+        return;
+      }
+      // If the full list for this date range is already cached, filter locally in <1ms
+      if (selectedUserId) {
+        const allCached = hoursResponseCache.get(`${fromDate}|${toDate}|all`);
+        if (allCached && Date.now() - allCached.at < HOURS_CACHE_TTL_MS) {
+          setAllUsersHours(allCached.users.filter(u => String(u.userId) === String(selectedUserId)));
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     try {
-      console.log('Fetching all users hours from AIMS:', { fromDate, toDate });
-      
-      const response = await api.get('/new-salary/hours/all', {
-        params: {
-          fromDate: fromDate,
-          toDate: toDate
-        }
-      });
+      const params = {
+        fromDate,
+        toDate,
+        ...(selectedUserId ? { userId: selectedUserId } : {}),
+        ...(forceRefresh ? { refresh: '1' } : {})
+      };
 
-      console.log('All users hours API response:', response);
+      const response = await api.get('/new-salary/hours/all', { params });
+      if (reqId !== requestSeqRef.current) return;
 
       if (response.success) {
         const users = response.data?.users || [];
-        const totalHours = response.data?.totalCumulativeHours || 0;
-        
-        console.log(`Found ${users.length} users with total ${totalHours} hours`);
-        
         const sortedUsers = sortBySurname(users);
+        hoursResponseCache.set(cacheKey, { at: Date.now(), users: sortedUsers });
         setAllUsersHours(sortedUsers);
         
         if (users.length === 0) {
@@ -94,6 +114,7 @@ const HoursManagement = ({ selectedUserId }) => {
         throw new Error(response.error || 'Failed to fetch users hours');
       }
     } catch (error) {
+      if (reqId !== requestSeqRef.current) return;
       console.error('Error fetching all users hours:', error);
       const errorMessage = error.response?.data?.error || error.message || 'Failed to fetch users hours data';
       toast({
@@ -103,7 +124,9 @@ const HoursManagement = ({ selectedUserId }) => {
       });
       setAllUsersHours([]);
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -188,9 +211,8 @@ const HoursManagement = ({ selectedUserId }) => {
           <div className="flex items-end">
             <Button 
               onClick={() => {
-                console.log('🔍 Applying filter:', { fromDate, toDate });
                 if (isAdmin) {
-                  fetchAllUsersHours();
+                  fetchAllUsersHours(true);
                 }
               }} 
               disabled={loading || !fromDate || !toDate || !isAdmin}

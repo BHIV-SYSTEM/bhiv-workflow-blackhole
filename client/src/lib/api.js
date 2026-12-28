@@ -143,7 +143,12 @@ async function fetchAPI(endpoint, options = {}) {
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
-      throw makeApiError(errorData.error || `API error: ${response.statusText}`, response.status, errorData);
+      const statusLabel = response.statusText || `HTTP ${response.status}`;
+      throw makeApiError(
+        errorData.error || errorData.message || `API error: ${statusLabel}`,
+        response.status,
+        errorData
+      );
     }
 
     return response.json();

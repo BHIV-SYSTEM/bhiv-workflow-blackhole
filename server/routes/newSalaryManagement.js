@@ -36,11 +36,52 @@ const getBranchQuery = (req) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only
  */
+// Small in-memory cache for /hours/all so repeat views and tab switches return in <1ms.
+const HOURS_ALL_CACHE_TTL_MS = 60 * 1000;
+const HOURS_ALL_CACHE_MAX = 50;
+const hoursAllCache = new Map();
+
+function getHoursAllCache(key) {
+  const entry = hoursAllCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= HOURS_ALL_CACHE_TTL_MS) {
+    hoursAllCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setHoursAllCache(key, payload) {
+  if (hoursAllCache.size >= HOURS_ALL_CACHE_MAX) {
+    const oldestKey = hoursAllCache.keys().next().value;
+    if (oldestKey !== undefined) hoursAllCache.delete(oldestKey);
+  }
+  hoursAllCache.set(key, { at: Date.now(), payload });
+}
+
 router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
-    const { fromDate, toDate } = req.query;
+    const { fromDate, toDate, userId: filterUserId, refresh } = req.query;
 
-    console.log('📅 Received date filters:', { fromDate, toDate });
+    const normalizedFilterUserId = filterUserId && /^[a-fA-F0-9]{24}$/.test(String(filterUserId).trim())
+      ? String(filterUserId).trim()
+      : null;
+
+    if (filterUserId && !normalizedFilterUserId) {
+      return res.status(400).json({
+        success: false,
+        error: `Invalid userId format: ${filterUserId}`
+      });
+    }
+
+    const branchKey = String(req.headers['x-branch'] || req.query.branch || 'all');
+    const cacheKey = `${branchKey}|${normalizedFilterUserId || 'all'}|${fromDate || ''}|${toDate || ''}`;
+    if (refresh !== '1' && refresh !== 'true') {
+      const cachedPayload = getHoursAllCache(cacheKey);
+      if (cachedPayload) {
+        return res.json(cachedPayload);
+      }
+    }
 
     // Parse date range - handle timezone issues
     let startDate, endDate;
@@ -138,16 +179,28 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     // Get branch filter
     const branchQuery = getBranchQuery(req);
 
-    // Get all active users (excluding exited) - FILTERED BY BRANCH
-    const allUsers = await User.find({ stillExist: 1, ...branchQuery })
-      .populate('department', 'name color')
-      .select('name email department employeeId role branch stillExist')
-      .lean();
-    
-    console.log(`Found ${allUsers.length} active users`);
+    // Scope to a single user when requested (e.g. Ashmit selected in UI),
+    // otherwise fetch all active users in the branch.
+    const userQuery = normalizedFilterUserId
+      ? { _id: normalizedFilterUserId, ...branchQuery }
+      : { stillExist: 1, ...branchQuery };
+
+    // Fetch users and confirmed salary records in parallel
+    const [allUsers, confirmedRecords] = await Promise.all([
+      User.find(userQuery)
+        .populate('department', 'name color')
+        .select('name email department employeeId role branch stillExist')
+        .lean(),
+      NewSalaryRecord.find({
+        isConfirmed: true,
+        ...(normalizedFilterUserId ? { user: normalizedFilterUserId } : {}),
+        startDate: { $lte: endDate },
+        endDate: { $gte: startDate }
+      }).select('user startDate endDate').lean()
+    ]);
 
     if (!allUsers || allUsers.length === 0) {
-      return res.json({
+      const emptyPayload = {
         success: true,
         data: {
           users: [],
@@ -158,16 +211,10 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
             to: endDate.toISOString()
           }
         }
-      });
+      };
+      setHoursAllCache(cacheKey, emptyPayload);
+      return res.json(emptyPayload);
     }
-
-    // Filter out users who already have confirmed salaries for this date range
-    // Find confirmed salary records that overlap with the selected date range
-    const confirmedRecords = await NewSalaryRecord.find({
-      isConfirmed: true,
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate }
-    }).select('user startDate endDate').lean();
 
     // Create a set of user IDs who have confirmed salaries for the EXACT same date range
     const confirmedUserIds = new Set();
@@ -267,40 +314,8 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     console.log(`✅ Found ${dailyAttendanceRecords.length} DailyAttendance records with hours > 0`);
     
     // Log sample records for debugging
-    if (dailyAttendanceRecords.length > 0) {
-      console.log(`   Sample records (first 3):`);
-      dailyAttendanceRecords.slice(0, 3).forEach((record, idx) => {
-        console.log(`     [${idx + 1}] User: ${record.user}, Date: ${record.date ? new Date(record.date).toISOString() : 'N/A'}, Hours: ${record.totalHoursWorked}`);
-      });
-      
-      // Verify dates are in range
-      const outOfRange = dailyAttendanceRecords.filter(r => {
-        const recordDate = r.date ? new Date(r.date) : null;
-        if (!recordDate) return true;
-        return recordDate < startDate || recordDate > endDate;
-      });
-      
-      if (outOfRange.length > 0) {
-        console.warn(`   ⚠️ WARNING: ${outOfRange.length} records found outside date range!`);
-      }
-    } else {
-      console.log(`   ⚠️ No records found. Checking if there's any data in DailyAttendance...`);
-      
-      // Check if there's ANY data for these users (without date filter)
-      const anyRecords = await DailyAttendance.find({
-        user: { $in: userIds },
-        totalHoursWorked: { $gt: 0 }
-      })
-      .select('user date totalHoursWorked')
-      .limit(5)
-      .lean();
-      
-      if (anyRecords.length > 0) {
-        console.log(`   ℹ️ Found ${anyRecords.length} records for these users (outside date range):`);
-        anyRecords.forEach((record, idx) => {
-          console.log(`     [${idx + 1}] User: ${record.user}, Date: ${record.date ? new Date(record.date).toISOString() : 'N/A'}, Hours: ${record.totalHoursWorked}`);
-        });
-      }
+    if (dailyAttendanceRecords.length === 0) {
+      console.log('⚠️ No DailyAttendance records found for range, checking Attendance model...');
     }
     
     // SECONDARY SOURCE: Get Attendance records (if DailyAttendance has no data)
@@ -532,14 +547,10 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
           });
           userDates.add(dateStr);
           recordsProcessed++;
-          console.log(`   ✅ Added ${split.totalHours} hrs (${split.regularHours} regular + ${split.overtimeHours} OT) for user ${userId} on ${dateStr}`);
         } else {
           recordsSkipped++;
         }
       } else {
-        if (hours === 0) {
-          console.log(`   ⚠️ Skipping record with 0 hours for user ${userId} on ${dateStr}`);
-        }
         recordsSkipped++;
       }
     });
@@ -632,12 +643,21 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     // Days are keyed with dateKey() — the same local-date key the hours above
     // use — so idle can never be attributed to a different row than the hours.
     try {
-      const idleByKey = await canonicalIdleByEmployeeDay(
-        Array.from(userHoursMap.keys()),
-        startDate,
-        endDate,
-        { dateKeyFn: dateKey }
-      );
+      // Only stream monitoring telemetry for employees who actually have
+      // attendance days in this date range; everyone else stays at 0h.
+      const activeUserIdsWithDays = [];
+      userHoursMap.forEach((userData, userId) => {
+        if (userData.days.length > 0) activeUserIdsWithDays.push(userId);
+      });
+
+      const idleByKey = activeUserIdsWithDays.length > 0
+        ? await canonicalIdleByEmployeeDay(
+            activeUserIdsWithDays,
+            startDate,
+            endDate,
+            { dateKeyFn: dateKey }
+          )
+        : new Map();
 
       userHoursMap.forEach((userData, userId) => {
         userData.days.forEach((day) => {
@@ -646,7 +666,7 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
           day.activeMinutes = stats ? stats.activeSeconds / 60 : 0;
         });
       });
-      console.log(`⏱️  Merged canonical monitoring idle/active time for ${idleByKey.size} employee-days`);
+      console.log(`⏱️  Merged canonical monitoring idle/active time for ${idleByKey.size} employee-days (${activeUserIdsWithDays.length} users with days)`);
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle/active time (non-fatal):', idleErr.message);
       userHoursMap.forEach((userData) => {
@@ -726,7 +746,7 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     console.log(`   Total cumulative hours: ${Math.round(totalCumulativeHours * 100) / 100}`);
     console.log(`   Date range: ${startDate.toISOString().split('T')[0]} to ${endDate.toISOString().split('T')[0]}`);
 
-    res.json({
+    const responsePayload = {
       success: true,
       data: {
         users: usersWithHours,
@@ -738,10 +758,13 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
         },
         filterApplied: {
           fromDate: fromDate || null,
-          toDate: toDate || null
+          toDate: toDate || null,
+          userId: normalizedFilterUserId
         }
       }
-    });
+    };
+    setHoursAllCache(cacheKey, responsePayload);
+    res.json(responsePayload);
   } catch (error) {
     console.error('Error fetching all users hours:', error);
     console.error('Error stack:', error.stack);
