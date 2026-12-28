@@ -13,9 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/context/auth-context';
 import { isFloorManagerOrAbove } from '@/lib/roles';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
-
-const HOURS_CACHE_TTL_MS = 60 * 1000;
-const hoursResponseCache = new Map();
+import { getCachedSalaryHours, setCachedSalaryHours } from '@/lib/salaryHoursCache';
 
 const HoursManagement = ({ selectedUserId }) => {
   const { user } = useAuth();
@@ -65,22 +63,12 @@ const HoursManagement = ({ selectedUserId }) => {
   const fetchAllUsersHours = async (forceRefresh = false) => {
     if (!fromDate || !toDate) return;
 
-    const cacheKey = `${fromDate}|${toDate}|${selectedUserId || 'all'}`;
     if (!forceRefresh) {
-      const cached = hoursResponseCache.get(cacheKey);
-      if (cached && Date.now() - cached.at < HOURS_CACHE_TTL_MS) {
-        setAllUsersHours(cached.users);
+      const cachedUsers = getCachedSalaryHours(fromDate, toDate, selectedUserId);
+      if (cachedUsers) {
+        setAllUsersHours(cachedUsers);
         setLoading(false);
         return;
-      }
-      // If the full list for this date range is already cached, filter locally in <1ms
-      if (selectedUserId) {
-        const allCached = hoursResponseCache.get(`${fromDate}|${toDate}|all`);
-        if (allCached && Date.now() - allCached.at < HOURS_CACHE_TTL_MS) {
-          setAllUsersHours(allCached.users.filter(u => String(u.userId) === String(selectedUserId)));
-          setLoading(false);
-          return;
-        }
       }
     }
 
@@ -100,7 +88,7 @@ const HoursManagement = ({ selectedUserId }) => {
       if (response.success) {
         const users = response.data?.users || [];
         const sortedUsers = sortBySurname(users);
-        hoursResponseCache.set(cacheKey, { at: Date.now(), users: sortedUsers });
+        setCachedSalaryHours(fromDate, toDate, selectedUserId, sortedUsers);
         setAllUsersHours(sortedUsers);
         
         if (users.length === 0) {

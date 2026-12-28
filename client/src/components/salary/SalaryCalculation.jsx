@@ -19,14 +19,20 @@ import { useAuth } from '@/context/auth-context';
 import { isFloorManagerOrAbove } from '@/lib/roles';
 import { compareBySurname, sortBySurname } from '@/utils/nameSorting';
 import { priceEmployeeRange } from '@/lib/salaryMath';
+import { getCachedSalaryHours, setCachedSalaryHours, clearSalaryHoursCache } from '@/lib/salaryHoursCache';
 
 const toNumber = (value, fallback = 0) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
 };
 
-const CALC_HOURS_CACHE_TTL_MS = 60 * 1000;
-const calcHoursCache = new Map();
+const getDefaultLastMonthRange = () => {
+  const today = new Date();
+  return {
+    start: new Date(today.getFullYear(), today.getMonth() - 1, 1),
+    end: new Date(today.getFullYear(), today.getMonth(), 0),
+  };
+};
 
 const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, onStateChange }) => {
   const { user } = useAuth();
@@ -34,11 +40,19 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
   // lowercase "admin" accounts. Normalizing avoids an empty page for them.
   const isAdmin = isFloorManagerOrAbove(user);
   
-  // Use persisted state if available, otherwise use default values
-  const [startDate, setStartDate] = useState(persistedState?.startDate || null);
-  const [endDate, setEndDate] = useState(persistedState?.endDate || null);
+  // Use persisted state if available, otherwise default to last month (matching
+  // HoursManagement) so switching to Calculation displays cached data immediately.
+  const defaultRange = useMemo(() => getDefaultLastMonthRange(), []);
+  const [startDate, setStartDate] = useState(persistedState?.startDate || defaultRange.start);
+  const [endDate, setEndDate] = useState(persistedState?.endDate || defaultRange.end);
   const [holidays, setHolidays] = useState(persistedState?.holidays || []);
-  const [usersData, setUsersData] = useState(persistedState?.usersData || []);
+  const [usersData, setUsersData] = useState(() => {
+    if (persistedState?.usersData?.length) return persistedState.usersData;
+    const initStart = persistedState?.startDate || defaultRange.start;
+    const initEnd = persistedState?.endDate || defaultRange.end;
+    const cached = getCachedSalaryHours(format(initStart, 'yyyy-MM-dd'), format(initEnd, 'yyyy-MM-dd'), selectedUserId);
+    return cached || [];
+  });
   const [userRates, setUserRates] = useState(persistedState?.userRates || {}); // userId -> perHourRate
   const [holidayHours, setHolidayHours] = useState((persistedState?.holidays?.length || 0) * 8);
   const [statusTab, setStatusTab] = useState('active');
@@ -144,7 +158,6 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
     const fromStr = format(startDate, 'yyyy-MM-dd');
     const toStr = format(endDate, 'yyyy-MM-dd');
-    const cacheKey = `${fromStr}|${toStr}|${selectedUserId || 'all'}`;
 
     const applyUsers = (users) => {
       setUsersData(users);
@@ -158,19 +171,11 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     };
 
     if (!forceRefresh) {
-      const cached = calcHoursCache.get(cacheKey);
-      if (cached && Date.now() - cached.at < CALC_HOURS_CACHE_TTL_MS) {
-        applyUsers(cached.users);
+      const cachedUsers = getCachedSalaryHours(fromStr, toStr, selectedUserId);
+      if (cachedUsers) {
+        applyUsers(cachedUsers);
         setLoading(false);
         return;
-      }
-      if (selectedUserId) {
-        const allCached = calcHoursCache.get(`${fromStr}|${toStr}|all`);
-        if (allCached && Date.now() - allCached.at < CALC_HOURS_CACHE_TTL_MS) {
-          applyUsers(allCached.users.filter((u) => String(u.userId) === String(selectedUserId)));
-          setLoading(false);
-          return;
-        }
       }
     }
 
@@ -189,7 +194,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
       if (response.success) {
         const users = sortBySurname(response.data.users || []);
-        calcHoursCache.set(cacheKey, { at: Date.now(), users });
+        setCachedSalaryHours(fromStr, toStr, selectedUserId, users);
         applyUsers(users);
       }
     } catch (error) {
@@ -274,10 +279,9 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
         description: `Salary calculated and saved for ${calculations.length} employees`,
       });
       
-      // Refresh data
-      setTimeout(() => {
-        fetchAllUsersHours();
-      }, 1000);
+      // Refresh data immediately with bypassed cache
+      clearSalaryHoursCache();
+      fetchAllUsersHours(true);
     } catch (error) {
       console.error('Error calculating salaries:', error);
       toast({
@@ -460,33 +464,40 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     const confirmedUserIds = [];
 
     try {
-      for (const userData of usersToConfirm) {
-        const perHourRate = toNumber(userRates[userData.userId]);
+      const startStr = format(startDate, 'yyyy-MM-dd');
+      const endStr = format(endDate, 'yyyy-MM-dd');
+      const BATCH_SIZE = 4;
 
-        // First save the calculation — the server returns the authoritative
-        // amount, which is what must be confirmed. Confirming a figure worked
-        // out in the browser would let the paid amount drift from the record.
-        const calcResponse = await api.post('/new-salary/calculate', {
-          userId: userData.userId,
-          startDate: format(startDate, 'yyyy-MM-dd'),
-          endDate: format(endDate, 'yyyy-MM-dd'),
-          holidays: holidays,
-          perHourRate: perHourRate
-        });
+      for (let i = 0; i < usersToConfirm.length; i += BATCH_SIZE) {
+        const batch = usersToConfirm.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (userData) => {
+            const perHourRate = toNumber(userRates[userData.userId]);
+            const calcResponse = await api.post('/new-salary/calculate', {
+              userId: userData.userId,
+              startDate: startStr,
+              endDate: endStr,
+              holidays,
+              perHourRate
+            });
 
-        if (calcResponse.success) {
-          const saved = calcResponse.data.salaryRecord;
-          // Then confirm the salary
-          const confirmResponse = await api.put(`/new-salary/confirm/${saved._id}`, {
-            confirmedSalary: saved.calculatedSalary,
-            confirmationNotes: 'Bulk confirmed'
-          });
-
-          if (confirmResponse.success) {
+            if (calcResponse.success) {
+              const saved = calcResponse.data.salaryRecord;
+              const confirmResponse = await api.put(`/new-salary/confirm/${saved._id}`, {
+                confirmedSalary: saved.calculatedSalary,
+                confirmationNotes: 'Bulk confirmed'
+              });
+              if (confirmResponse.success) return userData.userId;
+            }
+            return null;
+          })
+        );
+        results.forEach((id) => {
+          if (id) {
             confirmedCount++;
-            confirmedUserIds.push(userData.userId);
+            confirmedUserIds.push(id);
           }
-        }
+        });
       }
 
       if (confirmedCount > 0) {
@@ -682,7 +693,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                     value="all"
                     className="px-2 py-1 text-xs data-[state=active]:bg-blue-600 data-[state=active]:text-white dark:data-[state=active]:bg-blue-500 dark:data-[state=active]:text-zinc-950 font-semibold transition-colors"
                   >
-                    All ({usersWithWorkingHours.length})
+                    All ({employeeScopedData.length})
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
