@@ -25,7 +25,9 @@
       "tests/orgEmail"
     ],
     "forceExit": true,
-    "clearMocks": true
+    "clearMocks": true,
+    "globalSetup": "<rootDir>/tests/jest.globalSetup.js",
+    "globalTeardown": "<rootDir>/tests/jest.globalTeardown.js"
   },
   "author": "",
   "license": "ISC",

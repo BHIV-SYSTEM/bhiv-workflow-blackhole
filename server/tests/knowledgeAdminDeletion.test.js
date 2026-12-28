@@ -20,6 +20,9 @@ const mongoose = require("mongoose");
 const request = require("supertest");
 const express = require("express");
 const jwt = require("jsonwebtoken");
+const { getTestMongoUri } = require("./helpers/testMongo");
+
+jest.setTimeout(30000);
 
 const JWT_SECRET = process.env.JWT_SECRET || "blackhole-e2e-super-secret-key-2026";
 process.env.JWT_SECRET = JWT_SECRET;
@@ -86,9 +89,9 @@ describe("Feature: Knowledge Admin Context Deletion & Soft-Withdrawal", () => {
   });
 
   beforeAll(async () => {
-    mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/niyantran";
+    mongoUri = getTestMongoUri("knowledge_admin_deletion");
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
     }
 
     app = express();

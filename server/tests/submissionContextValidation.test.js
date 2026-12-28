@@ -27,17 +27,14 @@
 
 "use strict";
 
-// Load server/.env before beforeAll reads MONGODB_URI: without this the suite
-// falls back to mongodb://localhost:27017 (no server in CI/dev) and only
-// passes by luck when another suite in the same Jest worker happened to load
-// dotenv first — an order-dependent flake.
-require("dotenv").config();
-
 const mongoose = require("mongoose");
 const request = require("supertest");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
+const { getTestMongoUri } = require("./helpers/testMongo");
+
+jest.setTimeout(30000);
 
 const JWT_SECRET = process.env.JWT_SECRET || "blackhole-e2e-super-secret-key-2026";
 process.env.JWT_SECRET = JWT_SECRET;
@@ -79,9 +76,9 @@ describe("Milestone 4: Pre-Submission Context Validation Flow & Submit Button Gu
   let testDept;
 
   beforeAll(async () => {
-    const mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/niyantran";
+    const mongoUri = getTestMongoUri("submission_context_validation");
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
     }
 
     // Initialize express test app with both routes mounted

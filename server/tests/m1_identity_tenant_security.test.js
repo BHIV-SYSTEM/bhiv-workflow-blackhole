@@ -457,7 +457,8 @@ describe("Milestone 1 — Comprehensive Verification Suite", () => {
       expect(mockAxiosPost).toHaveBeenCalledTimes(1);
       const [calledUrl, calledPayload] = mockAxiosPost.mock.calls[0];
 
-      expect(calledPayload.submitted_by).toEqual({
+      expect(calledPayload.submitted_by).toBe("Aman Pal");
+      expect(calledPayload.submitted_by_identity).toEqual({
         user_id: user._id.toString(),
         canonical_employee_id: "EMP-BHIV-080",
         name: "Aman Pal",
@@ -564,61 +565,73 @@ describe("Milestone 1 — Comprehensive Verification Suite", () => {
       expect(res.body.error).toContain("Not authorized to access these tasks");
     });
 
-    it("allows user to retrieve their own tasks", async () => {
-      const userAId = new mongoose.Types.ObjectId();
-      const token = jwt.sign({ id: userAId.toString(), role: "User" }, process.env.JWT_SECRET);
-
-      jest.spyOn(User, "findById").mockResolvedValueOnce({ _id: userAId, name: "User A" });
-      jest.spyOn(Task, "find").mockReturnValue({
+    function mockTaskLookup(tasks) {
+      const taskFind = jest.spyOn(Task, "find").mockReturnValue({
         populate: jest.fn().mockReturnValue({
           populate: jest.fn().mockReturnValue({
             sort: jest.fn().mockReturnValue({
               limit: jest.fn().mockReturnValue({
-                lean: jest.fn().mockResolvedValue([{ title: "My Task" }]),
+                lean: jest.fn().mockResolvedValue(tasks),
               }),
             }),
           }),
         }),
       });
+      const submissionFind = jest.spyOn(TaskSubmission, "find").mockReturnValue({
+        sort: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([]),
+        }),
+      });
+      return { taskFind, submissionFind };
+    }
+
+    it("allows user to retrieve their own tasks", async () => {
+      const userAId = new mongoose.Types.ObjectId();
+      const taskId = new mongoose.Types.ObjectId();
+      const token = jwt.sign({ id: userAId.toString(), role: "User" }, process.env.JWT_SECRET);
+
+      const userFind = jest
+        .spyOn(User, "findById")
+        .mockResolvedValueOnce({ _id: userAId, name: "User A" });
+      const { taskFind, submissionFind } = mockTaskLookup([{ _id: taskId, title: "My Task" }]);
 
       const res = await request(app)
         .get(`/api/users/${userAId.toString()}/tasks`)
         .set("x-auth-token", token);
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual([{ title: "My Task" }]);
+      expect(res.body).toEqual([
+        { _id: taskId.toString(), title: "My Task", submission: null },
+      ]);
 
-      User.findById.mockRestore();
-      Task.find.mockRestore();
+      userFind.mockRestore();
+      taskFind.mockRestore();
+      submissionFind.mockRestore();
     });
 
     it("allows admin to retrieve any user's tasks", async () => {
       const adminId = new mongoose.Types.ObjectId();
       const targetUserId = new mongoose.Types.ObjectId();
+      const taskId = new mongoose.Types.ObjectId();
       const adminToken = jwt.sign({ id: adminId.toString(), role: "Admin" }, process.env.JWT_SECRET);
 
-      jest.spyOn(User, "findById").mockResolvedValueOnce({ _id: targetUserId, name: "Target User" });
-      jest.spyOn(Task, "find").mockReturnValue({
-        populate: jest.fn().mockReturnValue({
-          populate: jest.fn().mockReturnValue({
-            sort: jest.fn().mockReturnValue({
-              limit: jest.fn().mockReturnValue({
-                lean: jest.fn().mockResolvedValue([{ title: "Target Task" }]),
-              }),
-            }),
-          }),
-        }),
-      });
+      const userFind = jest
+        .spyOn(User, "findById")
+        .mockResolvedValueOnce({ _id: targetUserId, name: "Target User" });
+      const { taskFind, submissionFind } = mockTaskLookup([{ _id: taskId, title: "Target Task" }]);
 
       const res = await request(app)
         .get(`/api/users/${targetUserId.toString()}/tasks`)
         .set("x-auth-token", adminToken);
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual([{ title: "Target Task" }]);
+      expect(res.body).toEqual([
+        { _id: taskId.toString(), title: "Target Task", submission: null },
+      ]);
 
-      User.findById.mockRestore();
-      Task.find.mockRestore();
+      userFind.mockRestore();
+      taskFind.mockRestore();
+      submissionFind.mockRestore();
     });
   });
 });

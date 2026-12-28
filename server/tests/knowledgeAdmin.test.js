@@ -36,6 +36,9 @@ const taskIngestionRoutes = require("../routes/taskIngestion");
 const { generateCanonicalTaskPacket } = require("../services/taskIngestionService");
 const { isGovernorCaller, isAdminCaller, incrementVersion, validateContextInternal } = knowledgeAdminRoutes;
 const { migrateProductContexts, resolveUserForRecord } = require("../scripts/migrateProductContexts");
+const { getTestMongoUri } = require("./helpers/testMongo");
+
+jest.setTimeout(30000);
 
 // Helper to create test JWT tokens
 function generateToken(payload) {
@@ -60,9 +63,9 @@ describe("Milestone 3: Knowledge Admin Multi-Product Support & Akash Sir Approva
   let mongoUri;
 
   beforeAll(async () => {
-    mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/niyantran";
+    mongoUri = getTestMongoUri("knowledge_admin");
     if (mongoose.connection.readyState === 0) {
-      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+      await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
     }
 
     // Build Express application for testing routes
