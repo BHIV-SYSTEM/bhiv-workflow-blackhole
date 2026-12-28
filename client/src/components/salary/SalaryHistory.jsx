@@ -26,6 +26,9 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+const HISTORY_CACHE_TTL_MS = 60 * 1000;
+let historyBucketsCache = null;
+
 const SalaryHistory = () => {
   const [buckets, setBuckets] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -35,18 +38,28 @@ const SalaryHistory = () => {
   const [deletingBucket, setDeletingBucket] = useState(null);
   const { toast } = useToast();
 
-  const fetchSalaryBuckets = async () => {
+  const fetchSalaryBuckets = async (forceRefresh = false) => {
+    if (!forceRefresh && historyBucketsCache && Date.now() - historyBucketsCache.at < HISTORY_CACHE_TTL_MS) {
+      setBuckets(historyBucketsCache.data);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     try {
-      const response = await api.get('/new-salary/history/buckets');
+      const response = await api.get('/new-salary/history/buckets', {
+        params: forceRefresh ? { refresh: '1' } : undefined
+      });
       if (response.success) {
-        setBuckets(response.data || []);
+        const data = response.data || [];
+        historyBucketsCache = { at: Date.now(), data };
+        setBuckets(data);
       }
     } catch (error) {
       console.error('Error fetching salary buckets:', error);
       toast({
         title: 'Error',
-        description: 'Failed to fetch salary history',
+        description: error.response?.data?.error || error.message || 'Failed to fetch salary history',
         variant: 'destructive'
       });
     } finally {
@@ -55,7 +68,7 @@ const SalaryHistory = () => {
   };
 
   useEffect(() => {
-    fetchSalaryBuckets();
+    fetchSalaryBuckets(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -134,7 +147,8 @@ const SalaryHistory = () => {
           title: 'Bucket Deleted',
           description: `Successfully deleted ${response.data?.deletedCount || bucket.employeeCount} salary record(s)`,
         });
-        fetchSalaryBuckets();
+        historyBucketsCache = null;
+        fetchSalaryBuckets(true);
       }
     } catch (error) {
       console.error('Error deleting bucket:', error);

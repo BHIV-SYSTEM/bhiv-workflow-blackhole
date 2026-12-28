@@ -484,6 +484,7 @@ dailyAttendanceSchema.index({ date: 1, isPresent: 1 });
 dailyAttendanceSchema.index({ user: 1, isVerified: 1, date: -1 });
 dailyAttendanceSchema.index({ hasDiscrepancy: 1, date: -1 });
 dailyAttendanceSchema.index({ approvalStatus: 1, date: -1 });
+dailyAttendanceSchema.index({ autoEnded: 1, isPresent: 1, isLeave: 1, date: -1 });
 
 // Virtual for status display
 dailyAttendanceSchema.virtual('statusDisplay').get(function() {

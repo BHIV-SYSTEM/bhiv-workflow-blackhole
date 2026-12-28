@@ -19,6 +19,9 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+const CONFIRMED_CACHE_TTL_MS = 60 * 1000;
+const confirmedCache = new Map();
+
 const ConfirmedSalary = ({ selectedUserId }) => {
   const [confirmedRecords, setConfirmedRecords] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -31,10 +34,33 @@ const ConfirmedSalary = ({ selectedUserId }) => {
   const [creatingBucket, setCreatingBucket] = useState(false);
   const { toast } = useToast();
 
-  const fetchConfirmedSalaries = async () => {
+  const fetchConfirmedSalaries = async (forceRefresh = false) => {
+    const cacheKey = selectedUserId || 'all';
+    if (!forceRefresh) {
+      const cached = confirmedCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < CONFIRMED_CACHE_TTL_MS) {
+        setConfirmedRecords(cached.records);
+        setLoading(false);
+        return;
+      }
+      if (selectedUserId) {
+        const allCached = confirmedCache.get('all');
+        if (allCached && Date.now() - allCached.at < CONFIRMED_CACHE_TTL_MS) {
+          setConfirmedRecords(allCached.records.filter((r) => String(r.user?._id) === String(selectedUserId)));
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
     setLoading(true);
     try {
-      const response = await api.get('/new-salary/confirmed');
+      const response = await api.get('/new-salary/confirmed', {
+        params: {
+          ...(selectedUserId ? { userId: selectedUserId } : {}),
+          ...(forceRefresh ? { refresh: '1' } : {})
+        }
+      });
       if (response.success) {
         const payload = response.data;
         // New shape: { records, allUsers }. Legacy shape was a bare array.
@@ -54,13 +80,15 @@ const ConfirmedSalary = ({ selectedUserId }) => {
             endDate: null
           }));
 
-        setConfirmedRecords(sortBySurname([...records, ...placeholders]));
+        const sorted = sortBySurname([...records, ...placeholders]);
+        confirmedCache.set(cacheKey, { at: Date.now(), records: sorted });
+        setConfirmedRecords(sorted);
       }
     } catch (error) {
       console.error('Error fetching confirmed salaries:', error);
       toast({
         title: 'Error',
-        description: 'Failed to fetch confirmed salaries',
+        description: error.response?.data?.error || error.message || 'Failed to fetch confirmed salaries',
         variant: 'destructive'
       });
     } finally {
@@ -69,9 +97,9 @@ const ConfirmedSalary = ({ selectedUserId }) => {
   };
 
   useEffect(() => {
-    fetchConfirmedSalaries();
+    fetchConfirmedSalaries(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedUserId]);
 
   const handleEdit = (record) => {
     setSelectedRecord(record);
@@ -123,7 +151,8 @@ const ConfirmedSalary = ({ selectedUserId }) => {
           description: 'Confirmed salary updated successfully'
         });
         setEditDialogOpen(false);
-        fetchConfirmedSalaries();
+        confirmedCache.clear();
+        fetchConfirmedSalaries(true);
       }
     } catch (error) {
       console.error('Error updating confirmed salary:', error);
@@ -147,7 +176,8 @@ const ConfirmedSalary = ({ selectedUserId }) => {
           title: 'Success',
           description: 'Salary confirmation removed successfully'
         });
-        fetchConfirmedSalaries();
+        confirmedCache.clear();
+        fetchConfirmedSalaries(true);
       }
     } catch (error) {
       console.error('Error removing confirmation:', error);
@@ -200,6 +230,7 @@ const ConfirmedSalary = ({ selectedUserId }) => {
           description: `Successfully created bucket with ${confirmedOnly.length} salary record(s). View in History tab.`,
         });
         // Keep employees who are still unconfirmed visible in the list
+        confirmedCache.clear();
         setConfirmedRecords(confirmedRecords.filter((r) => r.isConfirmed === false));
       }
     } catch (error) {

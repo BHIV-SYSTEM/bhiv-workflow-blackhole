@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -25,6 +25,9 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+const CALC_HOURS_CACHE_TTL_MS = 60 * 1000;
+const calcHoursCache = new Map();
+
 const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, onStateChange }) => {
   const { user } = useAuth();
   // Salary endpoints allow Floor Manager and above, including legacy
@@ -48,6 +51,7 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
   const [confirmNotes, setConfirmNotes] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const requestSeqRef = useRef(0);
   const { toast } = useToast();
 
   // Persist state changes to parent component
@@ -68,18 +72,13 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     persistState();
   }, [startDate, endDate, holidays, userRates, persistState]);
 
-  // Fetch all users with their hours when date range changes
+  // Fetch users with their hours when date range or selected employee changes
   useEffect(() => {
     if (startDate && endDate && isAdmin) {
-      // Only fetch if we don't have data or dates changed
-      if (usersData.length === 0 || 
-          persistedState?.startDate?.getTime?.() !== startDate?.getTime?.() ||
-          persistedState?.endDate?.getTime?.() !== endDate?.getTime?.()) {
-        fetchAllUsersHours();
-      }
+      fetchAllUsersHours(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startDate, endDate, isAdmin]);
+  }, [startDate, endDate, selectedUserId, isAdmin]);
 
   // Calculate holiday hours when holidays change
   useEffect(() => {
@@ -140,38 +139,71 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     return sortBySurname(filtered);
   }, [employeeScopedData, statusTab]);
 
-  const fetchAllUsersHours = async () => {
+  const fetchAllUsersHours = async (forceRefresh = false) => {
     if (!startDate || !endDate) return;
 
+    const fromStr = format(startDate, 'yyyy-MM-dd');
+    const toStr = format(endDate, 'yyyy-MM-dd');
+    const cacheKey = `${fromStr}|${toStr}|${selectedUserId || 'all'}`;
+
+    const applyUsers = (users) => {
+      setUsersData(users);
+      setUserRates((prev) => {
+        const next = { ...prev };
+        users.forEach((u) => {
+          if (next[u.userId] === undefined) next[u.userId] = '';
+        });
+        return next;
+      });
+    };
+
+    if (!forceRefresh) {
+      const cached = calcHoursCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < CALC_HOURS_CACHE_TTL_MS) {
+        applyUsers(cached.users);
+        setLoading(false);
+        return;
+      }
+      if (selectedUserId) {
+        const allCached = calcHoursCache.get(`${fromStr}|${toStr}|all`);
+        if (allCached && Date.now() - allCached.at < CALC_HOURS_CACHE_TTL_MS) {
+          applyUsers(allCached.users.filter((u) => String(u.userId) === String(selectedUserId)));
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     try {
       const response = await api.get('/new-salary/hours/all', {
         params: {
-          fromDate: format(startDate, 'yyyy-MM-dd'),
-          toDate: format(endDate, 'yyyy-MM-dd')
+          fromDate: fromStr,
+          toDate: toStr,
+          ...(selectedUserId ? { userId: selectedUserId } : {}),
+          ...(forceRefresh ? { refresh: '1' } : {})
         }
       });
+      if (reqId !== requestSeqRef.current) return;
 
       if (response.success) {
         const users = sortBySurname(response.data.users || []);
-        setUsersData(users);
-        
-        // Initialize rates object with empty values
-        const initialRates = {};
-        users.forEach(u => {
-          initialRates[u.userId] = userRates[u.userId] || '';
-        });
-        setUserRates(initialRates);
+        calcHoursCache.set(cacheKey, { at: Date.now(), users });
+        applyUsers(users);
       }
     } catch (error) {
+      if (reqId !== requestSeqRef.current) return;
       console.error('Error fetching users hours:', error);
       toast({
         title: 'Error',
-        description: 'Failed to fetch users hours',
+        description: error.response?.data?.error || error.message || 'Failed to fetch users hours',
         variant: 'destructive'
       });
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 

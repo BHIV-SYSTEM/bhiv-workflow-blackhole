@@ -26,7 +26,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const AUTO_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
-const MAX_AUTO_ATTEMPTS_PER_VERSION = 2;
+const MAX_AUTO_ATTEMPTS_PER_VERSION = 5;
 
 class UpdateManager {
   /**
@@ -234,29 +234,84 @@ class UpdateManager {
       this.pushState();
 
       if (preferSilent) {
-        // Silent NSIS install (/S) + automatic relaunch of the updated app executable.
+        // Write a dedicated PowerShell updater script so paths with spaces/quotes
+        // never break inline command parsing, wait for THIS exact PID to exit,
+        // run NSIS silently (/S), log every step to %TEMP%, and relaunch the app.
+        const updaterScriptPath = path.join(tempDir, 'niyantran-autoupdate.ps1');
+        const logPath = path.join(tempDir, 'niyantran-autoupdate.log');
         const escapedInstaller = target.replace(/'/g, "''");
         const escapedExe = process.execPath.replace(/'/g, "''");
-        const psScript = `Start-Sleep -Milliseconds 1200; Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/S' -Wait; Start-Process -FilePath '${escapedExe}'`;
+        const escapedLog = logPath.replace(/'/g, "''");
+        const fallbackExe = path.join(
+          process.env.LOCALAPPDATA || '',
+          'Programs',
+          'employee-activity-agent',
+          'Employee Activity Agent.exe'
+        ).replace(/'/g, "''");
+
+        const psLines = [
+          `$log = '${escapedLog}'`,
+          `function Write-Log($msg) { try { Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 'o') + "] " + $msg) } catch {} }`,
+          `Write-Log "Starting silent auto-update to v${targetVersion} (waiting for PID ${process.pid})"`,
+          `try { Wait-Process -Id ${process.pid} -Timeout 15 -ErrorAction SilentlyContinue } catch {}`,
+          `Start-Sleep -Milliseconds 800`,
+          `$installer = '${escapedInstaller}'`,
+          `try {`,
+          `  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru`,
+          `  Write-Log ("Installer exited with code " + $proc.ExitCode)`,
+          `} catch {`,
+          `  Write-Log ("Installer launch failed: " + $_.Exception.Message)`,
+          `}`,
+          `Start-Sleep -Milliseconds 800`,
+          `$running = Get-Process -Name 'Employee Activity Agent' -ErrorAction SilentlyContinue`,
+          `if (-not $running) {`,
+          `  $exe = '${escapedExe}'`,
+          `  if (-not (Test-Path -LiteralPath $exe)) { $exe = '${fallbackExe}' }`,
+          `  if (Test-Path -LiteralPath $exe) {`,
+          `    Write-Log ("Relaunching " + $exe)`,
+          `    try { Start-Process -FilePath $exe } catch { Write-Log ("Relaunch failed: " + $_.Exception.Message) }`,
+          `  } else {`,
+          `    Write-Log "Executable not found for relaunch"`,
+          `  }`,
+          `} else {`,
+          `  Write-Log "Agent already running after install"`,
+          `}`,
+          `try { Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue } catch {}`
+        ];
+        fs.writeFileSync(updaterScriptPath, psLines.join('\r\n'), 'utf8');
+
         const child = this._spawn('powershell.exe', [
           '-NoProfile',
           '-WindowStyle', 'Hidden',
           '-ExecutionPolicy', 'Bypass',
-          '-Command',
-          psScript
+          '-File',
+          updaterScriptPath
         ], { detached: true, stdio: 'ignore', windowsHide: true });
         if (child && typeof child.unref === 'function') child.unref();
 
         setTimeout(() => {
-          try { if (app) app.quit(); } catch (e) { /* ignore */ }
-        }, 450);
+          try {
+            if (app) {
+              app.isQuitting = true;
+              app.quit();
+            }
+          } catch (e) { /* ignore */ }
+        }, 400);
+        setTimeout(() => {
+          try { if (app) app.exit(0); } catch (e) { /* ignore */ }
+        }, 2500);
       } else {
         // Interactive installer (dev build or non-Windows): launch detached, then quit.
         const child = this._spawn(target, [], { detached: true, stdio: 'ignore' });
         if (child && typeof child.unref === 'function') child.unref();
 
         setTimeout(() => {
-          try { if (app) app.quit(); } catch (e) { /* ignore */ }
+          try {
+            if (app) {
+              app.isQuitting = true;
+              app.quit();
+            }
+          } catch (e) { /* ignore */ }
         }, 1200);
       }
 

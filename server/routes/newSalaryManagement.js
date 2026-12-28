@@ -36,10 +36,11 @@ const getBranchQuery = (req) => {
  * Query params: fromDate, toDate (ISO date strings)
  * Admin only
  */
-// Small in-memory cache for /hours/all so repeat views and tab switches return in <1ms.
+// Small in-memory caches for Salary Management tabs so repeat loads return in <1ms.
 const HOURS_ALL_CACHE_TTL_MS = 60 * 1000;
 const HOURS_ALL_CACHE_MAX = 50;
 const hoursAllCache = new Map();
+const salaryTabCache = new Map();
 
 function getHoursAllCache(key) {
   const entry = hoursAllCache.get(key);
@@ -57,6 +58,30 @@ function setHoursAllCache(key, payload) {
     if (oldestKey !== undefined) hoursAllCache.delete(oldestKey);
   }
   hoursAllCache.set(key, { at: Date.now(), payload });
+}
+
+function getTabCache(key, ttlMs = 30 * 1000) {
+  const entry = salaryTabCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= ttlMs) {
+    salaryTabCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setTabCache(key, payload) {
+  if (salaryTabCache.size >= 80) {
+    const oldestKey = salaryTabCache.keys().next().value;
+    if (oldestKey !== undefined) salaryTabCache.delete(oldestKey);
+  }
+  salaryTabCache.set(key, { at: Date.now(), payload });
+}
+
+function clearTabCachePrefix(prefix) {
+  for (const key of salaryTabCache.keys()) {
+    if (key.startsWith(prefix)) salaryTabCache.delete(key);
+  }
 }
 
 router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
@@ -1545,6 +1570,8 @@ router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res)
     record.status = 'Confirmed';
 
     await record.save();
+    clearTabCachePrefix('confirmed|');
+    hoursAllCache.clear();
 
     // Populate user info for response
     await record.populate('user', 'name email employeeId');
@@ -1570,7 +1597,13 @@ router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res)
  */
 router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
-    const { startDate, endDate, userId } = req.query;
+    const { startDate, endDate, userId, refresh } = req.query;
+    const branchKey = String(req.headers['x-branch'] || req.query.branch || 'all');
+    const cacheKey = `confirmed|${branchKey}|${userId || 'all'}|${startDate || ''}|${endDate || ''}`;
+    if (refresh !== '1' && refresh !== 'true') {
+      const cached = getTabCache(cacheKey, 30 * 1000);
+      if (cached) return res.json(cached);
+    }
 
     // Only get confirmed records that are NOT bucketed yet
     const query = { 
@@ -1588,23 +1621,25 @@ router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
       if (endDate) query.startDate.$lte = new Date(endDate);
     }
 
-    const records = await NewSalaryRecord.find(query)
-      .sort({ confirmedAt: -1 })
-      .populate('user', 'name email employeeId department')
-      .populate('confirmedBy', 'name email')
-      .populate('calculatedBy', 'name email')
-      .select('-__v');
+    const branchQuery = getBranchQuery(req);
+    const userQuery = userId ? { _id: userId, ...branchQuery } : { stillExist: 1, ...branchQuery };
+
+    const [records, allUsers] = await Promise.all([
+      NewSalaryRecord.find(query)
+        .sort({ confirmedAt: -1 })
+        .populate('user', 'name email employeeId department')
+        .populate('confirmedBy', 'name email')
+        .populate('calculatedBy', 'name email')
+        .select('-__v')
+        .lean(),
+      User.find(userQuery)
+        .select('name email employeeId department role branch stillExist')
+        .lean()
+    ]);
 
     records.sort(compareBySurname);
 
-    // Every employee is returned too, so the tab can show who has NOT been
-    // confirmed yet instead of silently omitting them.
-    const branchQuery = getBranchQuery(req);
-    const allUsers = await User.find({ stillExist: 1, ...branchQuery })
-      .select('name email employeeId department role branch stillExist')
-      .lean();
-
-    res.json({
+    const payload = {
       success: true,
       data: {
         // Same read-time presentation as /records: payable vs gross hours
@@ -1620,7 +1655,9 @@ router.get('/confirmed', auth, floorManagerOrAboveAuth, async (req, res) => {
           stillExist: u.stillExist
         })))
       }
-    });
+    };
+    setTabCache(cacheKey, payload);
+    res.json(payload);
   } catch (error) {
     console.error('Error fetching confirmed salaries:', error);
     res.status(500).json({ error: 'Failed to fetch confirmed salaries' });
@@ -1683,6 +1720,7 @@ router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, re
     record.confirmedAt = new Date();
 
     await record.save();
+    clearTabCachePrefix('confirmed|');
 
     await record.populate('user', 'name email employeeId department');
     await record.populate('confirmedBy', 'name email');
@@ -1723,6 +1761,7 @@ router.delete('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req,
     record.status = 'Calculated';
 
     await record.save();
+    clearTabCachePrefix('confirmed|');
 
     res.json({
       success: true,
@@ -1748,6 +1787,13 @@ router.delete('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req,
  */
 router.get('/history/buckets', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
+    const { refresh } = req.query;
+    const cacheKey = 'history|buckets';
+    if (refresh !== '1' && refresh !== 'true') {
+      const cached = getTabCache(cacheKey, 60 * 1000);
+      if (cached) return res.json(cached);
+    }
+
     // Aggregate bucketed salaries by date range (startDate + endDate combination)
     const buckets = await NewSalaryRecord.aggregate([
       {
@@ -1784,12 +1830,12 @@ router.get('/history/buckets', auth, floorManagerOrAboveAuth, async (req, res) =
       }
     ]);
 
-    console.log(`📁 Found ${buckets.length} salary periods (buckets)`);
-
-    res.json({
+    const payload = {
       success: true,
       data: buckets
-    });
+    };
+    setTabCache(cacheKey, payload);
+    res.json(payload);
   } catch (error) {
     console.error('Error fetching salary buckets:', error);
     res.status(500).json({ 
@@ -1841,7 +1887,8 @@ router.get('/history/bucket-details', auth, floorManagerOrAboveAuth, async (req,
         select: 'name color'
       }
     })
-    .populate('confirmedBy', 'name email');
+    .populate('confirmedBy', 'name email')
+    .lean();
 
     records.sort(compareBySurname);
 
@@ -1897,6 +1944,10 @@ router.post('/history/create-bucket', auth, floorManagerOrAboveAuth, async (req,
 
     console.log(`📁 Created bucket with ${result.modifiedCount} salary records`);
 
+    clearTabCachePrefix('confirmed|');
+    clearTabCachePrefix('history|');
+    hoursAllCache.clear();
+
     res.json({
       success: true,
       message: `Successfully created bucket with ${result.modifiedCount} salary record(s)`,
@@ -1948,6 +1999,7 @@ router.delete('/history/delete-bucket', auth, floorManagerOrAboveAuth, async (re
       }
     });
 
+    clearTabCachePrefix('history|');
     console.log(`🗑️ Deleted bucket with ${result.deletedCount} salary records`);
 
     res.json({
@@ -2125,7 +2177,12 @@ router.get('/analytics', auth, floorManagerOrAboveAuth, async (req, res) => {
  */
 router.get('/spam-users', auth, floorManagerOrAboveAuth, async (req, res) => {
   try {
-    const { fromDate, toDate } = req.query;
+    const { fromDate, toDate, refresh } = req.query;
+    const cacheKey = `spam|${fromDate || ''}|${toDate || ''}`;
+    if (refresh !== '1' && refresh !== 'true') {
+      const cached = getTabCache(cacheKey, 30 * 1000);
+      if (cached) return res.json(cached);
+    }
 
     // Parse date range (optional)
     let startDate, endDate;
@@ -2247,7 +2304,7 @@ router.get('/spam-users', auth, floorManagerOrAboveAuth, async (req, res) => {
       }))
       .sort(compareBySurname);
 
-    res.json({
+    const payload = {
       success: true,
       data: {
         spamUsers,
@@ -2258,7 +2315,9 @@ router.get('/spam-users', auth, floorManagerOrAboveAuth, async (req, res) => {
           to: endDate.toISOString()
         } : null
       }
-    });
+    };
+    setTabCache(cacheKey, payload);
+    res.json(payload);
   } catch (error) {
     console.error('Error fetching spam users:', error);
     res.status(500).json({
@@ -2598,6 +2657,8 @@ router.post('/spam-users/bulk-validate', auth, floorManagerOrAboveAuth, async (r
       }
     }
 
+    clearTabCachePrefix('spam|');
+    hoursAllCache.clear();
     res.json({
       success: true,
       message: `${result.modifiedCount} records ${action === 'validate' ? 'validated' : 'marked as spam'} successfully`,

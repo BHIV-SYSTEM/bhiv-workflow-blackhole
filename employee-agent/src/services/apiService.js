@@ -792,6 +792,8 @@ class ApiService {
       const response = await this.client.get('/api/agent/installer/download', {
         responseType: 'arraybuffer',
         timeout: 10 * 60 * 1000, // ~77 MB installer on a slow link
+        maxContentLength: Infinity,
+        maxBodyLength: Infinity,
       });
       return { success: true, data: response.data };
     } catch (error) {

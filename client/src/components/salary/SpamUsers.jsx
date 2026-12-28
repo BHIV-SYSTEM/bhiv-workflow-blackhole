@@ -22,6 +22,9 @@ import {
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 
+const SPAM_CACHE_TTL_MS = 60 * 1000;
+const spamUsersCache = new Map();
+
 const SpamUsers = () => {
   const { user } = useAuth();
   const [spamUsers, setSpamUsers] = useState([]);
@@ -47,24 +50,37 @@ const SpamUsers = () => {
   // Fetch spam users data
   useEffect(() => {
     if (fromDate && toDate) {
-      fetchSpamUsers();
+      fetchSpamUsers(false);
     }
   }, [fromDate, toDate]);
 
-  const fetchSpamUsers = async () => {
+  const fetchSpamUsers = async (forceRefresh = false) => {
     if (!fromDate || !toDate) return;
+
+    const cacheKey = `${fromDate}|${toDate}`;
+    if (!forceRefresh) {
+      const cached = spamUsersCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < SPAM_CACHE_TTL_MS) {
+        setSpamUsers(cached.users);
+        setLoading(false);
+        return;
+      }
+    }
 
     setLoading(true);
     try {
       const response = await api.get('/new-salary/spam-users', {
         params: {
           fromDate: fromDate,
-          toDate: toDate
+          toDate: toDate,
+          ...(forceRefresh ? { refresh: '1' } : {})
         }
       });
 
       if (response.success) {
-        setSpamUsers(sortBySurname(response.data?.spamUsers || []));
+        const sorted = sortBySurname(response.data?.spamUsers || []);
+        spamUsersCache.set(cacheKey, { at: Date.now(), users: sorted });
+        setSpamUsers(sorted);
         
         if (response.data?.spamUsers?.length === 0) {
           toast({
@@ -106,8 +122,9 @@ const SpamUsers = () => {
         });
         
         // Refresh data after a short delay to ensure backend has processed
+        spamUsersCache.clear();
         setTimeout(() => {
-          fetchSpamUsers();
+          fetchSpamUsers(true);
         }, 500);
         
         setActionDialogOpen(false);
@@ -151,8 +168,9 @@ const SpamUsers = () => {
         });
         
         // Refresh data after a short delay to ensure backend has processed
+        spamUsersCache.clear();
         setTimeout(() => {
-          fetchSpamUsers();
+          fetchSpamUsers(true);
         }, 500);
         
         setReason('');
@@ -232,7 +250,7 @@ const SpamUsers = () => {
           </div>
           <div className="flex items-end">
             <Button 
-              onClick={fetchSpamUsers} 
+              onClick={() => fetchSpamUsers(true)} 
               disabled={loading || !fromDate || !toDate}
               className="w-full"
             >

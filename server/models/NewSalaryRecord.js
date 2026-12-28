@@ -178,6 +178,8 @@ const newSalaryRecordSchema = new mongoose.Schema({
 newSalaryRecordSchema.index({ user: 1, startDate: 1, endDate: 1 });
 newSalaryRecordSchema.index({ calculatedAt: -1 });
 newSalaryRecordSchema.index({ status: 1 });
+newSalaryRecordSchema.index({ isConfirmed: 1, isBucketed: 1, confirmedAt: -1 });
+newSalaryRecordSchema.index({ isConfirmed: 1, isBucketed: 1, startDate: -1, endDate: -1 });
 
 // Virtual for holiday count
 newSalaryRecordSchema.virtual('holidayCount').get(function() {
