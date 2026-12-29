@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './auth-context';
+import { handleAuthInvalidation } from '../lib/api';
 
 const SocketContext = createContext();
 
@@ -52,6 +53,14 @@ export const SocketProvider = ({ children }) => {
       socketInstance.on('connect_error', (error) => {
         console.error('🔌 Socket connection error:', error);
         setConnected(false);
+      });
+
+      // Forced logout when an account's password is changed or deactivated
+      socketInstance.on('auth:force-logout', (payload) => {
+        handleAuthInvalidation({
+          code: payload?.reason || 'PASSWORD_CHANGED',
+          error: payload?.message || 'Your password was changed. Please log in again.',
+        });
       });
 
       // Attendance event handlers

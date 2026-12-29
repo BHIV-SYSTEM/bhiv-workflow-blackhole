@@ -51,10 +51,28 @@ async function verifyPassword(candidate, stored) {
   return { isMatch, needsRehash: isMatch };
 }
 
+/**
+ * Emits a real-time force-logout event to all connected sessions of `userId`
+ * after their password changes so active browser tabs sign out immediately.
+ */
+function emitForceLogoutForPasswordChange(req, userId) {
+  try {
+    const io = req?.io || req?.app?.get?.("io");
+    if (!io || !userId) return;
+    io.to(`user_${String(userId)}`).emit("auth:force-logout", {
+      reason: "PASSWORD_CHANGED",
+      message: "Your password was changed. Please log in again.",
+    });
+  } catch {
+    // Non-blocking: JWT tokenVersion check in auth middleware still enforces logout on the next API call.
+  }
+}
+
 module.exports = {
   BCRYPT_ROUNDS,
   isPasswordHashed,
   hashPassword,
   verifyPassword,
+  emitForceLogoutForPasswordChange,
 };
 

@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Loader2, Eye, EyeOff, Lock, Mail, Sparkles, AlertCircle, ArrowRight } from "lucide-react"
 import { useAuth } from "../context/auth-context"
+import { AUTH_NOTICE_STORAGE_KEY } from "../lib/api"
 import { AuthLayoutShell } from "../components/auth/AuthLayoutShell"
 
 export default function Login() {
@@ -26,8 +27,18 @@ export default function Login() {
 
   useEffect(() => {
     const queryError = searchParams.get("error")
-    if (queryError) {
-      setAuthError(queryError)
+    let storedNotice = ""
+    try {
+      storedNotice = sessionStorage.getItem(AUTH_NOTICE_STORAGE_KEY) || ""
+      if (storedNotice) {
+        sessionStorage.removeItem(AUTH_NOTICE_STORAGE_KEY)
+      }
+    } catch {
+      // ignore storage access issues
+    }
+    const notice = queryError || storedNotice
+    if (notice) {
+      setAuthError(notice)
     }
   }, [searchParams])
 

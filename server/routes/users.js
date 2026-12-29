@@ -7,7 +7,7 @@ const Notification = require("../models/Notification")
 const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
 const auditLogService = require('../services/auditLogService');
-const { hashPassword, verifyPassword } = require("../utils/password");
+const { hashPassword, verifyPassword, emitForceLogoutForPasswordChange } = require("../utils/password");
 const {
   ROLES,
   normalizeRole,
@@ -850,12 +850,17 @@ router.put("/:id/password", auth, async (req, res) => {
       return res.status(400).json({ error: "Current password is incorrect" })
     }
 
-    // Hash and store new password
+    // Hash and store new password (bump tokenVersion so existing sessions sign out)
     user.password = await hashPassword(newPassword)
+    user.tokenVersion = (Number(user.tokenVersion) || 0) + 1
+    user.passwordChangedAt = new Date()
+    if (!user.$locals) user.$locals = {}
+    user.$locals.tokenVersionBumped = true
     await user.save()
 
     await auditLogService.log(req.user.id, 'USER_PASSWORD_CHANGED', 'USER', user._id)
     console.log(`🔐 [AUDIT] User ${req.user.id} changed password for ${user.email}`)
+    emitForceLogoutForPasswordChange(req, user._id)
 
     res.json({ message: "Password updated successfully" })
   } catch (error) {

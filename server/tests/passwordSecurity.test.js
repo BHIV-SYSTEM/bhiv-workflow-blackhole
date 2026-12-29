@@ -33,6 +33,12 @@ const { isPasswordHashed, hashPassword, verifyPassword } = require("../utils/pas
 
 const app = express();
 app.use(express.json());
+const emitSpy = jest.fn();
+const toSpy = jest.fn(() => ({ emit: emitSpy }));
+app.use((req, res, next) => {
+  req.io = { emit: jest.fn(), to: toSpy };
+  next();
+});
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/admin", adminRoutes);
@@ -173,6 +179,13 @@ describe("Auth, Admin, and User password endpoints", () => {
     expect(saveMock).toHaveBeenCalledTimes(1);
     expect(isPasswordHashed(targetDoc.password)).toBe(true);
     expect(await bcrypt.compare("afterPass2", targetDoc.password)).toBe(true);
+    expect(targetDoc.tokenVersion).toBe(1);
+    expect(targetDoc.passwordChangedAt).toBeInstanceOf(Date);
+    expect(toSpy).toHaveBeenCalledWith("user_target-1");
+    expect(emitSpy).toHaveBeenCalledWith("auth:force-logout", {
+      reason: "PASSWORD_CHANGED",
+      message: "Your password was changed. Please log in again.",
+    });
     expect(res.body.password).toBeUndefined();
     expect(auditLogService.log).toHaveBeenCalledWith(
       "admin-1",
@@ -180,6 +193,33 @@ describe("Auth, Admin, and User password endpoints", () => {
       "USER",
       "target-1"
     );
+  });
+
+  it("rejects stale tokens with 401 PASSWORD_CHANGED when tokenVersion advances", async () => {
+    User.findById.mockResolvedValue({
+      _id: "user-1",
+      stillExist: 1,
+      tokenVersion: 2,
+    });
+
+    const staleToken = signToken({ id: "user-1", role: "User", tokenVersion: 1 });
+    const res = await request(app)
+      .put("/api/users/user-1/password")
+      .set("x-auth-token", staleToken)
+      .send({ currentPassword: "old", newPassword: "newPassword1" });
+
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe("PASSWORD_CHANGED");
+    expect(res.body.error).toMatch(/password was changed/i);
+
+    const legacyToken = signToken({ id: "user-1", role: "User" });
+    const legacyRes = await request(app)
+      .put("/api/users/user-1/password")
+      .set("x-auth-token", legacyToken)
+      .send({ currentPassword: "old", newPassword: "newPassword1" });
+
+    expect(legacyRes.status).toBe(401);
+    expect(legacyRes.body.code).toBe("PASSWORD_CHANGED");
   });
 });
 

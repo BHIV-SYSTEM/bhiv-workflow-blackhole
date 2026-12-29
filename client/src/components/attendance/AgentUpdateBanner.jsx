@@ -59,8 +59,8 @@ export function AgentUpdateBanner({ agentConnection }) {
     try {
       const res = await downloadAgentInstaller('exe');
       toast({
-        title: 'Update downloaded & verified',
-        description: `${res.fileName} passed SHA-256 verification. Run it if your agent did not auto-update yet.`,
+        title: 'Update download started',
+        description: `${res.fileName} is downloading in your browser. Run it once finished if your agent did not auto-update.`,
       });
       agentConnection?.checkAgent?.({ silent: true });
     } catch (err) {

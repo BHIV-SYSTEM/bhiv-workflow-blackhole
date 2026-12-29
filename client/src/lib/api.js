@@ -80,6 +80,61 @@ export function clearMitraUserStorage() {
 }
 
 
+export const AUTH_NOTICE_STORAGE_KEY = 'niyantran_auth_notice';
+
+let lastInvalidationAt = 0;
+let lastInvalidationKey = '';
+
+export function clearStoredAuthState() {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem('WorkflowToken');
+    localStorage.removeItem('WorkflowUser');
+  } catch {
+    // Ignore storage access errors
+  }
+  clearMitraUserStorage();
+}
+
+export function handleAuthInvalidation(errorData = {}) {
+  const code = String(errorData?.code || 'UNAUTHORIZED');
+  const rawMessage = String(errorData?.error || errorData?.message || '').trim();
+  const isPasswordChanged =
+    code === 'PASSWORD_CHANGED' || /password.*changed/i.test(rawMessage);
+  const isDeactivated = code === 'ACCOUNT_DEACTIVATED';
+  const noticeMessage = isPasswordChanged
+    ? (rawMessage || 'Your password was changed. Please log in again.')
+    : isDeactivated
+      ? (rawMessage || 'Your account has been deactivated. Please contact Administrator.')
+      : '';
+
+  clearStoredAuthState();
+
+  if (typeof sessionStorage !== 'undefined' && noticeMessage) {
+    try {
+      sessionStorage.setItem(AUTH_NOTICE_STORAGE_KEY, noticeMessage);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    const dedupeKey = `${code}:${noticeMessage}`;
+    const now = Date.now();
+    if (dedupeKey !== lastInvalidationKey || now - lastInvalidationAt > 2000) {
+      lastInvalidationKey = dedupeKey;
+      lastInvalidationAt = now;
+      window.dispatchEvent(
+        new CustomEvent('niyantran-auth-invalidated', {
+          detail: { code, message: noticeMessage },
+        })
+      );
+    }
+  }
+
+  return { code, message: noticeMessage };
+}
+
 //-----------------------------------------------------
 // Helper function for API requests
 //-----------------------------------------------------
@@ -135,10 +190,13 @@ async function fetchAPI(endpoint, options = {}) {
     });
 
     if (response.status === 401) {
-      localStorage.removeItem("WorkflowToken");
-      localStorage.removeItem("WorkflowUser");
-      clearMitraUserStorage();
-      throw makeApiError("Unauthorized: Please log in again", 401, { error: "Unauthorized: Please log in again", code: "UNAUTHORIZED" });
+      const errorData = await response.json().catch(() => ({}));
+      const { code, message } = handleAuthInvalidation(errorData);
+      throw makeApiError(
+        message || "Unauthorized: Please log in again",
+        401,
+        { error: message || "Unauthorized: Please log in again", code }
+      );
     }
 
     if (!response.ok) {

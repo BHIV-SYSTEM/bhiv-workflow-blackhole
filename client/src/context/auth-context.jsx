@@ -8,7 +8,7 @@ import { initPranaCore, getPacketBuilder } from "../lib/prana-core/prana_packet_
 import { getSignalCapture } from "../lib/prana-core/signals";
 import { getStateEngine } from "../lib/prana-core/prana_state_engine";
 import monitoringService from "../services/monitoring-service";
-import { getAuthToken, syncUserStorageForMitra, clearMitraUserStorage } from "../lib/api";
+import { getAuthToken, syncUserStorageForMitra, clearMitraUserStorage, handleAuthInvalidation } from "../lib/api";
 import { normalizeRole, ROLES } from "../lib/roles";
 
 // Determine API URL with fallback logic
@@ -87,6 +87,21 @@ export const AuthProvider = ({ children }) => {
     }
     return config;
   });
+
+  useEffect(() => {
+    const resInterceptor = axiosInstance.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error?.response?.status === 401) {
+          handleAuthInvalidation(error.response?.data);
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => {
+      axiosInstance.interceptors.response.eject(resInterceptor);
+    };
+  }, []);
 
   // ── Monitoring lifecycle ──────────────────────────────────────────────────
   const startMonitoring = (currentUser) => {
@@ -217,6 +232,48 @@ export const AuthProvider = ({ children }) => {
       cancelled = true;
     };
   }, []);
+
+  // Immediately clear active session and redirect to /login whenever the backend
+  // invalidates the token (e.g., password changed) or emits auth:force-logout.
+  useEffect(() => {
+    const onAuthInvalidated = (event) => {
+      const detail = event?.detail || {};
+      const message = detail.message || "";
+      stopMonitoring();
+      localStorage.removeItem("WorkflowToken");
+      localStorage.removeItem("WorkflowUser");
+      clearMitraUserStorage();
+      setUser(null);
+
+      // Clear Pravesh SSO cookie too so reloading /login does not silently re-authenticate
+      fetch(`${API_URL}/pravesh/logout`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }).catch(() => {});
+
+      if (message) {
+        toast({
+          title: "Session ended",
+          description: message,
+          variant: "destructive",
+        });
+      }
+
+      const target = message
+        ? `/login?error=${encodeURIComponent(message)}`
+        : "/login";
+      if (window.location.pathname !== "/login") {
+        navigate(target, { replace: true });
+      }
+    };
+
+    window.addEventListener("niyantran-auth-invalidated", onAuthInvalidated);
+    return () => {
+      window.removeEventListener("niyantran-auth-invalidated", onAuthInvalidated);
+    };
+  }, [navigate, toast]);
 
   const register = async (userData) => {
     setActionLoading(true);

@@ -18,7 +18,7 @@ const {
 const { isValidOrgEmail, orgEmailMongoFilter, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
 const escapeRegex = require("../utils/escapeRegex")
 const auditLogService = require("../services/auditLogService")
-const { hashPassword, verifyPassword } = require("../utils/password")
+const { hashPassword, verifyPassword, emitForceLogoutForPasswordChange } = require("../utils/password")
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -297,8 +297,22 @@ router.put("/users/:id", auth, async (req, res) => {
       }
       const { isMatch, needsRehash } = await verifyPassword(password, user.password)
       passwordChanged = !isMatch
-      if (passwordChanged || needsRehash) {
+      if (passwordChanged) {
         user.password = await hashPassword(password)
+        user.tokenVersion = (Number(user.tokenVersion) || 0) + 1
+        user.passwordChangedAt = new Date()
+        if (!user.$locals) user.$locals = {}
+        user.$locals.tokenVersionBumped = true
+      } else if (needsRehash) {
+        const upgradedHash = await hashPassword(password)
+        if (typeof User.updateOne === "function") {
+          await User.updateOne({ _id: user._id }, { $set: { password: upgradedHash } })
+          user.password = upgradedHash
+        } else {
+          user.password = upgradedHash
+          if (!user.$locals) user.$locals = {}
+          user.$locals.skipTokenVersionBump = true
+        }
       }
     }
 
@@ -349,6 +363,7 @@ router.put("/users/:id", auth, async (req, res) => {
     )
     if (passwordChanged) {
       console.log(`🔐 [AUDIT] Admin ${req.user.id} updated password for ${user.email}`)
+      emitForceLogoutForPasswordChange(req, user._id)
     }
 
     // Notify connected clients about the updated user

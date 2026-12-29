@@ -177,6 +177,7 @@ router.post("/exchange", async (req, res) => {
       canonicalEmployeeId: payload.canonicalEmployeeId,
       tenantId: payload.tenantId,
       organization: payload.organization,
+      tokenVersion: Number(existingUser.tokenVersion) || 0,
       sso: true,
       is_guest: payload.is_guest,
     },

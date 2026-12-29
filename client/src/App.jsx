@@ -13,7 +13,7 @@ import { MitraContextSync } from "./components/MitraContextSync";
 import { DashboardProvider } from "./context/DashboardContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import axios from "axios";
-import { API_URL, getAuthToken } from "./lib/api";
+import { API_URL, getAuthToken, handleAuthInvalidation } from "./lib/api";
 import { isFloorManagerOrAbove, normalizeRole, ROLES } from "./lib/roles";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -108,6 +108,21 @@ function AppContent() {
     }
   }, [user?.id, subscribe])
 
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error?.response?.status === 401) {
+          handleAuthInvalidation(error.response?.data);
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => {
+      axios.interceptors.response.eject(interceptorId);
+    };
+  }, []);
+
   const markReviewsAsSeen = () => {
     setRecentReviews([]);
     setHasNewReviews(false);
@@ -155,9 +170,7 @@ function AppContent() {
           console.log("Not authorized to access submissions");
         } else if (error.response?.status === 401) {
           console.log("Authentication failed - token may be expired");
-          // Clear invalid token
-          localStorage.removeItem("WorkflowToken");
-          localStorage.removeItem("WorkflowUser");
+          handleAuthInvalidation(error.response?.data);
         } else {
           console.log("Error fetching recent reviews:", error.message);
         }

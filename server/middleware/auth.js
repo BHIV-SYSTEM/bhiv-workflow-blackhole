@@ -1,4 +1,6 @@
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
+const User = require("../models/User");
 
 // Hard guard: refuse to load this middleware if JWT_SECRET is absent.
 // This keeps the startup env-validation in sync with the actual point of use
@@ -11,7 +13,24 @@ if (!process.env.JWT_SECRET) {
   );
 }
 
-module.exports = (req, res, next) => {
+async function loadUserAuthState(userId) {
+  if (!userId || typeof User.findById !== "function") return null;
+  const isConnected = mongoose.connection && mongoose.connection.readyState === 1;
+  const isMocked = Boolean(User.findById.mock);
+  if (!isConnected && !isMocked) return null;
+
+  try {
+    const queryOrDoc = User.findById(userId);
+    if (queryOrDoc && typeof queryOrDoc.select === "function") {
+      return await queryOrDoc.select("tokenVersion stillExist");
+    }
+    return await queryOrDoc;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = async (req, res, next) => {
   let token = req.header("x-auth-token");
   if (!token && req.header("Authorization")) {
     const authHeader = req.header("Authorization");
@@ -41,6 +60,28 @@ module.exports = (req, res, next) => {
       decoded.user_id = normalizedId;
       if (!decoded.sub) {
         decoded.sub = normalizedId;
+      }
+
+      const userState = await loadUserAuthState(normalizedId);
+      if (userState) {
+        if (userState.stillExist === 0 || userState.stillExist === "0") {
+          return res.status(401).json({
+            error: "Your account has been deactivated. Please contact Administrator.",
+            code: "ACCOUNT_DEACTIVATED",
+          });
+        }
+        const currentVersion = Number(userState.tokenVersion) || 0;
+        const tokenVersion =
+          decoded.tokenVersion !== undefined ? Number(decoded.tokenVersion) : 0;
+        if (
+          (decoded.tokenVersion !== undefined && tokenVersion !== currentVersion) ||
+          (decoded.tokenVersion === undefined && currentVersion > 0)
+        ) {
+          return res.status(401).json({
+            error: "Your password was changed. Please log in again.",
+            code: "PASSWORD_CHANGED",
+          });
+        }
       }
     }
     req.user = decoded;

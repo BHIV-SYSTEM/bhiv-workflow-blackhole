@@ -69,8 +69,8 @@ export default function AgentStatusCard({ className = '' }) {
     try {
       const result = await downloadAgentInstaller('exe')
       toast({
-        title: 'Download complete — verified',
-        description: `${result.fileName} passed its SHA-256 check. Run it from your Downloads folder to install, then open the agent and sign in.`,
+        title: 'Download started',
+        description: `${result.fileName} is downloading in your browser. Once finished, run it from Downloads and sign in.`,
       })
       checkAgent({ silent: true })
     } catch (err) {

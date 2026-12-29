@@ -266,7 +266,7 @@
 const express = require("express")
 const router = express.Router()
 const jwt = require("jsonwebtoken")
-const { hashPassword, verifyPassword } = require("../utils/password")
+const { hashPassword, verifyPassword, emitForceLogoutForPasswordChange } = require("../utils/password")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const authMiddleware = require("../middleware/auth")
@@ -518,6 +518,7 @@ router.post("/register", authMiddleware, adminAuth, async (req, res) => {
       canonicalEmployeeId: resolvedCanonical,
       tenantId: newUser.tenantId || "ten-bhiv-core",
       organization: newUser.organization || "BHIV",
+      tokenVersion: Number(newUser.tokenVersion) || 0,
     }
 
     // Generate JWT token (HS256)
@@ -617,6 +618,7 @@ router.post("/login", async (req, res) => {
       canonicalEmployeeId: resolvedCanonical,
       tenantId: user.tenantId || 'ten-bhiv-core',
       organization: user.organization || 'BHIV',
+      tokenVersion: Number(user.tokenVersion) || 0,
     }
 
     // Generate JWT token (HS256)
@@ -886,6 +888,7 @@ router.post("/reset-password/:token", async (req, res) => {
     await user.save()
 
     await auditLogService.log(user._id, 'PASSWORD_RESET', 'USER', user._id)
+    emitForceLogoutForPasswordChange(req, user._id)
 
     // Send confirmation email
     const emailContent = `

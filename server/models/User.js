@@ -92,11 +92,18 @@ const UserSchema = new mongoose.Schema({
     type: Number,
     default: 25, // Default hourly rate in USD
   },
-  // Password reset fields
+  // Password reset & session invalidation fields
   resetPasswordToken: {
     type: String,
   },
   resetPasswordExpires: {
+    type: Date,
+  },
+  tokenVersion: {
+    type: Number,
+    default: 0,
+  },
+  passwordChangedAt: {
     type: Date,
   },
   // Work Mode - WFH (Work From Home) or WFO (Work From Office)
@@ -143,13 +150,18 @@ UserSchema.virtual("formattedEmployeeId").get(function () {
 UserSchema.pre("save", async function () {
   this.updatedAt = Date.now()
 
-  if (
-    this.isModified("password") &&
-    typeof this.password === "string" &&
-    this.password.length > 0 &&
-    !isPasswordHashed(this.password)
-  ) {
-    this.password = await hashPassword(this.password)
+  if (this.isModified("password")) {
+    if (
+      typeof this.password === "string" &&
+      this.password.length > 0 &&
+      !isPasswordHashed(this.password)
+    ) {
+      this.password = await hashPassword(this.password)
+    }
+    if (!this.isNew && !this.$locals?.skipTokenVersionBump && !this.$locals?.tokenVersionBumped) {
+      this.tokenVersion = (Number(this.tokenVersion) || 0) + 1
+      this.passwordChangedAt = new Date()
+    }
   }
 
   // Resolve tenant code for ID formatting
