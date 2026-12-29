@@ -105,9 +105,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function reclaimLockFromOlderAgent() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const squatter = await fetchLocalAgentStatus();
-    if (!squatter || !squatter.version || !isOlderVersion(squatter.version, AGENT_VERSION)) {
-      // Nothing there, unreadable, or the holder is the same/newer build —
-      // never kill a peer.
+    if (!squatter) {
+      // No agent HTTP server is listening on 48121 — an exiting instance (e.g.
+      // during an auto-update relaunch) may still be releasing Electron's
+      // SingleInstanceLock handle. Wait briefly and retry acquiring the lock.
+      for (let w = 0; w < 10; w += 1) {
+        await sleep(300);
+        if (app.requestSingleInstanceLock()) return true;
+      }
+      return false;
+    }
+    if (!squatter.version || !isOlderVersion(squatter.version, AGENT_VERSION)) {
+      // Holder is the same or newer build — never kill a peer.
       return false;
     }
     // Prefer the live port owner (authoritative for the resource we need);

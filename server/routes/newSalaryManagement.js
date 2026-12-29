@@ -10,7 +10,7 @@ const NewSalaryRecord = require('../models/NewSalaryRecord');
 const User = require('../models/User');
 const Aim = require('../models/Aim');
 const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
-const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, dateKey, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
+const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, dateKey, getFixedLocalTimezone, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
 // Canonical idle: the exact evaluator the monitoring page uses, so Salary
 // Management, the Daily View and Trinetra can never report different idle.
 const {
@@ -18,6 +18,11 @@ const {
   getCachedIdleByEmployeeDay,
   warmCanonicalIdleByEmployeeDay
 } = require('../utils/telemetryMetrics');
+
+// Cache invalidation helper (clears hoursAllCache from HEAD)
+const invalidateHoursAllCache = () => {
+  hoursAllCache.clear();
+};
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -44,6 +49,7 @@ const getBranchQuery = (req) => {
 const HOURS_ALL_CACHE_TTL_MS = 60 * 1000;
 const HOURS_ALL_CACHE_MAX = 50;
 const hoursAllCache = new Map();
+const hoursAllInFlight = new Map();
 const salaryTabCache = new Map();
 
 function getHoursAllCache(key) {
@@ -207,9 +213,10 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
 
     // Get branch filter
     const branchQuery = getBranchQuery(req);
+    const startDateStr = startDate.toISOString().split('T')[0];
+    const endDateStr = endDate.toISOString().split('T')[0];
 
-    // Scope to a single user when requested (e.g. Ashmit selected in UI),
-    // otherwise fetch all active users in the branch.
+    // Scope to a single user when requested, otherwise fetch all active users in the branch.
     const userQuery = normalizedFilterUserId
       ? { _id: normalizedFilterUserId, ...branchQuery }
       : { stillExist: 1, ...branchQuery };
@@ -247,8 +254,6 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
 
     // Create a set of user IDs who have confirmed salaries for the EXACT same date range
     const confirmedUserIds = new Set();
-    const startDateStr = startDate.toISOString().split('T')[0];
-    const endDateStr = endDate.toISOString().split('T')[0];
     
     confirmedRecords.forEach(record => {
       const recordStartStr = new Date(record.startDate).toISOString().split('T')[0];
@@ -260,29 +265,10 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
       }
     });
 
-    console.log(`📋 Found ${confirmedUserIds.size} users with confirmed salaries for this exact date range`);
-
     // Everyone is returned — employees who already have a confirmed salary for
     // this exact range are flagged rather than dropped, so the list is stable
     // and no one silently disappears from the page.
     const users = allUsers;
-
-    console.log(`📋 ${confirmedUserIds.size} of ${users.length} users already confirmed for this range (flagged, not filtered)`);
-
-    if (!users || users.length === 0) {
-      return res.json({
-        success: true,
-        data: {
-          users: [],
-          totalUsers: 0,
-          totalCumulativeHours: 0,
-          dateRange: {
-            from: startDate.toISOString(),
-            to: endDate.toISOString()
-          }
-        }
-      });
-    }
 
     // Get all AIMS records for the date range
     // Query for aims with workSessionInfo that has totalHoursWorked
@@ -682,13 +668,18 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     //      next quick poll delivers the exact idle deductions in <1ms.
     let idlePending = false;
     try {
+      const targetDaysByEmployee = new Map();
       const activeUserIdsWithDays = [];
       userHoursMap.forEach((userData, userId) => {
-        if (userData.days.length > 0) activeUserIdsWithDays.push(userId);
+        if (userData.days && userData.days.length > 0) {
+          activeUserIdsWithDays.push(userId);
+          targetDaysByEmployee.set(userId, new Set(userData.days.map((d) => d.date)));
+        }
       });
 
       let idleByKey = new Map();
       if (activeUserIdsWithDays.length > 0) {
+        const tz = getFixedLocalTimezone(startDate, endDate);
         const cachedIdle = getCachedIdleByEmployeeDay(
           activeUserIdsWithDays,
           startDate,
@@ -705,8 +696,9 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
             endDate,
             {
               dateKeyFn: dateKey,
+              timezone: tz,
+              targetDaysByEmployee,
               onComplete: () => {
-                // Drop cached /hours/all responses so the next fetch gets exact idle.
                 hoursAllCache.clear();
               }
             }
@@ -1266,6 +1258,7 @@ router.post('/validate-midnight-span/:recordId', auth, floorManagerOrAboveAuth, 
     }
 
     console.log(`✅ Validated midnight span for ${record.user.name}: ${actualHours.toFixed(2)}h → ${validatedHours}h`);
+    invalidateHoursAllCache();
 
     res.json({
       success: true,
@@ -1362,16 +1355,26 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
     // data and is therefore never deducted.
     let idleByKey = new Map();
     try {
+      const targetDays = new Set();
+      attendanceRecords.forEach((rec) => {
+        const key = dateKey(rec.date);
+        if (key) targetDays.add(key);
+      });
       const cachedIdle = getCachedIdleByEmployeeDay([userId], start, end, {
         dateKeyFn: dateKey
       });
       if (cachedIdle.allCached) {
         cachedIdle.map.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
-      } else {
+      } else if (targetDays.size > 0) {
         const IDLE_CALC_TIMEOUT_MS = 4000;
         let timeoutHandle;
+        const targetDaysByEmployee = new Map([[String(userId), targetDays]]);
         const canonicalIdle = await Promise.race([
-          canonicalIdleByEmployeeDay([userId], start, end, { dateKeyFn: dateKey }),
+          canonicalIdleByEmployeeDay([userId], start, end, {
+            dateKeyFn: dateKey,
+            timezone: getFixedLocalTimezone(start, end),
+            targetDaysByEmployee
+          }),
           new Promise((_, reject) => {
             timeoutHandle = setTimeout(() => reject(new Error('idle lookup timed out')), IDLE_CALC_TIMEOUT_MS);
           })
@@ -1455,6 +1458,8 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
       }
     ).populate('user', 'name email employeeId');
 
+    invalidateHoursAllCache();
+
     res.json({
       success: true,
       data: {
@@ -1491,6 +1496,171 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
 });
 
 /**
+ * POST /api/new-salary/calculate-bulk
+ * Calculate & save salaries for many employees in one batch (1 attendance query + 1 telemetry scan).
+ * Body: { startDate, endDate, holidays, items: [{ userId, perHourRate, notes? }], confirm?: boolean, confirmationNotes?: string }
+ */
+router.post('/calculate-bulk', auth, floorManagerOrAboveAuth, async (req, res) => {
+  try {
+    const { startDate, endDate, holidays, items, confirm: shouldConfirm, confirmationNotes } = req.body;
+
+    if (!startDate || !endDate || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'startDate, endDate and a non-empty items array are required'
+      });
+    }
+
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    start.setHours(0, 0, 0, 0);
+    end.setHours(23, 59, 59, 999);
+
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+      return res.status(400).json({ success: false, error: 'Invalid date range' });
+    }
+
+    const validItems = items.filter((it) => it?.userId && Number(it.perHourRate) > 0);
+    if (validItems.length === 0) {
+      return res.status(400).json({ success: false, error: 'No valid items with userId and perHourRate > 0' });
+    }
+
+    const userIds = validItems.map((it) => it.userId);
+    const attendanceRecords = await DailyAttendance.find({
+      user: { $in: userIds },
+      date: { $gte: start, $lte: end },
+      $or: [
+        { totalHoursWorked: { $gt: 0 } },
+        { startDayTime: { $exists: true }, endDayTime: { $exists: true } },
+        { biometricTimeIn: { $exists: true }, biometricTimeOut: { $exists: true } }
+      ],
+      $and: [
+        {
+          $or: [
+            { autoEnded: { $exists: false } },
+            { autoEnded: false },
+            { autoEnded: true, spamStatus: 'Valid' }
+          ]
+        },
+        {
+          $or: [
+            { spamStatus: { $exists: false } },
+            { spamStatus: { $ne: 'Spam' } }
+          ]
+        }
+      ]
+    })
+      .select('user date totalHoursWorked startDayTime endDayTime biometricTimeIn biometricTimeOut breakTime')
+      .lean();
+
+    const targetDaysByEmployee = new Map();
+    attendanceRecords.forEach((rec) => {
+      if (!rec.user) return;
+      const uid = String(rec.user);
+      const dk = dateKey(rec.date);
+      if (!dk) return;
+      if (!targetDaysByEmployee.has(uid)) targetDaysByEmployee.set(uid, new Set());
+      targetDaysByEmployee.get(uid).add(dk);
+    });
+
+    let idleByKey = new Map();
+    try {
+      const empIdsWithDays = Array.from(targetDaysByEmployee.keys());
+      if (empIdsWithDays.length > 0) {
+        const canonicalIdle = await canonicalIdleByEmployeeDay(empIdsWithDays, start, end, {
+          dateKeyFn: dateKey,
+          timezone: getFixedLocalTimezone(start, end),
+          targetDaysByEmployee
+        });
+        canonicalIdle.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
+      }
+    } catch (idleErr) {
+      console.warn('⚠️ Could not load idle time for bulk salary calculation:', idleErr.message);
+    }
+
+    const aggregated = aggregateDailyAttendance(attendanceRecords, idleByKey);
+    const holidayDates = Array.isArray(holidays) ? holidays.map((h) => new Date(h)) : [];
+    const holidayHours = holidayDates.length * 8;
+    const holidayDocs = holidayDates.map((date) => ({ date, hours: 8 }));
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const now = new Date();
+
+    const bulkOps = validItems.map((it) => {
+      const rate = Number(it.perHourRate);
+      const hoursForUser = aggregated.get(String(it.userId)) || {
+        totalHours: 0,
+        actualHours: 0,
+        idleDeductionHours: 0,
+        regularHours: 0,
+        overtimeHours: 0
+      };
+      const grossWorkingHours = hoursForUser.totalHours;
+      const workingHours = hoursForUser.actualHours;
+      const idleDeductionHours = hoursForUser.idleDeductionHours;
+      const totalCumulativeHours = workingHours + holidayHours;
+      const regularHours = hoursForUser.regularHours + holidayHours;
+      const overtimeHours = hoursForUser.overtimeHours;
+      const priced = priceHours({ regularHours, overtimeHours }, rate);
+      const calculatedSalary = round2(priced.totalEarnings);
+
+      const updateFields = {
+        user: it.userId,
+        startDate: start,
+        endDate: end,
+        holidays: holidayDocs,
+        workingHours: round2(workingHours),
+        grossWorkingHours: round2(grossWorkingHours),
+        idleDeductionHours: round2(idleDeductionHours),
+        holidayHours,
+        totalCumulativeHours: round2(totalCumulativeHours),
+        regularHours: round2(regularHours),
+        overtimeHours: round2(overtimeHours),
+        perHourRate: rate,
+        overtimeRate: priced.overtimeRate,
+        regularEarnings: priced.regularEarnings,
+        overtimeEarnings: priced.overtimeEarnings,
+        calculatedSalary,
+        calculatedBy: req.user.id,
+        calculatedAt: now,
+        notes: it.notes || '',
+        status: shouldConfirm ? 'Confirmed' : 'Calculated'
+      };
+
+      if (shouldConfirm) {
+        updateFields.confirmedSalary = calculatedSalary;
+        updateFields.isConfirmed = true;
+        updateFields.confirmedBy = req.user.id;
+        updateFields.confirmedAt = now;
+        updateFields.confirmationNotes = confirmationNotes || 'Bulk confirmed';
+      }
+
+      return {
+        updateOne: {
+          filter: { user: it.userId, startDate: start, endDate: end },
+          update: { $set: updateFields },
+          upsert: true
+        }
+      };
+    });
+
+    await NewSalaryRecord.bulkWrite(bulkOps);
+    invalidateHoursAllCache();
+
+    res.json({
+      success: true,
+      message: `${shouldConfirm ? 'Confirmed' : 'Calculated and saved'} ${validItems.length} employee salary record(s)`,
+      data: {
+        processedCount: validItems.length,
+        userIds: validItems.map((it) => it.userId)
+      }
+    });
+  } catch (error) {
+    console.error('Error in bulk salary calculation:', error);
+    res.status(500).json({ success: false, error: 'Failed to process bulk salary calculation', details: error.message });
+  }
+});
+
+/**
  * GET /api/new-salary/records/:userId
  * Get all salary records for an employee
  */
@@ -1506,7 +1676,8 @@ router.get('/records/:userId', auth, async (req, res) => {
     const records = await NewSalaryRecord.find({ user: userId })
       .sort({ calculatedAt: -1 })
       .populate('calculatedBy', 'name email')
-      .select('-__v');
+      .select('-__v')
+      .lean();
 
     res.json({
       success: true,
@@ -1541,7 +1712,8 @@ router.get('/records', auth, floorManagerOrAboveAuth, async (req, res) => {
       .sort({ calculatedAt: -1 })
       .populate('user', 'name email employeeId')
       .populate('calculatedBy', 'name email')
-      .select('-__v');
+      .select('-__v')
+      .lean();
 
     records.sort(compareBySurname);
 
@@ -1617,7 +1789,7 @@ router.put('/confirm/:recordId', auth, floorManagerOrAboveAuth, async (req, res)
 
     await record.save();
     clearTabCachePrefix('confirmed|');
-    hoursAllCache.clear();
+    invalidateHoursAllCache();
 
     // Populate user info for response
     await record.populate('user', 'name email employeeId');
@@ -1767,6 +1939,7 @@ router.put('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req, re
 
     await record.save();
     clearTabCachePrefix('confirmed|');
+    invalidateHoursAllCache();
 
     await record.populate('user', 'name email employeeId department');
     await record.populate('confirmedBy', 'name email');
@@ -1808,6 +1981,7 @@ router.delete('/confirmed/:recordId', auth, floorManagerOrAboveAuth, async (req,
 
     await record.save();
     clearTabCachePrefix('confirmed|');
+    invalidateHoursAllCache();
 
     res.json({
       success: true,
@@ -2570,6 +2744,8 @@ router.post('/spam-users/validate', auth, floorManagerOrAboveAuth, async (req, r
       spamStatus: record.spamStatus
     });
 
+    invalidateHoursAllCache();
+
     res.json({
       success: true,
       message: `Attendance record ${action === 'validate' ? 'validated' : 'marked as spam'} successfully. ${action === 'validate' ? 'Hours will now be included in salary calculation.' : 'Record removed from spam list.'}`,
@@ -2704,7 +2880,7 @@ router.post('/spam-users/bulk-validate', auth, floorManagerOrAboveAuth, async (r
     }
 
     clearTabCachePrefix('spam|');
-    hoursAllCache.clear();
+    invalidateHoursAllCache();
     res.json({
       success: true,
       message: `${result.modifiedCount} records ${action === 'validate' ? 'validated' : 'marked as spam'} successfully`,

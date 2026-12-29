@@ -1,30 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { CheckCircle, Edit2, Trash2, RefreshCw, IndianRupee, Download, FolderPlus } from 'lucide-react';
+import {
+  CheckCircle,
+  Edit2,
+  Trash2,
+  RefreshCw,
+  IndianRupee,
+  Download,
+  FolderPlus,
+  Search,
+  Users,
+  Clock,
+} from 'lucide-react';
 import { format } from 'date-fns';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { sortBySurname } from '@/utils/nameSorting';
 import { priceEmployeeRange } from '@/lib/salaryMath';
 
-const toNumber = (value, fallback = 0) => {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-};
-
-const CONFIRMED_CACHE_TTL_MS = 60 * 1000;
-const confirmedCache = new Map();
-
-const ConfirmedSalary = ({ selectedUserId }) => {
+const ConfirmedSalary = ({ selectedUserId, refreshTrigger = 0, onBucketCreated, onRecordChanged }) => {
   const [confirmedRecords, setConfirmedRecords] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'confirmed' | 'pending'
+  const [searchQuery, setSearchQuery] = useState('');
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [editRate, setEditRate] = useState('');
@@ -34,42 +40,18 @@ const ConfirmedSalary = ({ selectedUserId }) => {
   const [creatingBucket, setCreatingBucket] = useState(false);
   const { toast } = useToast();
 
-  const fetchConfirmedSalaries = async (forceRefresh = false) => {
-    const cacheKey = selectedUserId || 'all';
-    if (!forceRefresh) {
-      const cached = confirmedCache.get(cacheKey);
-      if (cached && Date.now() - cached.at < CONFIRMED_CACHE_TTL_MS) {
-        setConfirmedRecords(cached.records);
-        setLoading(false);
-        return;
-      }
-      if (selectedUserId) {
-        const allCached = confirmedCache.get('all');
-        if (allCached && Date.now() - allCached.at < CONFIRMED_CACHE_TTL_MS) {
-          setConfirmedRecords(allCached.records.filter((r) => String(r.user?._id) === String(selectedUserId)));
-          setLoading(false);
-          return;
-        }
-      }
-    }
-
+  const fetchConfirmedSalaries = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/new-salary/confirmed', {
-        params: {
-          ...(selectedUserId ? { userId: selectedUserId } : {}),
-          ...(forceRefresh ? { refresh: '1' } : {})
-        }
-      });
+      const response = await api.get('/new-salary/confirmed');
       if (response.success) {
         const payload = response.data;
-        // New shape: { records, allUsers }. Legacy shape was a bare array.
-        const records = Array.isArray(payload) ? payload : (payload?.records || []);
-        const allUsers = Array.isArray(payload) ? [] : (payload?.allUsers || []);
-        const confirmedIds = new Set(records.map((r) => String(r.user?._id)).filter((id) => id !== 'undefined'));
+        const records = Array.isArray(payload) ? payload : payload?.records || [];
+        const allUsers = Array.isArray(payload) ? [] : payload?.allUsers || [];
+        const confirmedIds = new Set(
+          records.map((r) => String(r.user?._id)).filter((id) => id !== 'undefined')
+        );
 
-        // Employees with no confirmation record are appended as placeholders so
-        // the list shows everyone, with their confirmation status.
         const placeholders = allUsers
           .filter((u) => !confirmedIds.has(String(u._id)))
           .map((u) => ({
@@ -77,29 +59,26 @@ const ConfirmedSalary = ({ selectedUserId }) => {
             user: { _id: u._id, name: u.name, email: u.email, employeeId: u.employeeId },
             isConfirmed: false,
             startDate: null,
-            endDate: null
+            endDate: null,
           }));
 
-        const sorted = sortBySurname([...records, ...placeholders]);
-        confirmedCache.set(cacheKey, { at: Date.now(), records: sorted });
-        setConfirmedRecords(sorted);
+        setConfirmedRecords(sortBySurname([...records, ...placeholders]));
       }
     } catch (error) {
       console.error('Error fetching confirmed salaries:', error);
       toast({
         title: 'Error',
-        description: error.response?.data?.error || error.message || 'Failed to fetch confirmed salaries',
-        variant: 'destructive'
+        description: 'Failed to fetch confirmed salaries',
+        variant: 'destructive',
       });
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
-    fetchConfirmedSalaries(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedUserId]);
+    fetchConfirmedSalaries();
+  }, [fetchConfirmedSalaries, refreshTrigger]);
 
   const handleEdit = (record) => {
     setSelectedRecord(record);
@@ -109,23 +88,18 @@ const ConfirmedSalary = ({ selectedUserId }) => {
     setEditDialogOpen(true);
   };
 
-  // Auto-calculate salary when rate changes using the same 8h/1.5x OT split
   const handleRateChange = (newRate) => {
     setEditRate(newRate);
     if (selectedRecord && newRate) {
       const rate = parseFloat(newRate);
       if (rate > 0) {
-        // A saved record's regularHours ALREADY includes holiday hours (that
-        // is how /calculate stores it), so holidays are passed as 0 here —
-        // adding them again would price the holidays twice and the preview
-        // would no longer match what the server writes on save.
         const hours = {
           cumulativeHours: selectedRecord.totalCumulativeHours || 0,
           regularHours: selectedRecord.regularHours || 0,
-          overtimeHours: selectedRecord.overtimeHours || 0
+          overtimeHours: selectedRecord.overtimeHours || 0,
         };
         const priced = priceEmployeeRange(hours, 0, rate);
-        setEditSalary(toNumber(priced.totalEarnings).toFixed(2));
+        setEditSalary(priced.totalEarnings.toFixed(2));
       } else {
         setEditSalary('');
       }
@@ -142,24 +116,24 @@ const ConfirmedSalary = ({ selectedUserId }) => {
       const response = await api.put(`/new-salary/confirmed/${selectedRecord._id}`, {
         perHourRate: parseFloat(editRate),
         confirmedSalary: parseFloat(editSalary),
-        confirmationNotes: editNotes
+        confirmationNotes: editNotes,
       });
 
       if (response.success) {
         toast({
           title: 'Success',
-          description: 'Confirmed salary updated successfully'
+          description: 'Confirmed salary updated successfully',
         });
         setEditDialogOpen(false);
-        confirmedCache.clear();
-        fetchConfirmedSalaries(true);
+        onRecordChanged?.();
+        fetchConfirmedSalaries();
       }
     } catch (error) {
       console.error('Error updating confirmed salary:', error);
       toast({
         title: 'Error',
         description: error.response?.data?.error || 'Failed to update confirmed salary',
-        variant: 'destructive'
+        variant: 'destructive',
       });
     } finally {
       setSaving(false);
@@ -174,54 +148,74 @@ const ConfirmedSalary = ({ selectedUserId }) => {
       if (response.success) {
         toast({
           title: 'Success',
-          description: 'Salary confirmation removed successfully'
+          description: 'Salary confirmation removed successfully',
         });
-        confirmedCache.clear();
-        fetchConfirmedSalaries(true);
+        onRecordChanged?.();
+        fetchConfirmedSalaries();
       }
     } catch (error) {
       console.error('Error removing confirmation:', error);
       toast({
         title: 'Error',
         description: 'Failed to remove confirmation',
-        variant: 'destructive'
+        variant: 'destructive',
       });
     }
   };
 
-  // Only real confirmations take part in totals, buckets and exports —
-  // placeholder rows (employees not yet confirmed) are display-only.
-  // The page-wide employee selection scopes the whole tab: rows, totals,
-  // buckets and the printable export all follow it. No selection shows
-  // everyone, as before.
-  const scopedRecords = selectedUserId
-    ? confirmedRecords.filter((r) => String(r.user?._id) === String(selectedUserId))
-    : confirmedRecords;
-  const confirmedOnly = scopedRecords.filter((r) => r.isConfirmed !== false);
+  const scopedRecords = useMemo(
+    () =>
+      selectedUserId
+        ? confirmedRecords.filter((r) => String(r.user?._id) === String(selectedUserId))
+        : confirmedRecords,
+    [confirmedRecords, selectedUserId]
+  );
 
-  const getTotalConfirmedSalary = () => {
-    return confirmedOnly.reduce((sum, record) => sum + toNumber(record.confirmedSalary), 0);
-  };
+  const confirmedOnly = useMemo(
+    () => scopedRecords.filter((r) => r.isConfirmed !== false),
+    [scopedRecords]
+  );
+  const pendingOnlyCount = scopedRecords.length - confirmedOnly.length;
 
-  // Create bucket - move all confirmed salaries to history
+  const visibleRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return scopedRecords.filter((r) => {
+      if (statusFilter === 'confirmed' && r.isConfirmed === false) return false;
+      if (statusFilter === 'pending' && r.isConfirmed !== false) return false;
+      if (!q) return true;
+      return (
+        r.user?.name?.toLowerCase().includes(q) ||
+        r.user?.email?.toLowerCase().includes(q) ||
+        String(r.user?.employeeId || '').toLowerCase().includes(q)
+      );
+    });
+  }, [scopedRecords, statusFilter, searchQuery]);
+
+  const getTotalConfirmedSalary = () =>
+    confirmedOnly.reduce((sum, record) => sum + (record.confirmedSalary || 0), 0);
+
   const handleCreateBucket = async () => {
     if (confirmedOnly.length === 0) {
       toast({
         title: 'No Records',
         description: 'No confirmed salaries to create bucket',
-        variant: 'destructive'
+        variant: 'destructive',
       });
       return;
     }
 
-    if (!confirm(`Are you sure you want to create a bucket with ${confirmedOnly.length} salary record(s)?\n\nThis will move all confirmed salaries to History and clear this list.`)) {
+    if (
+      !confirm(
+        `Are you sure you want to create a bucket with ${confirmedOnly.length} salary record(s)?\n\nThis will move all confirmed salaries to History and clear this list.`
+      )
+    ) {
       return;
     }
 
     setCreatingBucket(true);
     try {
       const response = await api.post('/new-salary/history/create-bucket', {
-        recordIds: confirmedOnly.map(r => r._id)
+        recordIds: confirmedOnly.map((r) => r._id),
       });
 
       if (response.success) {
@@ -229,137 +223,64 @@ const ConfirmedSalary = ({ selectedUserId }) => {
           title: 'Bucket Created',
           description: `Successfully created bucket with ${confirmedOnly.length} salary record(s). View in History tab.`,
         });
-        // Keep employees who are still unconfirmed visible in the list
-        confirmedCache.clear();
         setConfirmedRecords(confirmedRecords.filter((r) => r.isConfirmed === false));
+        onBucketCreated?.();
       }
     } catch (error) {
       console.error('Error creating bucket:', error);
       toast({
         title: 'Error',
         description: error.response?.data?.error || 'Failed to create bucket',
-        variant: 'destructive'
+        variant: 'destructive',
       });
     } finally {
       setCreatingBucket(false);
     }
   };
 
-  // Download PDF function
   const handleDownloadPDF = () => {
     if (confirmedOnly.length === 0) {
       toast({
         title: 'No Data',
         description: 'No confirmed salaries to download',
-        variant: 'destructive'
+        variant: 'destructive',
       });
       return;
     }
 
-    // Create PDF content
     const printWindow = window.open('', '_blank');
     const totalSalary = getTotalConfirmedSalary();
-    
+
     const htmlContent = `
       <!DOCTYPE html>
       <html>
       <head>
         <title>Confirmed Salaries Report</title>
         <style>
-          body {
-            font-family: Arial, sans-serif;
-            padding: 20px;
-            color: #333;
-          }
-          .header {
-            text-align: center;
-            margin-bottom: 30px;
-            border-bottom: 2px solid #16a34a;
-            padding-bottom: 20px;
-          }
-          .header h1 {
-            color: #16a34a;
-            margin: 0;
-            font-size: 24px;
-          }
-          .header p {
-            color: #666;
-            margin: 5px 0 0;
-            font-size: 14px;
-          }
-          .summary {
-            display: flex;
-            justify-content: space-between;
-            background: #f0fdf4;
-            padding: 15px 20px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            border: 1px solid #16a34a;
-          }
-          .summary-item {
-            text-align: center;
-          }
-          .summary-label {
-            font-size: 12px;
-            color: #666;
-          }
-          .summary-value {
-            font-size: 20px;
-            font-weight: bold;
-            color: #16a34a;
-          }
-          table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 20px;
-            font-size: 12px;
-          }
-          th, td {
-            border: 1px solid #ddd;
-            padding: 10px 8px;
-            text-align: left;
-          }
-          th {
-            background-color: #16a34a;
-            color: white;
-            font-weight: 600;
-          }
-          tr:nth-child(even) {
-            background-color: #f9f9f9;
-          }
-          tr:hover {
-            background-color: #f0fdf4;
-          }
-          .text-right {
-            text-align: right;
-          }
-          .text-center {
-            text-align: center;
-          }
-          .confirmed-amount {
-            font-weight: bold;
-            color: #16a34a;
-          }
-          .footer {
-            margin-top: 30px;
-            text-align: center;
-            font-size: 11px;
-            color: #666;
-            border-top: 1px solid #ddd;
-            padding-top: 15px;
-          }
-          @media print {
-            body { padding: 0; }
-            .no-print { display: none; }
-          }
+          body { font-family: Arial, sans-serif; padding: 20px; color: #333; }
+          .header { text-align: center; margin-bottom: 30px; border-bottom: 2px solid #10b981; padding-bottom: 20px; }
+          .header h1 { color: #059669; margin: 0; font-size: 24px; }
+          .header p { color: #666; margin: 5px 0 0; font-size: 14px; }
+          .summary { display: flex; justify-content: space-between; background: #ecfdf5; padding: 15px 20px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #10b981; }
+          .summary-item { text-align: center; }
+          .summary-label { font-size: 12px; color: #666; }
+          .summary-value { font-size: 20px; font-weight: bold; color: #059669; }
+          table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 12px; }
+          th, td { border: 1px solid #ddd; padding: 10px 8px; text-align: left; }
+          th { background-color: #059669; color: white; font-weight: 600; }
+          tr:nth-child(even) { background-color: #f9f9f9; }
+          .text-right { text-align: right; }
+          .text-center { text-align: center; }
+          .confirmed-amount { font-weight: bold; color: #059669; }
+          .footer { margin-top: 30px; text-align: center; font-size: 11px; color: #666; border-top: 1px solid #ddd; padding-top: 15px; }
+          @media print { body { padding: 0; } .no-print { display: none; } }
         </style>
       </head>
       <body>
         <div class="header">
-          <h1>✓ Confirmed Salaries Report</h1>
+          <h1>Confirmed Salaries Report</h1>
           <p>Generated on ${format(new Date(), 'dd MMMM yyyy, h:mm a')}</p>
         </div>
-        
         <div class="summary">
           <div class="summary-item">
             <div class="summary-label">Total Employees</div>
@@ -370,7 +291,6 @@ const ConfirmedSalary = ({ selectedUserId }) => {
             <div class="summary-value">₹${totalSalary.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
           </div>
         </div>
-        
         <table>
           <thead>
             <tr>
@@ -389,164 +309,233 @@ const ConfirmedSalary = ({ selectedUserId }) => {
             </tr>
           </thead>
           <tbody>
-            ${confirmedOnly.map((record, index) => `
+            ${confirmedOnly
+              .map(
+                (record, index) => `
               <tr>
                 <td class="text-center">${index + 1}</td>
                 <td>${record.user?.name || 'Unknown'}</td>
                 <td>${format(new Date(record.startDate), 'dd MMM')} - ${format(new Date(record.endDate), 'dd MMM yyyy')}</td>
-                <td class="text-right">${toNumber(record.regularHours).toFixed(2)}</td>
-                <td class="text-right">${toNumber(record.overtimeHours).toFixed(2)}</td>
-                <td class="text-right">${toNumber(record.holidayHours)}</td>
-                <td class="text-right">${toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)}</td>
-                <td class="text-right">${toNumber(record.totalCumulativeHours).toFixed(2)}</td>
-                <td class="text-right">₹${toNumber(record.perHourRate)}</td>
-                <td class="text-right">₹${toNumber(record.calculatedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-                <td class="text-right confirmed-amount">₹${toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                <td class="text-right">${record.regularHours?.toFixed(2) || 0}</td>
+                <td class="text-right">${record.overtimeHours?.toFixed(2) || 0}</td>
+                <td class="text-right">${record.holidayHours || 0}</td>
+                <td class="text-right">${(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)}</td>
+                <td class="text-right">${record.totalCumulativeHours?.toFixed(2) || 0}</td>
+                <td class="text-right">₹${record.perHourRate || 0}</td>
+                <td class="text-right">₹${record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
+                <td class="text-right confirmed-amount">₹${record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}</td>
                 <td>${record.confirmedBy?.name || 'Admin'}</td>
               </tr>
-            `).join('')}
+            `
+              )
+              .join('')}
           </tbody>
           <tfoot>
-            <tr style="background-color: #16a34a; color: white; font-weight: bold;">
+            <tr style="background-color: #059669; color: white; font-weight: bold;">
               <td colspan="10" class="text-right">Grand Total:</td>
               <td class="text-right">₹${totalSalary.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
               <td></td>
             </tr>
           </tfoot>
         </table>
-        
-        <div class="footer">
-          <p>This is a system generated report.</p>
-        </div>
-        
-        <script>
-          window.onload = function() {
-            window.print();
-          }
-        </script>
+        <div class="footer"><p>This is a system generated salary report.</p></div>
+        <script>window.onload = function() { window.print(); }</script>
       </body>
       </html>
     `;
-    
+
     printWindow.document.write(htmlContent);
     printWindow.document.close();
   };
 
   return (
-    <Card className="neo-card">
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <CheckCircle className="h-5 w-5 text-green-500" />
-              Confirmed Salaries
-            </CardTitle>
-            <CardDescription>
-              View and manage all confirmed salary records
-            </CardDescription>
-          </div>
-          <div className="flex gap-2">
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={handleCreateBucket}
-              disabled={confirmedOnly.length === 0 || creatingBucket}
-              className="bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 border-blue-500/30"
-            >
-              <FolderPlus className="h-4 w-4 mr-2" />
-              {creatingBucket ? 'Creating...' : 'Create Bucket'}
-            </Button>
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={handleDownloadPDF}
-              disabled={confirmedOnly.length === 0}
-              className="bg-green-500/10 hover:bg-green-500/20 text-green-600 border-green-500/30"
-            >
-              <Download className="h-4 w-4 mr-2" />
-              Download PDF
-            </Button>
-            <Button variant="outline" size="sm" onClick={fetchConfirmedSalaries} disabled={loading}>
-              <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
-          </div>
+    <Card className="neo-card border-border/60">
+      <CardHeader className="flex flex-col gap-4 pb-4 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <CardTitle className="flex items-center gap-2.5 text-xl">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              <CheckCircle className="h-4 w-4" />
+            </span>
+            Confirmed Salaries
+          </CardTitle>
+          <CardDescription className="mt-1">
+            Review confirmed payroll records, adjust amounts, export PDF, or archive into a History bucket
+          </CardDescription>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleCreateBucket}
+            disabled={confirmedOnly.length === 0 || creatingBucket}
+            className="rounded-lg border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20"
+          >
+            <FolderPlus className="h-4 w-4 mr-1.5" />
+            {creatingBucket ? 'Creating...' : 'Create Bucket'}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleDownloadPDF}
+            disabled={confirmedOnly.length === 0}
+            className="rounded-lg border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+          >
+            <Download className="h-4 w-4 mr-1.5" />
+            Download PDF
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchConfirmedSalaries}
+            disabled={loading}
+            className="rounded-lg border-border/70"
+          >
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-6">
-        {/* Summary Card */}
-        <Card className="bg-green-500/10 border-green-500/20">
-          <CardContent className="pt-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">Total Confirmed Salary</p>
-                <p className="text-2xl font-bold text-green-600">
-                  ₹{getTotalConfirmedSalary().toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-sm text-muted-foreground">Total Records</p>
-                <p className="text-2xl font-bold">{confirmedOnly.length}</p>
-              </div>
+
+      <CardContent className="space-y-5">
+        {/* 3-Card KPI Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              <span>Total Confirmed Payroll</span>
+              <IndianRupee className="h-4 w-4 text-emerald-500" />
             </div>
-          </CardContent>
-        </Card>
+            <p className="mt-2 text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+              ₹{getTotalConfirmedSalary().toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Ready for disbursement or bucketing</p>
+          </div>
+
+          <div className="rounded-xl border border-border/60 bg-background/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+              <span>Confirmed Records</span>
+              <CheckCircle className="h-4 w-4 text-emerald-500" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums">{confirmedOnly.length}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Finalized for current cycle</p>
+          </div>
+
+          <div className="rounded-xl border border-border/60 bg-background/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+              <span>Awaiting Confirmation</span>
+              <Clock className="h-4 w-4 text-amber-500" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums">{pendingOnlyCount}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Confirm from the Calculation tab</p>
+          </div>
+        </div>
+
+        {/* Search & Filter Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="text"
+              placeholder="Search employee name, email, ID..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-9 pl-9 rounded-lg bg-background/80 border-border/70"
+            />
+          </div>
+
+          <Tabs value={statusFilter} onValueChange={setStatusFilter}>
+            <TabsList className="p-1 border border-border/60 bg-muted/50 rounded-xl text-xs">
+              <TabsTrigger
+                value="all"
+                className="px-3 py-1 text-xs rounded-lg data-[state=active]:bg-emerald-500 data-[state=active]:text-zinc-950 font-semibold"
+              >
+                All ({scopedRecords.length})
+              </TabsTrigger>
+              <TabsTrigger
+                value="confirmed"
+                className="px-3 py-1 text-xs rounded-lg data-[state=active]:bg-emerald-500 data-[state=active]:text-zinc-950 font-semibold"
+              >
+                Confirmed ({confirmedOnly.length})
+              </TabsTrigger>
+              <TabsTrigger
+                value="pending"
+                className="px-3 py-1 text-xs rounded-lg data-[state=active]:bg-amber-500 data-[state=active]:text-zinc-950 font-semibold"
+              >
+                Unconfirmed ({pendingOnlyCount})
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
 
         {/* Confirmed Salaries Table */}
         {loading ? (
-          <div className="text-center py-8 text-muted-foreground">
-            Loading confirmed salaries...
+          <div className="rounded-xl border border-border/60 overflow-hidden">
+            <div className="divide-y divide-border/40">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="grid grid-cols-6 gap-4 px-4 py-4 animate-pulse">
+                  <div className="h-4 w-36 rounded bg-muted/70" />
+                  <div className="h-4 w-28 rounded bg-muted/50" />
+                  <div className="h-4 w-16 rounded bg-muted/50 ml-auto" />
+                  <div className="h-4 w-16 rounded bg-muted/50 ml-auto" />
+                  <div className="h-4 w-20 rounded bg-emerald-500/20 ml-auto" />
+                  <div className="h-7 w-16 rounded bg-muted/50 ml-auto" />
+                </div>
+              ))}
+            </div>
           </div>
-        ) : scopedRecords.length === 0 ? (
-          <div className="text-center py-8 text-muted-foreground">
-            <CheckCircle className="h-12 w-12 mx-auto mb-4 opacity-50" />
-            <p>No confirmed salaries yet</p>
-            <p className="text-sm mt-2">Confirm salaries from the Salary Calculation section</p>
+        ) : visibleRecords.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border/70 bg-muted/15 text-center py-12 text-muted-foreground">
+            <Users className="h-10 w-10 mx-auto mb-3 opacity-40" />
+            <p className="text-sm font-medium text-foreground">No records match the current view</p>
+            <p className="text-xs mt-1">Confirm salaries from the Calculation tab or adjust your filter.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="rounded-xl border border-border/60 overflow-x-auto bg-background/40">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>
+                <TableRow className="bg-muted/40 hover:bg-muted/40 border-border/60">
+                  <TableHead className="text-xs uppercase tracking-wider">
                     <div className="flex items-center gap-1.5">
                       <span>Employee</span>
-                      <Badge variant="outline" className="text-[10px] font-normal py-0 px-1.5 text-muted-foreground border-muted-foreground/30">
-                        Surname A-Z
+                      <Badge variant="outline" className="text-[10px] font-normal py-0 px-1.5 text-muted-foreground border-border/60">
+                        Surname A–Z
                       </Badge>
                     </div>
                   </TableHead>
-                  <TableHead>Period</TableHead>
-                  <TableHead className="text-right">Regular Hrs</TableHead>
-                  <TableHead className="text-right">OT Hrs</TableHead>
-                  <TableHead className="text-right">Holiday Hrs</TableHead>
-                  <TableHead className="text-right">
-                    Actual Hrs
+                  <TableHead className="text-xs uppercase tracking-wider">Period</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Regular</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">OT</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Holiday</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">
+                    Actual
                     <span className="block text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
                       1h idle free
                     </span>
                   </TableHead>
-                  <TableHead className="text-right">Total Hrs</TableHead>
-                  <TableHead className="text-right">Rate (₹/hr)</TableHead>
-                  <TableHead className="text-right">Calculated</TableHead>
-                  <TableHead className="text-right">Confirmed</TableHead>
-                  <TableHead>Confirmed By</TableHead>
-                  <TableHead>Actions</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Total Hrs</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Rate</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Calculated</TableHead>
+                  <TableHead className="text-right text-xs uppercase tracking-wider">Confirmed</TableHead>
+                  <TableHead className="text-xs uppercase tracking-wider">Confirmed By</TableHead>
+                  <TableHead className="text-xs uppercase tracking-wider">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {scopedRecords.map((record) => (
-                  <TableRow key={record._id}>
+                {visibleRecords.map((record) => (
+                  <TableRow
+                    key={record._id}
+                    className="border-border/50 hover:bg-emerald-500/[0.04] transition-colors"
+                  >
                     <TableCell>
                       <div>
-                        <p className="font-medium">{record.user?.name || 'Unknown'}</p>
+                        <p className="font-medium text-foreground">{record.user?.name || 'Unknown'}</p>
                         <p className="text-xs text-muted-foreground">{record.user?.email}</p>
                       </div>
                     </TableCell>
                     <TableCell>
                       {record.startDate ? (
-                        <div className="text-sm">
-                          <p>{format(new Date(record.startDate), 'dd MMM yyyy')}</p>
+                        <div className="text-xs">
+                          <p className="font-medium">{format(new Date(record.startDate), 'dd MMM yyyy')}</p>
                           <p className="text-muted-foreground">to {format(new Date(record.endDate), 'dd MMM yyyy')}</p>
                         </div>
                       ) : (
@@ -555,73 +544,76 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right">{toNumber(record.regularHours).toFixed(2)} hrs</TableCell>
-                    <TableCell className="text-right">{toNumber(record.overtimeHours).toFixed(2)} hrs</TableCell>
-                    <TableCell className="text-right">{toNumber(record.holidayHours)} hrs</TableCell>
-                    <TableCell className="text-right">
-                      <span className="font-semibold text-teal-600 dark:text-teal-400">
-                        {toNumber(record.workingHours ?? record.totalCumulativeHours).toFixed(2)} hrs
+                    <TableCell className="text-right tabular-nums">{record.regularHours?.toFixed(2) || 0} hrs</TableCell>
+                    <TableCell className="text-right tabular-nums">{record.overtimeHours?.toFixed(2) || 0} hrs</TableCell>
+                    <TableCell className="text-right tabular-nums">{record.holidayHours || 0} hrs</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {(record.workingHours ?? record.totalCumulativeHours ?? 0).toFixed(2)} hrs
                       </span>
-                      {toNumber(record.idleDeductionHours) > 0 && (
+                      {(record.idleDeductionHours || 0) > 0 && (
                         <div className="text-[11px] text-rose-600 dark:text-rose-400">
-                          gross {toNumber(record.grossWorkingHours ?? record.totalCumulativeHours).toFixed(2)} · −{toNumber(record.idleDeductionHours).toFixed(2)}h idle
+                          gross {record.grossWorkingHours?.toFixed(2)} · −{record.idleDeductionHours.toFixed(2)}h idle
                         </div>
                       )}
                     </TableCell>
-                    <TableCell className="text-right font-medium">{toNumber(record.totalCumulativeHours).toFixed(2)} hrs</TableCell>
-                    <TableCell className="text-right">₹{toNumber(record.perHourRate) || '-'}</TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right font-medium tabular-nums">
+                      {record.totalCumulativeHours?.toFixed(2) || 0} hrs
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">₹{record.perHourRate || '-'}</TableCell>
+                    <TableCell className="text-right tabular-nums">
                       <span className="text-muted-foreground">
-                        ₹{toNumber(record.calculatedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        ₹{record.calculatedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 }) || '0.00'}
                       </span>
-                      <div className="text-xs text-muted-foreground">
-                        ({toNumber(record.regularEarnings).toFixed(0)} reg + {toNumber(record.overtimeEarnings).toFixed(0)} OT)
+                      <div className="text-[11px] text-muted-foreground">
+                        ({record.regularEarnings?.toFixed(0) || 0} reg + {record.overtimeEarnings?.toFixed(0) || 0} OT)
                       </div>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right tabular-nums">
                       {record.isConfirmed === false ? (
-                        <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-500/40 bg-amber-500/10">
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] text-amber-600 dark:text-amber-400 border-amber-500/40 bg-amber-500/10"
+                        >
                           Not confirmed
                         </Badge>
                       ) : (
                         <>
-                          <span className="font-bold text-green-600">
-                            ₹{toNumber(record.confirmedSalary).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            ₹{record.confirmedSalary?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </span>
                           {record.confirmedSalary !== record.calculatedSalary && (
-                            <Badge variant="outline" className="ml-2 text-xs">Adjusted</Badge>
+                            <Badge variant="outline" className="ml-1.5 text-[10px]">
+                              Adjusted
+                            </Badge>
                           )}
                         </>
                       )}
                     </TableCell>
                     <TableCell>
-                      <div className="text-sm">
-                        <p>{record.confirmedBy?.name || (record.isConfirmed === false ? '—' : 'Admin')}</p>
-                        <p className="text-xs text-muted-foreground">
+                      <div className="text-xs">
+                        <p className="font-medium">{record.confirmedBy?.name || (record.isConfirmed === false ? '—' : 'Admin')}</p>
+                        <p className="text-muted-foreground">
                           {record.confirmedAt && format(new Date(record.confirmedAt), 'dd MMM yyyy, h:mm a')}
                         </p>
                       </div>
                     </TableCell>
                     <TableCell>
                       {record.isConfirmed === false ? (
-                        <span className="text-xs text-muted-foreground">Confirm from Calculation</span>
+                        <span className="text-xs text-muted-foreground">Confirm in Calculation</span>
                       ) : (
-                      <div className="flex gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleEdit(record)}
-                        >
-                          <Edit2 className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="text-destructive hover:text-destructive"
-                          onClick={() => handleRemoveConfirmation(record._id)}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        <div className="flex gap-1.5">
+                          <Button variant="outline" size="sm" onClick={() => handleEdit(record)} className="h-8 w-8 p-0">
+                            <Edit2 className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-8 p-0 text-rose-500 hover:text-rose-400 hover:bg-rose-500/10"
+                            onClick={() => handleRemoveConfirmation(record._id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
                       )}
                     </TableCell>
@@ -642,39 +634,43 @@ const ConfirmedSalary = ({ selectedUserId }) => {
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
-              {/* Hours Summary - now shows regular/overtime breakdown */}
-              <div className="grid grid-cols-4 gap-3 p-3 bg-muted/50 rounded-lg">
+              <div className="grid grid-cols-4 gap-3 p-3 bg-muted/40 border border-border/60 rounded-xl">
                 <div className="text-center">
-                  <p className="text-xs text-muted-foreground">Regular Hrs</p>
-                  <p className="font-semibold">{toNumber(selectedRecord?.regularHours).toFixed(2)}</p>
+                  <p className="text-xs text-muted-foreground">Regular</p>
+                  <p className="font-semibold tabular-nums">{selectedRecord?.regularHours?.toFixed(2) || 0}</p>
                 </div>
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">OT Hrs</p>
-                  <p className="font-semibold">{toNumber(selectedRecord?.overtimeHours).toFixed(2)}</p>
+                  <p className="font-semibold tabular-nums">{selectedRecord?.overtimeHours?.toFixed(2) || 0}</p>
                 </div>
                 <div className="text-center">
-                  <p className="text-xs text-muted-foreground">Holiday Hrs</p>
-                  <p className="font-semibold">{toNumber(selectedRecord?.holidayHours)}</p>
+                  <p className="text-xs text-muted-foreground">Holiday</p>
+                  <p className="font-semibold tabular-nums">{selectedRecord?.holidayHours || 0}</p>
                 </div>
                 <div className="text-center">
                   <p className="text-xs text-muted-foreground">Total Hrs</p>
-                  <p className="font-semibold text-primary">{toNumber(selectedRecord?.totalCumulativeHours).toFixed(2)}</p>
+                  <p className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {selectedRecord?.totalCumulativeHours?.toFixed(2) || 0}
+                  </p>
                 </div>
               </div>
 
-              {/* OT Rate Info */}
-              <div className="grid grid-cols-2 gap-3 p-3 bg-orange-500/10 border border-orange-500/20 rounded-lg">
+              <div className="grid grid-cols-2 gap-3 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl">
                 <div>
                   <p className="text-xs text-muted-foreground">Regular Rate</p>
-                  <p className="font-medium">₹{toNumber(selectedRecord?.perHourRate)}/hr</p>
+                  <p className="font-medium tabular-nums">₹{selectedRecord?.perHourRate || 0}/hr</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Overtime Rate (1.5×)</p>
-                  <p className="font-medium">₹{toNumber(selectedRecord?.overtimeRate || toNumber(selectedRecord?.perHourRate) * 1.5).toFixed(2)}/hr</p>
+                  <p className="font-medium tabular-nums">
+                    ₹
+                    {selectedRecord?.overtimeRate?.toFixed(2) ||
+                      (selectedRecord?.perHourRate ? (selectedRecord.perHourRate * 1.5).toFixed(2) : '0')}
+                    /hr
+                  </p>
                 </div>
               </div>
 
-              {/* Edit Per Hour Rate */}
               <div className="space-y-2">
                 <Label htmlFor="editRate">Per Hour Rate (₹)</Label>
                 <div className="relative">
@@ -686,16 +682,16 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                     min="0"
                     value={editRate}
                     onChange={(e) => handleRateChange(e.target.value)}
-                    className="pl-8"
+                    className="pl-8 tabular-nums"
                     placeholder="Enter hourly rate"
                   />
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Changing rate will recalculate using 8h/day regular + 1.5× OT: {toNumber(selectedRecord?.regularHours).toFixed(2)} reg + {toNumber(selectedRecord?.overtimeHours).toFixed(2)} OT @ ₹{editRate || 0} = ₹{editSalary || '0.00'}
+                  8h/day regular + 1.5× OT: {selectedRecord?.regularHours?.toFixed(2) || 0} reg +{' '}
+                  {selectedRecord?.overtimeHours?.toFixed(2) || 0} OT @ ₹{editRate || 0} = ₹{editSalary || '0.00'}
                 </p>
               </div>
 
-              {/* Edit Confirmed Salary */}
               <div className="space-y-2">
                 <Label htmlFor="editSalary">Confirmed Salary (₹)</Label>
                 <div className="relative">
@@ -707,15 +703,11 @@ const ConfirmedSalary = ({ selectedUserId }) => {
                     min="0"
                     value={editSalary}
                     onChange={(e) => setEditSalary(e.target.value)}
-                    className="pl-8 text-lg font-semibold"
+                    className="pl-8 text-lg font-semibold tabular-nums"
                   />
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  You can manually adjust the final salary if needed
-                </p>
               </div>
 
-              {/* Notes */}
               <div className="space-y-2">
                 <Label htmlFor="editNotes">Notes (Optional)</Label>
                 <Textarea
@@ -731,7 +723,11 @@ const ConfirmedSalary = ({ selectedUserId }) => {
               <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleSaveEdit} disabled={saving || !editSalary || !editRate}>
+              <Button
+                onClick={handleSaveEdit}
+                disabled={saving || !editSalary || !editRate}
+                className="bg-emerald-500 text-zinc-950 hover:bg-emerald-400 font-semibold"
+              >
                 {saving ? 'Saving...' : 'Save Changes'}
               </Button>
             </DialogFooter>

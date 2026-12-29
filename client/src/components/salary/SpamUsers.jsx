@@ -1,15 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { AlertTriangle, CheckCircle, XCircle, Calendar, Filter, AlertCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle, XCircle, Filter, AlertCircle, Search, Users, Clock } from 'lucide-react';
 import { format } from 'date-fns';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
-import { useAuth } from '@/context/auth-context';
 import { sortBySurname } from '@/utils/nameSorting';
 import {
   Dialog,
@@ -18,118 +17,76 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 
-const SPAM_CACHE_TTL_MS = 60 * 1000;
-const spamUsersCache = new Map();
-
-const SpamUsers = () => {
-  const { user } = useAuth();
+const SpamUsers = ({ selectedUserId, onRecordsValidated }) => {
   const [spamUsers, setSpamUsers] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [fromDate, setFromDate] = useState(() => {
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    return format(thirtyDaysAgo, 'yyyy-MM-dd');
+  });
+  const [toDate, setToDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [actionDialogOpen, setActionDialogOpen] = useState(false);
-  const [actionType, setActionType] = useState('validate'); // 'validate' or 'spam'
+  const [actionType, setActionType] = useState('validate');
   const [reason, setReason] = useState('');
   const { toast } = useToast();
 
-  // Set default date range (last 30 days)
-  useEffect(() => {
-    const today = new Date();
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(today.getDate() - 30);
-    
-    setToDate(format(today, 'yyyy-MM-dd'));
-    setFromDate(format(thirtyDaysAgo, 'yyyy-MM-dd'));
-  }, []);
-
-  // Fetch spam users data
-  useEffect(() => {
-    if (fromDate && toDate) {
-      fetchSpamUsers(false);
-    }
-  }, [fromDate, toDate]);
-
-  const fetchSpamUsers = async (forceRefresh = false) => {
+  const fetchSpamUsers = useCallback(async () => {
     if (!fromDate || !toDate) return;
-
-    const cacheKey = `${fromDate}|${toDate}`;
-    if (!forceRefresh) {
-      const cached = spamUsersCache.get(cacheKey);
-      if (cached && Date.now() - cached.at < SPAM_CACHE_TTL_MS) {
-        setSpamUsers(cached.users);
-        setLoading(false);
-        return;
-      }
-    }
 
     setLoading(true);
     try {
       const response = await api.get('/new-salary/spam-users', {
-        params: {
-          fromDate: fromDate,
-          toDate: toDate,
-          ...(forceRefresh ? { refresh: '1' } : {})
-        }
+        params: { fromDate, toDate },
       });
 
       if (response.success) {
-        const sorted = sortBySurname(response.data?.spamUsers || []);
-        spamUsersCache.set(cacheKey, { at: Date.now(), users: sorted });
-        setSpamUsers(sorted);
-        
-        if (response.data?.spamUsers?.length === 0) {
-          toast({
-            title: 'No Spam Records Found',
-            description: `No auto-ended attendance records found for ${fromDate} to ${toDate}.`,
-            variant: 'default'
-          });
-        }
+        setSpamUsers(sortBySurname(response.data?.spamUsers || []));
       } else {
         throw new Error(response.error || 'Failed to fetch spam users');
       }
     } catch (error) {
       console.error('Error fetching spam users:', error);
-      const errorMessage = error.response?.data?.error || error.message || 'Failed to fetch spam users data';
       toast({
         title: 'Error',
-        description: errorMessage,
-        variant: 'destructive'
+        description: error.response?.data?.error || error.message || 'Failed to fetch spam users data',
+        variant: 'destructive',
       });
       setSpamUsers([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [fromDate, toDate, toast]);
+
+  useEffect(() => {
+    if (fromDate && toDate) {
+      fetchSpamUsers();
+    }
+  }, [fromDate, toDate, fetchSpamUsers]);
 
   const handleValidateRecord = async (recordId, action) => {
     try {
       const response = await api.post('/new-salary/spam-users/validate', {
-        recordId: recordId,
-        action: action,
-        reason: reason || (action === 'validate' ? 'Validated by admin' : 'Marked as spam by admin')
+        recordId,
+        action,
+        reason: reason || (action === 'validate' ? 'Validated by admin' : 'Marked as spam by admin'),
       });
 
       if (response.success) {
         toast({
           title: 'Success',
           description: response.message,
-          variant: 'success'
         });
-        
-        // Refresh data after a short delay to ensure backend has processed
-        spamUsersCache.clear();
-        setTimeout(() => {
-          fetchSpamUsers(true);
-        }, 500);
-        
         setActionDialogOpen(false);
         setReason('');
         setSelectedRecord(null);
+        fetchSpamUsers();
+        onRecordsValidated?.();
       } else {
         throw new Error(response.error || 'Failed to validate record');
       }
@@ -138,7 +95,7 @@ const SpamUsers = () => {
       toast({
         title: 'Error',
         description: error.response?.data?.error || error.message || 'Failed to validate record',
-        variant: 'destructive'
+        variant: 'destructive',
       });
     }
   };
@@ -148,32 +105,27 @@ const SpamUsers = () => {
       toast({
         title: 'No Records Selected',
         description: 'Please select at least one record to perform bulk action.',
-        variant: 'default'
       });
       return;
     }
 
     try {
       const response = await api.post('/new-salary/spam-users/bulk-validate', {
-        recordIds: recordIds,
-        action: action,
-        reason: reason || (action === 'validate' ? 'Bulk validated by admin' : 'Bulk marked as spam by admin')
+        recordIds,
+        action,
+        reason: reason || (action === 'validate' ? 'Bulk validated by admin' : 'Bulk marked as spam by admin'),
       });
 
       if (response.success) {
         toast({
           title: 'Success',
           description: response.message,
-          variant: 'success'
         });
-        
-        // Refresh data after a short delay to ensure backend has processed
-        spamUsersCache.clear();
-        setTimeout(() => {
-          fetchSpamUsers(true);
-        }, 500);
-        
+        setActionDialogOpen(false);
         setReason('');
+        setSelectedRecord(null);
+        fetchSpamUsers();
+        onRecordsValidated?.();
       } else {
         throw new Error(response.error || 'Failed to perform bulk action');
       }
@@ -182,236 +134,276 @@ const SpamUsers = () => {
       toast({
         title: 'Error',
         description: error.response?.data?.error || error.message || 'Failed to perform bulk action',
-        variant: 'destructive'
+        variant: 'destructive',
       });
     }
   };
 
+  const filteredSpamUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return spamUsers.filter((u) => {
+      if (selectedUserId && String(u.userId) !== String(selectedUserId)) return false;
+      if (!q) return true;
+      return (
+        u.userName?.toLowerCase().includes(q) ||
+        u.userEmail?.toLowerCase().includes(q) ||
+        u.department?.toLowerCase().includes(q)
+      );
+    });
+  }, [spamUsers, selectedUserId, searchQuery]);
+
   const getStatusBadge = (status) => {
     const statusConfig = {
-      'Valid': { variant: 'default', className: 'bg-green-100 text-green-800', icon: CheckCircle },
-      'Spam': { variant: 'destructive', className: 'bg-red-100 text-red-800', icon: XCircle },
-      'Pending Review': { variant: 'default', className: 'bg-orange-100 text-orange-800', icon: AlertTriangle },
-      'Suspicious': { variant: 'default', className: 'bg-yellow-100 text-yellow-800', icon: AlertCircle }
+      Valid: {
+        className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+        icon: CheckCircle,
+      },
+      Spam: {
+        className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
+        icon: XCircle,
+      },
+      'Pending Review': {
+        className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+        icon: AlertTriangle,
+      },
+      Suspicious: {
+        className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+        icon: AlertCircle,
+      },
     };
 
     const config = statusConfig[status] || statusConfig['Pending Review'];
     const Icon = config.icon;
 
     return (
-      <Badge className={config.className}>
+      <Badge variant="outline" className={config.className}>
         <Icon className="h-3 w-3 mr-1" />
-        {status}
+        {status || 'Pending Review'}
       </Badge>
     );
   };
 
-  const formatTime = (dateString) => {
-    if (!dateString) return 'N/A';
-    return format(new Date(dateString), 'HH:mm:ss');
-  };
+  const formatTime = (dateString) => (dateString ? format(new Date(dateString), 'HH:mm:ss') : 'N/A');
+  const formatDate = (dateString) => (dateString ? format(new Date(dateString), 'dd MMM yyyy') : 'N/A');
 
-  const formatDate = (dateString) => {
-    if (!dateString) return 'N/A';
-    return format(new Date(dateString), 'dd MMM yyyy');
-  };
+  const totalPending = filteredSpamUsers.reduce((sum, u) => sum + (u.pendingReview || 0), 0);
+  const totalFlaggedHours = filteredSpamUsers.reduce((sum, u) => sum + (u.totalSpamHours || 0), 0);
 
   return (
-    <Card className="neo-card">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <AlertTriangle className="h-5 w-5 text-orange-500" />
-          Spam Users Management
+    <Card className="neo-card border-border/60">
+      <CardHeader className="pb-4">
+        <CardTitle className="flex items-center gap-2.5 text-xl">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+            <AlertTriangle className="h-4 w-4" />
+          </span>
+          Spam &amp; Auto-Ended Attendance
         </CardTitle>
-        <CardDescription>
-          Review and manage auto-ended attendance records
+        <CardDescription className="mt-1">
+          Review auto-ended workdays and validate legitimate sessions or permanently exclude spam
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
-        {/* Date Range Filter */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-2">
-            <Label htmlFor="fromDate">From Date</Label>
+
+      <CardContent className="space-y-5">
+        {/* Date Range & Search Bar */}
+        <div className="rounded-xl border border-border/60 bg-muted/25 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          <div className="lg:col-span-3 space-y-1.5">
+            <Label htmlFor="spamFromDate" className="text-xs text-muted-foreground">
+              From Date
+            </Label>
             <Input
-              id="fromDate"
+              id="spamFromDate"
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
+              className="h-10 rounded-lg bg-background/80 border-border/70 dark:[color-scheme:dark]"
             />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="toDate">To Date</Label>
+          <div className="lg:col-span-3 space-y-1.5">
+            <Label htmlFor="spamToDate" className="text-xs text-muted-foreground">
+              To Date
+            </Label>
             <Input
-              id="toDate"
+              id="spamToDate"
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
+              className="h-10 rounded-lg bg-background/80 border-border/70 dark:[color-scheme:dark]"
             />
           </div>
-          <div className="flex items-end">
-            <Button 
-              onClick={() => fetchSpamUsers(true)} 
+          <div className="lg:col-span-4 space-y-1.5">
+            <Label htmlFor="spamSearch" className="text-xs text-muted-foreground">
+              Filter Employees
+            </Label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                id="spamSearch"
+                type="text"
+                placeholder="Name, email, or department..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-10 pl-9 rounded-lg bg-background/80 border-border/70"
+              />
+            </div>
+          </div>
+          <div className="lg:col-span-2">
+            <Button
+              onClick={fetchSpamUsers}
               disabled={loading || !fromDate || !toDate}
-              className="w-full"
+              className="w-full h-10 rounded-lg bg-emerald-500 text-zinc-950 hover:bg-emerald-400 font-semibold"
             >
-              <Filter className="h-4 w-4 mr-2" />
+              <Filter className="h-4 w-4 mr-1.5" />
               Apply Filter
             </Button>
           </div>
         </div>
 
-        {/* Summary */}
-        {spamUsers.length > 0 && (
-          <Card className="bg-orange-50 border-orange-200">
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Spam Users</p>
-                  <p className="text-3xl font-bold text-foreground mt-1">
-                    {spamUsers.length}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm text-muted-foreground">Pending Review</p>
-                  <p className="text-2xl font-semibold text-orange-600 mt-1">
-                    {spamUsers.reduce((sum, user) => sum + user.pendingReview, 0)}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Spam Users Table */}
-        {loading ? (
-          <div className="text-center py-8 text-muted-foreground">
-            Loading spam users data...
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="rounded-xl border border-border/60 bg-background/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+              <span>Employees Flagged</span>
+              <Users className="h-4 w-4 text-muted-foreground/70" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums">{filteredSpamUsers.length}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">With auto-ended records</p>
           </div>
-        ) : spamUsers.length === 0 ? (
-          <div className="text-center py-8 text-muted-foreground">
-            <CheckCircle className="h-12 w-12 mx-auto mb-4 text-green-500" />
-            <p className="text-lg font-medium">No Auto-Ended Records Found</p>
-            <p className="text-sm">All attendance records are valid for the selected date range.</p>
+
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-amber-700 dark:text-amber-300">
+              <span>Pending Review</span>
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">{totalPending}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Records awaiting decision</p>
+          </div>
+
+          <div className="rounded-xl border border-border/60 bg-background/60 p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+              <span>Flagged Hours</span>
+              <Clock className="h-4 w-4 text-muted-foreground/70" />
+            </div>
+            <p className="mt-2 text-2xl font-bold tabular-nums">{totalFlaggedHours.toFixed(2)} hrs</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Excluded until validated</p>
+          </div>
+        </div>
+
+        {/* Spam Users List */}
+        {loading ? (
+          <div className="space-y-3">
+            {[0, 1].map((i) => (
+              <div key={i} className="h-36 rounded-xl border border-border/60 bg-muted/30 animate-pulse" />
+            ))}
+          </div>
+        ) : filteredSpamUsers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border/70 bg-muted/15 text-center py-12 text-muted-foreground">
+            <CheckCircle className="h-10 w-10 mx-auto mb-3 text-emerald-500/70" />
+            <p className="text-sm font-medium text-foreground">No Auto-Ended Records Found</p>
+            <p className="text-xs mt-1">All attendance records are valid for the selected date range.</p>
           </div>
         ) : (
           <div className="space-y-4">
-            {spamUsers.map((spamUser) => (
-              <Card key={spamUser.userId} className="border-orange-200">
-                <CardHeader>
-                  <div className="flex items-center justify-between">
+            {filteredSpamUsers.map((spamUser) => {
+              const pendingIds = spamUser.records
+                .filter((r) => !r.spamStatus || r.spamStatus === 'Pending Review' || r.spamStatus === 'Suspicious')
+                .map((r) => r._id);
+
+              return (
+                <div
+                  key={spamUser.userId}
+                  className="rounded-xl border border-border/60 border-l-4 border-l-amber-500 bg-background/50 overflow-hidden"
+                >
+                  <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/50 bg-muted/20">
                     <div>
-                      <CardTitle className="text-lg">{spamUser.userName}</CardTitle>
-                      <CardDescription>
+                      <h3 className="font-semibold text-base text-foreground">{spamUser.userName}</h3>
+                      <p className="text-xs text-muted-foreground">
                         {spamUser.userEmail} • {spamUser.department}
-                      </CardDescription>
+                      </p>
                     </div>
-                    <div className="text-right">
-                      <p className="text-sm text-muted-foreground">Total Spam Hours</p>
-                      <p className="text-2xl font-bold text-orange-600">
-                        {(Number(spamUser.totalSpamHours) || 0).toFixed(2)} hrs
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {spamUser.totalSpamDays} days
-                      </p>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <div className="flex gap-3 text-xs">
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                          {spamUser.pendingReview} Pending
+                        </span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          {spamUser.validated} Validated
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                          {spamUser.markedAsSpam} Spam
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-base font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                          {spamUser.totalSpamHours.toFixed(2)} hrs
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">{spamUser.totalSpamDays} days</p>
+                      </div>
                     </div>
                   </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {/* Status Summary */}
-                    <div className="flex gap-4 text-sm">
-                      <div>
-                        <span className="text-muted-foreground">Pending: </span>
-                        <span className="font-semibold text-orange-600">{spamUser.pendingReview}</span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground">Validated: </span>
-                        <span className="font-semibold text-green-600">{spamUser.validated}</span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground">Marked as Spam: </span>
-                        <span className="font-semibold text-red-600">{spamUser.markedAsSpam}</span>
-                      </div>
-                    </div>
 
-                    {/* Records Table */}
-                    <div className="border rounded-lg overflow-hidden">
+                  <div className="p-4 space-y-3">
+                    <div className="rounded-lg border border-border/60 overflow-x-auto bg-background/50">
                       <Table>
                         <TableHeader>
-                          <TableRow>
-                            <TableHead>Date</TableHead>
-                            <TableHead>Start Time</TableHead>
-                            <TableHead>End Time</TableHead>
-                            <TableHead className="text-right">Hours</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead className="text-right">Actions</TableHead>
+                          <TableRow className="bg-muted/40 hover:bg-muted/40 border-border/60">
+                            <TableHead className="text-xs uppercase tracking-wider">Date</TableHead>
+                            <TableHead className="text-xs uppercase tracking-wider">Start Time</TableHead>
+                            <TableHead className="text-xs uppercase tracking-wider">End Time</TableHead>
+                            <TableHead className="text-right text-xs uppercase tracking-wider">Hours</TableHead>
+                            <TableHead className="text-xs uppercase tracking-wider">Status</TableHead>
+                            <TableHead className="text-right text-xs uppercase tracking-wider">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
                           {spamUser.records.map((record) => (
-                            <TableRow key={record._id}>
-                              <TableCell className="font-medium">
-                                {formatDate(record.date)}
+                            <TableRow key={record._id} className="border-border/50">
+                              <TableCell className="font-medium">{formatDate(record.date)}</TableCell>
+                              <TableCell className="tabular-nums">{formatTime(record.startDayTime)}</TableCell>
+                              <TableCell className="tabular-nums">{formatTime(record.endDayTime)}</TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums">
+                                {record.totalHoursWorked.toFixed(2)} hrs
                               </TableCell>
-                              <TableCell>
-                                {formatTime(record.startDayTime)}
-                              </TableCell>
-                              <TableCell>
-                                {formatTime(record.endDayTime)}
-                              </TableCell>
-                              <TableCell className="text-right font-semibold">
-                                {(Number(record.totalHoursWorked) || 0).toFixed(2)} hrs
-                              </TableCell>
-                              <TableCell>
-                                {getStatusBadge(record.spamStatus)}
-                              </TableCell>
+                              <TableCell>{getStatusBadge(record.spamStatus)}</TableCell>
                               <TableCell className="text-right">
-                                {(!record.spamStatus || record.spamStatus === 'Pending Review' || record.spamStatus === 'Suspicious') && (
+                                {(!record.spamStatus ||
+                                  record.spamStatus === 'Pending Review' ||
+                                  record.spamStatus === 'Suspicious') && (
                                   <div className="flex gap-2 justify-end">
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      className="text-green-600 border-green-600 hover:bg-green-50"
+                                      className="h-8 rounded-lg text-emerald-600 dark:text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/10"
                                       onClick={() => {
                                         setSelectedRecord(record);
                                         setActionType('validate');
                                         setActionDialogOpen(true);
                                       }}
                                     >
-                                      <CheckCircle className="h-3 w-3 mr-1" />
+                                      <CheckCircle className="h-3.5 w-3.5 mr-1" />
                                       Validate
                                     </Button>
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      className="text-red-600 border-red-600 hover:bg-red-50"
+                                      className="h-8 rounded-lg text-rose-600 dark:text-rose-400 border-rose-500/35 hover:bg-rose-500/10"
                                       onClick={() => {
                                         setSelectedRecord(record);
                                         setActionType('spam');
                                         setActionDialogOpen(true);
                                       }}
                                     >
-                                      <XCircle className="h-3 w-3 mr-1" />
+                                      <XCircle className="h-3.5 w-3.5 mr-1" />
                                       Mark Spam
                                     </Button>
                                   </div>
                                 )}
                                 {record.spamStatus === 'Valid' && (
-                                  <div className="flex items-center gap-2 justify-end">
-                                    <Badge className="bg-green-100 text-green-800">
-                                      <CheckCircle className="h-3 w-3 mr-1" />
-                                      Validated
-                                    </Badge>
-                                    <p className="text-xs text-muted-foreground">
-                                      (Hours included)
-                                    </p>
-                                  </div>
+                                  <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                                    Hours included in payroll
+                                  </span>
                                 )}
                                 {record.spamStatus === 'Spam' && (
-                                  <Badge className="bg-red-100 text-red-800">
-                                    <XCircle className="h-3 w-3 mr-1" />
-                                    Marked as Spam
-                                  </Badge>
+                                  <span className="text-xs text-rose-600 dark:text-rose-400">Excluded from payroll</span>
                                 )}
                               </TableCell>
                             </TableRow>
@@ -420,47 +412,40 @@ const SpamUsers = () => {
                       </Table>
                     </div>
 
-                    {/* Bulk Actions */}
-                    {spamUser.records.filter(r => !r.spamStatus || r.spamStatus === 'Pending Review' || r.spamStatus === 'Suspicious').length > 0 && (
-                      <div className="flex gap-2 pt-2 border-t">
+                    {pendingIds.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-2 border-t border-border/50">
                         <Button
                           size="sm"
                           variant="outline"
-                          className="text-green-600 border-green-600 hover:bg-green-50"
+                          className="rounded-lg text-emerald-600 dark:text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/10"
                           onClick={() => {
-                            const pendingIds = spamUser.records
-                              .filter(r => !r.spamStatus || r.spamStatus === 'Pending Review' || r.spamStatus === 'Suspicious')
-                              .map(r => r._id);
                             setActionType('validate');
                             setActionDialogOpen(true);
                             setSelectedRecord({ _id: pendingIds, isBulk: true });
                           }}
                         >
-                          <CheckCircle className="h-3 w-3 mr-1" />
-                          Validate All Pending
+                          <CheckCircle className="h-3.5 w-3.5 mr-1.5" />
+                          Validate All Pending ({pendingIds.length})
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          className="text-red-600 border-red-600 hover:bg-red-50"
+                          className="rounded-lg text-rose-600 dark:text-rose-400 border-rose-500/35 hover:bg-rose-500/10"
                           onClick={() => {
-                            const pendingIds = spamUser.records
-                              .filter(r => !r.spamStatus || r.spamStatus === 'Pending Review' || r.spamStatus === 'Suspicious')
-                              .map(r => r._id);
                             setActionType('spam');
                             setActionDialogOpen(true);
                             setSelectedRecord({ _id: pendingIds, isBulk: true });
                           }}
                         >
-                          <XCircle className="h-3 w-3 mr-1" />
-                          Mark All as Spam
+                          <XCircle className="h-3.5 w-3.5 mr-1.5" />
+                          Mark All as Spam ({pendingIds.length})
                         </Button>
                       </div>
                     )}
                   </div>
-                </CardContent>
-              </Card>
-            ))}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -472,10 +457,9 @@ const SpamUsers = () => {
                 {actionType === 'validate' ? 'Validate Attendance Record' : 'Mark as Spam'}
               </DialogTitle>
               <DialogDescription>
-                {selectedRecord?.isBulk 
+                {selectedRecord?.isBulk
                   ? `This will ${actionType === 'validate' ? 'validate' : 'mark as spam'} ${selectedRecord._id.length} record(s).`
-                  : `Are you sure you want to ${actionType === 'validate' ? 'validate' : 'mark as spam'} this attendance record?`
-                }
+                  : `Are you sure you want to ${actionType === 'validate' ? 'validate' : 'mark as spam'} this attendance record?`}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -509,7 +493,11 @@ const SpamUsers = () => {
                     handleValidateRecord(selectedRecord._id, actionType);
                   }
                 }}
-                className={actionType === 'validate' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}
+                className={
+                  actionType === 'validate'
+                    ? 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400 font-semibold'
+                    : 'bg-rose-600 text-white hover:bg-rose-700 font-semibold'
+                }
               >
                 {actionType === 'validate' ? 'Validate' : 'Mark as Spam'}
               </Button>
@@ -522,4 +510,3 @@ const SpamUsers = () => {
 };
 
 export default SpamUsers;
-

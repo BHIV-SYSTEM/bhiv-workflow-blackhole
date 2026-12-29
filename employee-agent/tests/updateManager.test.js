@@ -84,3 +84,21 @@ test('refuses tampered installer on SHA-256 mismatch and honors cooldown', async
   assert.equal(manager.getState().statusPhase, 'error');
 });
 
+test('buildWindowsUpdaterScript waits for old PID, runs /S silently, and relaunches reliably', () => {
+  const script = UpdateManager.buildWindowsUpdaterScript({
+    installerPath: "C:\\Temp\\O'Brien\\Employee Activity Agent Setup 1.3.4.exe",
+    exePath: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\employee-activity-agent\\Employee Activity Agent.exe',
+    oldPid: 4321,
+    logPath: 'C:\\Temp\\updater.log',
+    scriptPath: 'C:\\Temp\\updater.ps1'
+  });
+
+  assert.match(script, /\$OldPid = 4321/);
+  assert.match(script, /Get-Process -Id \$OldPid/);
+  assert.match(script, /O''Brien\\Employee Activity Agent Setup 1\.3\.4\.exe/);
+  assert.match(script, /-ArgumentList '\/S' -Wait -PassThru/);
+  assert.match(script, /Get-Process -Name 'Employee Activity Agent'/);
+  assert.match(script, /Programs\\employee-activity-agent\\Employee Activity Agent\.exe/);
+  assert.match(script, /Start-Process -FilePath \$candidate/);
+});
+

@@ -10,7 +10,9 @@
  *   2. automatically downloads the installer in the background when running as
  *      a packaged Windows/desktop build (and on demand via Update Now),
  *      verifies its SHA-256 against the server-published hash,
- *   3. silently installs (/S) and restarts the updated agent automatically.
+ *   3. runs a detached updater script outside the agent's process tree that
+ *      waits for the running agent to release file locks, installs silently (/S),
+ *      and reliably relaunches the updated agent.
  *
  * Enforcement: when `update_required` is true the main process blocks
  * Start Day and stops active monitoring — the server also refuses ingest
@@ -21,12 +23,94 @@ const electron = require('electron');
 const app = electron && electron.app;
 const ipcMain = electron && electron.ipcMain;
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const AUTO_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_AUTO_ATTEMPTS_PER_VERSION = 5;
+
+function escapePsSingleQuotes(value) {
+  return String(value || '').replace(/'/g, "''");
+}
+
+/**
+ * Build a self-contained PowerShell script that:
+ *   1. waits for the exiting agent PID to release all file locks (killing it if stuck),
+ *   2. executes the NSIS installer silently (/S) and waits for completion,
+ *   3. relaunches the updated executable if it is not already running (trying both
+ *      the original execPath and standard electron-builder install paths).
+ */
+function buildWindowsUpdaterScript({ installerPath, exePath, oldPid, logPath, scriptPath }) {
+  const escInstaller = escapePsSingleQuotes(installerPath);
+  const escExe = escapePsSingleQuotes(exePath);
+  const escLog = escapePsSingleQuotes(logPath);
+  const escSelf = escapePsSingleQuotes(scriptPath || '');
+  const safePid = Number.isFinite(Number(oldPid)) && Number(oldPid) > 0 ? Number(oldPid) : 0;
+
+  return [
+    `$ErrorActionPreference = 'Continue'`,
+    `$LogPath = '${escLog}'`,
+    `function Write-UpdateLog([string]$msg) {`,
+    `  try { Add-Content -LiteralPath $LogPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $msg) } catch {}`,
+    `}`,
+    `Write-UpdateLog "Updater started (oldPid=${safePid}, installer='${escInstaller}', exe='${escExe}')"`,
+    `$OldPid = ${safePid}`,
+    `if ($OldPid -gt 0) {`,
+    `  $deadline = (Get-Date).AddSeconds(6)`,
+    `  while ((Get-Date) -lt $deadline) {`,
+    `    $proc = Get-Process -Id $OldPid -ErrorAction SilentlyContinue`,
+    `    if (-not $proc) { break }`,
+    `    Start-Sleep -Milliseconds 250`,
+    `  }`,
+    `  $still = Get-Process -Id $OldPid -ErrorAction SilentlyContinue`,
+    `  if ($still) {`,
+    `    Write-UpdateLog "Force-stopping lingering agent process $OldPid"`,
+    `    try { Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue } catch {}`,
+    `    Start-Sleep -Milliseconds 500`,
+    `  }`,
+    `}`,
+    `$exitCode = -1`,
+    `try {`,
+    `  Write-UpdateLog "Launching silent installer..."`,
+    `  $instProc = Start-Process -FilePath '${escInstaller}' -ArgumentList '/S' -Wait -PassThru`,
+    `  $exitCode = if ($instProc) { $instProc.ExitCode } else { 0 }`,
+    `  Write-UpdateLog "Installer exited with code $exitCode"`,
+    `} catch {`,
+    `  Write-UpdateLog ("Installer execution failed: " + $_.Exception.Message)`,
+    `}`,
+    `Start-Sleep -Milliseconds 1000`,
+    `$alreadyRunning = Get-Process -Name 'Employee Activity Agent' -ErrorAction SilentlyContinue`,
+    `if ($alreadyRunning) {`,
+    `  Write-UpdateLog "Updated agent is already running (pid $($alreadyRunning[0].Id))"`,
+    `} else {`,
+    `  $candidates = @(`,
+    `    '${escExe}',`,
+    `    (Join-Path $env:LOCALAPPDATA 'Programs\\employee-activity-agent\\Employee Activity Agent.exe'),`,
+    `    (Join-Path $env:LOCALAPPDATA 'Programs\\Employee Activity Agent\\Employee Activity Agent.exe')`,
+    `  ) | Select-Object -Unique`,
+    `  $launched = $false`,
+    `  for ($attempt = 1; $attempt -le 4 -and -not $launched; $attempt++) {`,
+    `    foreach ($candidate in $candidates) {`,
+    `      if ($candidate -and (Test-Path -LiteralPath $candidate)) {`,
+    `        try {`,
+    `          Write-UpdateLog "Relaunching agent (attempt $attempt): $candidate"`,
+    `          Start-Process -FilePath $candidate`,
+    `          $launched = $true`,
+    `          break`,
+    `        } catch {`,
+    `          Write-UpdateLog ("Relaunch failed on " + $candidate + ": " + $_.Exception.Message)`,
+    `        }`,
+    `      }`,
+    `    }`,
+    `    if (-not $launched) { Start-Sleep -Milliseconds 1000 }`,
+    `  }`,
+    `  if (-not $launched) { Write-UpdateLog "ERROR: Could not relaunch agent executable" }`,
+    `}`,
+    ...(escSelf ? [`try { Remove-Item -LiteralPath '${escSelf}' -Force -ErrorAction SilentlyContinue } catch {}`] : [])
+  ].join('\r\n');
+}
 
 class UpdateManager {
   /**
@@ -57,6 +141,7 @@ class UpdateManager {
     this.attemptsByVersion = new Map();
     this.notify = options.notify || (() => {}); // (channel, payload) => renderer push
     this.onUpdateAvailable = typeof options.onUpdateAvailable === 'function' ? options.onUpdateAvailable : null;
+    this._hasCustomSpawn = typeof options.spawnFn === 'function';
     this._spawn = options.spawnFn || spawn;
     this.autoUpdateEnabled = typeof options.autoUpdate === 'boolean'
       ? options.autoUpdate
@@ -167,6 +252,63 @@ class UpdateManager {
 
   /* -------------------------------------------------------------- install */
 
+  _quitForUpdate() {
+    if (!app) return;
+    setTimeout(() => {
+      try {
+        app.isQuitting = true;
+        app.quit();
+      } catch (e) { /* ignore */ }
+    }, 350);
+
+    // Guarantee exit so a stalled network flush in before-quit cannot keep
+    // native binaries (uiohook-napi.node) locked past the updater wait window.
+    const hardExit = setTimeout(() => {
+      try { app.exit(0); } catch (e) { /* ignore */ }
+    }, 3000);
+    if (typeof hardExit.unref === 'function') hardExit.unref();
+  }
+
+  _launchWindowsDetachedUpdater(scriptPath) {
+    const escapedScript = escapePsSingleQuotes(scriptPath);
+    const runnerCmd = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}"`;
+
+    if (this._hasCustomSpawn) {
+      const child = this._spawn('powershell.exe', [
+        '-NoProfile',
+        '-WindowStyle', 'Hidden',
+        '-ExecutionPolicy', 'Bypass',
+        '-File',
+        scriptPath
+      ], { detached: true, stdio: 'ignore', windowsHide: true });
+      if (child && typeof child.unref === 'function') child.unref();
+      return;
+    }
+
+    // Spawn via WMI Win32_Process.Create so the updater lives under WmiPrvSE.exe
+    // instead of the Electron process tree (immune to taskkill /T or job objects),
+    // falling back to direct detached spawn if CIM/WMI is unavailable.
+    const bootstrap = [
+      `$cmd = '${escapePsSingleQuotes(runnerCmd)}'`,
+      `try {`,
+      `  $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } -ErrorAction Stop`,
+      `  if ($res.ReturnValue -ne 0) { throw "WMI return $($res.ReturnValue)" }`,
+      `} catch {`,
+      `  Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','${escapedScript}') -WindowStyle Hidden`,
+      `}`
+    ].join('; ');
+
+    const child = this._spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle', 'Hidden',
+      '-ExecutionPolicy', 'Bypass',
+      '-Command',
+      bootstrap
+    ], { detached: true, stdio: 'ignore', windowsHide: true });
+    if (child && typeof child.unref === 'function') child.unref();
+  }
+
   /**
    * Download -> verify -> run the installer (silently + auto-relaunch on Windows when packaged).
    * @param {{silent?: boolean, triggeredBy?: 'auto'|'manual'}} options
@@ -225,94 +367,43 @@ class UpdateManager {
       const fileName = release.file_name ||
         release.fileName ||
         `Employee Activity Agent Setup ${targetVersion}.exe`;
-      const tempDir = (app && typeof app.getPath === 'function') ? app.getPath('temp') : require('os').tmpdir();
-      const target = path.join(tempDir, fileName);
-      fs.writeFileSync(target, buffer);
+      const tempDir = (app && typeof app.getPath === 'function') ? app.getPath('temp') : os.tmpdir();
+      let target = path.join(tempDir, fileName);
+      try {
+        fs.writeFileSync(target, buffer);
+      } catch (writeErr) {
+        if (writeErr && (writeErr.code === 'EBUSY' || writeErr.code === 'EPERM')) {
+          const ext = path.extname(fileName) || '.exe';
+          const base = path.basename(fileName, ext);
+          target = path.join(tempDir, `${base}-${Date.now()}${ext}`);
+          fs.writeFileSync(target, buffer);
+        } else {
+          throw writeErr;
+        }
+      }
       console.log(`✅ [Agent] Installer verified (sha256 ok) -> ${target}`);
 
       this.statusPhase = 'installing';
       this.pushState();
 
       if (preferSilent) {
-        // Write a dedicated PowerShell updater script so paths with spaces/quotes
-        // never break inline command parsing, wait for THIS exact PID to exit,
-        // run NSIS silently (/S), log every step to %TEMP%, and relaunch the app.
-        const updaterScriptPath = path.join(tempDir, 'niyantran-autoupdate.ps1');
-        const logPath = path.join(tempDir, 'niyantran-autoupdate.log');
-        const escapedInstaller = target.replace(/'/g, "''");
-        const escapedExe = process.execPath.replace(/'/g, "''");
-        const escapedLog = logPath.replace(/'/g, "''");
-        const fallbackExe = path.join(
-          process.env.LOCALAPPDATA || '',
-          'Programs',
-          'employee-activity-agent',
-          'Employee Activity Agent.exe'
-        ).replace(/'/g, "''");
-
-        const psLines = [
-          `$log = '${escapedLog}'`,
-          `function Write-Log($msg) { try { Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format 'o') + "] " + $msg) } catch {} }`,
-          `Write-Log "Starting silent auto-update to v${targetVersion} (waiting for PID ${process.pid})"`,
-          `try { Wait-Process -Id ${process.pid} -Timeout 15 -ErrorAction SilentlyContinue } catch {}`,
-          `Start-Sleep -Milliseconds 800`,
-          `$installer = '${escapedInstaller}'`,
-          `try {`,
-          `  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru`,
-          `  Write-Log ("Installer exited with code " + $proc.ExitCode)`,
-          `} catch {`,
-          `  Write-Log ("Installer launch failed: " + $_.Exception.Message)`,
-          `}`,
-          `Start-Sleep -Milliseconds 800`,
-          `$running = Get-Process -Name 'Employee Activity Agent' -ErrorAction SilentlyContinue`,
-          `if (-not $running) {`,
-          `  $exe = '${escapedExe}'`,
-          `  if (-not (Test-Path -LiteralPath $exe)) { $exe = '${fallbackExe}' }`,
-          `  if (Test-Path -LiteralPath $exe) {`,
-          `    Write-Log ("Relaunching " + $exe)`,
-          `    try { Start-Process -FilePath $exe } catch { Write-Log ("Relaunch failed: " + $_.Exception.Message) }`,
-          `  } else {`,
-          `    Write-Log "Executable not found for relaunch"`,
-          `  }`,
-          `} else {`,
-          `  Write-Log "Agent already running after install"`,
-          `}`,
-          `try { Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue } catch {}`
-        ];
-        fs.writeFileSync(updaterScriptPath, psLines.join('\r\n'), 'utf8');
-
-        const child = this._spawn('powershell.exe', [
-          '-NoProfile',
-          '-WindowStyle', 'Hidden',
-          '-ExecutionPolicy', 'Bypass',
-          '-File',
-          updaterScriptPath
-        ], { detached: true, stdio: 'ignore', windowsHide: true });
-        if (child && typeof child.unref === 'function') child.unref();
-
-        setTimeout(() => {
-          try {
-            if (app) {
-              app.isQuitting = true;
-              app.quit();
-            }
-          } catch (e) { /* ignore */ }
-        }, 400);
-        setTimeout(() => {
-          try { if (app) app.exit(0); } catch (e) { /* ignore */ }
-        }, 2500);
+        const updaterScriptPath = path.join(tempDir, `niyantran-agent-updater-${Date.now()}.ps1`);
+        const updaterLogPath = path.join(tempDir, 'niyantran-agent-updater.log');
+        const scriptContent = buildWindowsUpdaterScript({
+          installerPath: target,
+          exePath: process.execPath,
+          oldPid: process.pid,
+          logPath: updaterLogPath,
+          scriptPath: updaterScriptPath
+        });
+        fs.writeFileSync(updaterScriptPath, scriptContent, 'utf-8');
+        this._launchWindowsDetachedUpdater(updaterScriptPath);
+        this._quitForUpdate();
       } else {
         // Interactive installer (dev build or non-Windows): launch detached, then quit.
         const child = this._spawn(target, [], { detached: true, stdio: 'ignore' });
         if (child && typeof child.unref === 'function') child.unref();
-
-        setTimeout(() => {
-          try {
-            if (app) {
-              app.isQuitting = true;
-              app.quit();
-            }
-          } catch (e) { /* ignore */ }
-        }, 1200);
+        this._quitForUpdate();
       }
 
       return { success: true, path: target, silent: preferSilent };
@@ -338,3 +429,4 @@ class UpdateManager {
 }
 
 module.exports = UpdateManager;
+module.exports.buildWindowsUpdaterScript = buildWindowsUpdaterScript;

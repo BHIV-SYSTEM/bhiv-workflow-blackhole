@@ -7,6 +7,7 @@
  * Score, and Efficiency Tier from one shared source of truth.
  */
 
+const mongoose = require('mongoose');
 const WorkSession = require('../models/WorkSession');
 const Attendance = require('../models/Attendance');
 const DailyAttendance = require('../models/DailyAttendance');
@@ -68,7 +69,7 @@ function getIdlePolicy() {
 // today refreshes frequently. Cleared immediately on invalidateIdlePolicy().
 const IDLE_DAY_CACHE_PAST_TTL_MS = 30 * 60 * 1000;
 const IDLE_DAY_CACHE_TODAY_TTL_MS = 30 * 1000;
-const IDLE_DAY_CACHE_MAX_ENTRIES = 5000;
+const IDLE_DAY_CACHE_MAX_ENTRIES = 10000;
 const _idleDayCache = new Map();
 const _idleWarmInFlight = new Set();
 let _idlePolicyVersion = 0;
@@ -152,7 +153,7 @@ function warmCanonicalIdleByEmployeeDay(employeeIds, start, end, options = {}) {
 
   canonicalIdleByEmployeeDay(toWarm.map((x) => x.id), from, to, {
     ...options,
-    concurrency: 2
+    concurrency: 4
   })
     .then(() => {
       if (typeof options.onComplete === 'function') {
@@ -918,27 +919,30 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
   // buffered query wait for the 10s driver timeout.
   if (!EmployeeActivity.db || EmployeeActivity.db.readyState !== 1) return result;
   const { start: from, end: to } = getIstRangeBounds(start, end);
-  const concurrency = Math.max(1, Math.min(4, Number(options.concurrency) || 4));
+  const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 6));
   const docLimit = Math.max(1, Number(options.limit) || 1000000);
   const useCache = options.useCache !== false;
-  const keyFnId = typeof options.dateKeyFn === 'function'
-    ? (options.dateKeyFn.name || 'custom')
-    : 'ist';
+  const targetDaysByEmployee = options.targetDaysByEmployee instanceof Map ? options.targetDaysByEmployee : null;
+  const isDefaultIstFn = !options.dateKeyFn || options.dateKeyFn === getLocalDateKey;
+  const fixedTimezone = typeof options.timezone === 'string' && options.timezone
+    ? options.timezone
+    : (isDefaultIstFn ? '+05:30' : null);
+
   const idlePolicy = getIdlePolicy();
-  const policySig = `${_idlePolicyVersion}:${idlePolicy.enabled ? 1 : 0}:${idlePolicy.thresholdSeconds}:${keyFnId}`;
-  const todayKey = getLocalDateKey(new Date());
+  const policySig = buildIdlePolicySig(options.dateKeyFn);
+  const todayKey = toDateKey(new Date()) || getLocalDateKey(new Date());
   const nowMs = Date.now();
   const expectedDayKeys = eachIstDateKey(from, to);
 
-  // Fast path: reuse cached per-employee-day metrics so repeat loads of
-  // Salary Management / Daily Summary return in <1ms without re-streaming
-  // millions of raw telemetry rows.
+  // Fast path: reuse cached per-employee-day metrics so repeat loads return in <1ms.
   const uncachedIds = [];
   if (useCache && expectedDayKeys.length > 0 && expectedDayKeys.length <= 62) {
     for (const id of uniqueIds) {
       const empKey = String(id);
-      let allCached = true;
-      for (const dk of expectedDayKeys) {
+      const targetDays = targetDaysByEmployee ? targetDaysByEmployee.get(empKey) : null;
+      const daysToCheck = targetDays && targetDays.size > 0 ? Array.from(targetDays) : expectedDayKeys;
+      let allCached = daysToCheck.length > 0;
+      for (const dk of daysToCheck) {
         const cKey = `${empKey}|${dk}|${policySig}`;
         const entry = _idleDayCache.get(cKey);
         if (!entry || nowMs >= entry.expiresAt) {
@@ -947,7 +951,7 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
         }
       }
       if (allCached) {
-        for (const dk of expectedDayKeys) {
+        for (const dk of daysToCheck) {
           const cKey = `${empKey}|${dk}|${policySig}`;
           const entry = _idleDayCache.get(cKey);
           if (entry && entry.value) {
@@ -985,15 +989,260 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
     });
   };
 
+  // Fast-path: MongoDB aggregation computes desktopSampleCount, totalTelemetrySec,
+  // and nonBgTelemetrySec on the DB server and returns only candidate idle samples.
+  const canUseAggregate =
+    Boolean(fixedTimezone) &&
+    typeof EmployeeActivity.aggregate === 'function' &&
+    docLimit >= 1000000;
+
+  if (canUseAggregate) {
+    const objectIds = uncachedIds
+      .map((id) => (mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(String(id)) : null))
+      .filter(Boolean);
+
+    if (objectIds.length === uncachedIds.length) {
+      try {
+        const sampleSecExpr = {
+          $cond: [
+            {
+              $and: [
+                { $isNumber: '$interval_seconds' },
+                { $gte: ['$interval_seconds', 1] },
+                { $lte: ['$interval_seconds', 120] }
+              ]
+            },
+            '$interval_seconds',
+            30
+          ]
+        };
+        const hasInputExpr = {
+          $or: [
+            { $gt: [{ $ifNull: ['$keystroke_count', 0] }, 0] },
+            { $gt: [{ $ifNull: ['$mouse_activity_score', 0] }, 0] },
+            { $gt: [{ $ifNull: ['$mouse_event_count', 0] }, 0] }
+          ]
+        };
+        const appNameExpr = {
+          $convert: {
+            input: '$active_application.name',
+            to: 'string',
+            onError: '',
+            onNull: ''
+          }
+        };
+        const sourceLowerExpr = {
+          $toLower: {
+            $convert: {
+              input: '$metadata.source',
+              to: 'string',
+              onError: '',
+              onNull: ''
+            }
+          }
+        };
+        const isBrowserSourceExpr = { $eq: [sourceLowerExpr, 'browser'] };
+        const isBrowserPortalTitleExpr = {
+          $regexMatch: {
+            input: appNameExpr,
+            regex: 'infiverse\\s*-?\\s*ai workflow',
+            options: 'i'
+          }
+        };
+        const isBgBrowserPollExpr = {
+          $and: [
+            { $not: [hasInputExpr] },
+            {
+              $or: [
+                isBrowserSourceExpr,
+                isBrowserPortalTitleExpr,
+                {
+                  $and: [
+                    { $gte: [sampleSecExpr, 25] },
+                    { $in: [appNameExpr, ['', 'Unknown', 'null']] }
+                  ]
+                }
+              ]
+            }
+          ]
+        };
+        const isDesktopSampleExpr = {
+          $and: [
+            { $not: [isBrowserSourceExpr] },
+            { $not: [isBrowserPortalTitleExpr] },
+            {
+              $or: [
+                { $lte: [sampleSecExpr, 15] },
+                { $not: [{ $in: [appNameExpr, ['', 'Other', 'Unknown', 'null']] }] }
+              ]
+            }
+          ]
+        };
+        const isCandidateIdleExpr = idlePolicy.enabled
+          ? {
+              $and: [
+                { $not: [hasInputExpr] },
+                { $gte: [{ $ifNull: ['$idle_duration', 0] }, idlePolicy.thresholdSeconds] }
+              ]
+            }
+          : false;
+
+        // Batch employee ObjectIds in chunks of 10 to keep BSON response well below 16MB
+        const chunkSize = 10;
+        const chunks = [];
+        for (let i = 0; i < objectIds.length; i += chunkSize) {
+          chunks.push(objectIds.slice(i, i + chunkSize));
+        }
+
+        const aggregatedGroups = [];
+        await Promise.all(
+          chunks.map(async (chunkIds) => {
+            const rows = await EmployeeActivity.aggregate([
+              {
+                $match: {
+                  employee: { $in: chunkIds },
+                  timestamp: { $gte: from, $lte: to }
+                }
+              },
+              {
+                $group: {
+                  _id: {
+                    employee: '$employee',
+                    dayKey: {
+                      $dateToString: {
+                        format: '%Y-%m-%d',
+                        date: '$timestamp',
+                        timezone: fixedTimezone
+                      }
+                    }
+                  },
+                  desktopSampleCount: {
+                    $sum: { $cond: [isDesktopSampleExpr, 1, 0] }
+                  },
+                  totalTelemetrySec: { $sum: sampleSecExpr },
+                  nonBgTelemetrySec: {
+                    $sum: { $cond: [isBgBrowserPollExpr, 0, sampleSecExpr] }
+                  },
+                  idleCandidates: {
+                    $push: {
+                      $cond: [
+                        isCandidateIdleExpr,
+                        {
+                          timestamp: '$timestamp',
+                          interval_seconds: '$interval_seconds',
+                          idle_duration: '$idle_duration',
+                          aiEngaged: '$aiEngaged',
+                          keystroke_count: '$keystroke_count',
+                          mouse_activity_score: '$mouse_activity_score',
+                          mouse_event_count: '$mouse_event_count',
+                          active_application: { name: '$active_application.name' },
+                          metadata: { source: '$metadata.source' }
+                        },
+                        '$$REMOVE'
+                      ]
+                    }
+                  }
+                }
+              }
+            ]);
+            aggregatedGroups.push(...rows);
+          })
+        );
+
+        const seenByEmp = new Map();
+        for (const row of aggregatedGroups) {
+          const empKey = String(row._id.employee);
+          const dayKey = row._id.dayKey;
+          if (!dayKey) continue;
+          if (!seenByEmp.has(empKey)) seenByEmp.set(empKey, new Set());
+          seenByEmp.get(empKey).add(dayKey);
+          if (targetDaysByEmployee) {
+            const targetDays = targetDaysByEmployee.get(empKey);
+            if (!targetDays || !targetDays.has(dayKey)) continue;
+          }
+          if (result.has(`${empKey}|${dayKey}`)) continue;
+
+          const desktopSampleCount = Number(row.desktopSampleCount || 0);
+          const totalTelemetrySec = Number(row.totalTelemetrySec || 0);
+          const nonBgTelemetrySec = Number(row.nonBgTelemetrySec || 0);
+          const useNonBg = desktopSampleCount > 0 && nonBgTelemetrySec > 0;
+
+          const allIdleIntervals = [];
+          const nonBgIdleIntervals = [];
+          let allIdleUntimedSec = 0;
+          let nonBgIdleUntimedSec = 0;
+
+          for (const cand of row.idleCandidates || []) {
+            const ev = evaluateSample(cand);
+            if (ev.idleSec > 0) {
+              const endMs = cand?.timestamp ? new Date(cand.timestamp).getTime() : NaN;
+              if (Number.isFinite(endMs)) {
+                const span = [endMs - (ev.idleSec * 1000), endMs];
+                allIdleIntervals.push(span);
+                if (!ev.isBgBrowserPoll) nonBgIdleIntervals.push(span);
+              } else {
+                allIdleUntimedSec += ev.idleSec;
+                if (!ev.isBgBrowserPoll) nonBgIdleUntimedSec += ev.idleSec;
+              }
+            }
+          }
+
+          const totalIdleSeconds = useNonBg
+            ? (computeMergedIntervalSeconds(nonBgIdleIntervals) + nonBgIdleUntimedSec)
+            : (computeMergedIntervalSeconds(allIdleIntervals) + allIdleUntimedSec);
+
+          const effectiveTelemetrySec = useNonBg ? nonBgTelemetrySec : totalTelemetrySec;
+          const telemetryActiveSeconds = Math.max(0, effectiveTelemetrySec - totalIdleSeconds);
+          const sessionInfo = sessionsMap.get(`${empKey}_${dayKey}`) || null;
+          const sessionSec = Number(sessionInfo?.sessionSeconds || 0);
+          const isMobileDay = String(sessionInfo?.deviceType || '').toLowerCase() === 'mobile';
+          const agentVerified = isMobileDay || desktopSampleCount > 0;
+          const rawActiveSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
+          const activeSeconds = agentVerified ? rawActiveSeconds : 0;
+          const countedIdleSeconds = Math.max(0, totalIdleSeconds - IDLE_GRACE_SECONDS);
+
+          const value = {
+            idleSeconds: totalIdleSeconds,
+            countedIdleSeconds,
+            activeSeconds
+          };
+          result.set(`${empKey}|${dayKey}`, value);
+          writeCache(empKey, dayKey, value);
+        }
+
+        // Cache days with zero telemetry too so empty ranges never re-scan Mongo.
+        if (useCache && expectedDayKeys.length > 0 && expectedDayKeys.length <= 62) {
+          for (const id of uncachedIds) {
+            const empKey = String(id);
+            const seenSet = seenByEmp.get(empKey);
+            for (const dk of expectedDayKeys) {
+              if (!seenSet || !seenSet.has(dk)) {
+                writeCache(empKey, dk, null);
+              }
+            }
+          }
+        }
+
+        return result;
+      } catch (aggErr) {
+        console.warn('⚠️ canonicalIdleByEmployeeDay aggregate fallback to cursor:', aggErr.message);
+      }
+    }
+  }
   let nextIndex = 0;
   const runEmployee = async (employeeId) => {
     const empKey = String(employeeId);
+    const targetDays = targetDaysByEmployee ? targetDaysByEmployee.get(empKey) : null;
     let dayKey = null;
     let bucket = [];
     const seenDays = new Set();
 
     const flush = () => {
       if (!dayKey || bucket.length === 0) return;
+      if (targetDays && !targetDays.has(dayKey)) {
+        bucket = [];
+        return;
+      }
       const mapKey = `${empKey}|${dayKey}`;
       if (!result.has(mapKey)) {
         const sessionInfo = sessionsMap.get(`${empKey}_${dayKey}`) || null;
@@ -1021,7 +1270,7 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
       })
         .select(
           'employee timestamp keystroke_count mouse_activity_score mouse_event_count ' +
-          'idle_duration aiEngaged interval_seconds app_category productivity_score ' +
+          'idle_duration aiEngaged interval_seconds ' +
           'active_application.name metadata.source'
         )
         .sort({ timestamp: -1 })

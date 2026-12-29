@@ -33,6 +33,22 @@ const dateKey = (date) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+// Returns '+HH:MM' / '-HH:MM' when the local timezone offset is constant
+// across [startDate, endDate] (no DST shift), otherwise null.
+const getFixedLocalTimezone = (startDate, endDate) => {
+  const s = startDate ? new Date(startDate) : new Date();
+  const e = endDate ? new Date(endDate) : s;
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return null;
+  const startOff = -s.getTimezoneOffset();
+  const endOff = -e.getTimezoneOffset();
+  if (startOff !== endOff) return null;
+  const sign = startOff >= 0 ? '+' : '-';
+  const abs = Math.abs(startOff);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+};
+
 /**
  * Apply the daily idle concession to one day's worked hours.
  *
@@ -397,6 +413,7 @@ module.exports = {
   applyIdleGrace,
   applyIdleToDays,
   dateKey,
+  getFixedLocalTimezone,
   aggregateDailyAttendance,
   deriveRegularOvertimeSplit,
   presentSalaryRecord

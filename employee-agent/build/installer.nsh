@@ -7,7 +7,9 @@
   ; by image name would miss. NSIS `$$` escapes pass a literal `$` to PowerShell.
   ExecWait 'powershell -NoProfile -NonInteractive -Command "$$p = (Get-NetTCPConnection -LocalPort 48121 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess; if ($$p) { Stop-Process -Id $$p -Force -ErrorAction SilentlyContinue }"' $0
   DetailPrint "Status-port owner check completed (exit $0)."
-  ExecWait 'taskkill /IM "Employee Activity Agent.exe" /F /T' $0
+  ; Do not use /T (tree kill) here: an external auto-updater wrapper spawned
+  ; before quit may still be waiting to relaunch the updated agent after /S.
+  ExecWait 'taskkill /IM "Employee Activity Agent.exe" /F' $0
   DetailPrint "Previous agent process check completed (taskkill exit $0)."
 !macroend
 
