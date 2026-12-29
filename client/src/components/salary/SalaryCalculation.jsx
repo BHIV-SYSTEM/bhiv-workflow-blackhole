@@ -65,7 +65,9 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
   const [confirmNotes, setConfirmNotes] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [idlePending, setIdlePending] = useState(false);
   const requestSeqRef = useRef(0);
+  const idlePollTimerRef = useRef(null);
   const { toast } = useToast();
 
   // Persist state changes to parent component
@@ -88,9 +90,19 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
   // Fetch users with their hours when date range or selected employee changes
   useEffect(() => {
+    if (idlePollTimerRef.current) {
+      clearTimeout(idlePollTimerRef.current);
+      idlePollTimerRef.current = null;
+    }
     if (startDate && endDate && isAdmin) {
       fetchAllUsersHours(false);
     }
+    return () => {
+      if (idlePollTimerRef.current) {
+        clearTimeout(idlePollTimerRef.current);
+        idlePollTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startDate, endDate, selectedUserId, isAdmin]);
 
@@ -153,8 +165,13 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
     return sortBySurname(filtered);
   }, [employeeScopedData, statusTab]);
 
-  const fetchAllUsersHours = async (forceRefresh = false) => {
+  const fetchAllUsersHours = async (forceRefresh = false, pollAttempt = 0) => {
     if (!startDate || !endDate) return;
+
+    if (idlePollTimerRef.current) {
+      clearTimeout(idlePollTimerRef.current);
+      idlePollTimerRef.current = null;
+    }
 
     const fromStr = format(startDate, 'yyyy-MM-dd');
     const toStr = format(endDate, 'yyyy-MM-dd');
@@ -170,17 +187,19 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
       });
     };
 
-    if (!forceRefresh) {
+    if (!forceRefresh && pollAttempt === 0) {
       const cachedUsers = getCachedSalaryHours(fromStr, toStr, selectedUserId);
       if (cachedUsers) {
         applyUsers(cachedUsers);
+        setIdlePending(false);
         setLoading(false);
         return;
       }
     }
 
     const reqId = ++requestSeqRef.current;
-    setLoading(true);
+    // Background idle polls never hide visible rows behind a spinner.
+    if (pollAttempt === 0) setLoading(true);
     try {
       const response = await api.get('/new-salary/hours/all', {
         params: {
@@ -194,19 +213,31 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
 
       if (response.success) {
         const users = sortBySurname(response.data.users || []);
-        setCachedSalaryHours(fromStr, toStr, selectedUserId, users);
+        const pending = response.data?.idlePending === true;
+        setIdlePending(pending);
+        if (!pending) {
+          setCachedSalaryHours(fromStr, toStr, selectedUserId, users);
+        } else if (pollAttempt < 4) {
+          idlePollTimerRef.current = setTimeout(() => {
+            if (reqId === requestSeqRef.current) {
+              fetchAllUsersHours(false, pollAttempt + 1);
+            }
+          }, 4000);
+        }
         applyUsers(users);
       }
     } catch (error) {
       if (reqId !== requestSeqRef.current) return;
-      console.error('Error fetching users hours:', error);
-      toast({
-        title: 'Error',
-        description: error.response?.data?.error || error.message || 'Failed to fetch users hours',
-        variant: 'destructive'
-      });
+      if (pollAttempt === 0) {
+        console.error('Error fetching users hours:', error);
+        toast({
+          title: 'Error',
+          description: error.response?.data?.error || error.message || 'Failed to fetch users hours',
+          variant: 'destructive'
+        });
+      }
     } finally {
-      if (reqId === requestSeqRef.current) {
+      if (reqId === requestSeqRef.current && pollAttempt === 0) {
         setLoading(false);
       }
     }
@@ -673,6 +704,11 @@ const SalaryCalculation = ({ selectedUserId, onConfirmSalary, persistedState, on
                 <CardTitle className="text-lg">Employees Salary Calculation</CardTitle>
                 <CardDescription>
                   Enter per hour rate for each employee to calculate their salary. Ordered alphabetically by surname (last name).
+                  {idlePending && (
+                    <span className="ml-2 text-amber-600 dark:text-amber-400">
+                      (syncing idle deductions…)
+                    </span>
+                  )}
                 </CardDescription>
               </div>
               <Tabs value={statusTab} onValueChange={setStatusTab}>

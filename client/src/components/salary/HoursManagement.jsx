@@ -27,7 +27,9 @@ const HoursManagement = ({ selectedUserId }) => {
   const [toDate, setToDate] = useState('');
   const [statusTab, setStatusTab] = useState('active');
   const [loading, setLoading] = useState(false);
+  const [idlePending, setIdlePending] = useState(false);
   const requestSeqRef = useRef(0);
+  const idlePollTimerRef = useRef(null);
   const { toast } = useToast();
 
   // Set default date range (last month)
@@ -55,25 +57,42 @@ const HoursManagement = ({ selectedUserId }) => {
 
   // Fetch hours data when dates or selected employee change
   useEffect(() => {
+    if (idlePollTimerRef.current) {
+      clearTimeout(idlePollTimerRef.current);
+      idlePollTimerRef.current = null;
+    }
     if (fromDate && toDate && isAdmin) {
       fetchAllUsersHours(false);
     }
+    return () => {
+      if (idlePollTimerRef.current) {
+        clearTimeout(idlePollTimerRef.current);
+        idlePollTimerRef.current = null;
+      }
+    };
   }, [fromDate, toDate, selectedUserId, isAdmin]);
 
-  const fetchAllUsersHours = async (forceRefresh = false) => {
+  const fetchAllUsersHours = async (forceRefresh = false, pollAttempt = 0) => {
     if (!fromDate || !toDate) return;
 
-    if (!forceRefresh) {
+    if (idlePollTimerRef.current) {
+      clearTimeout(idlePollTimerRef.current);
+      idlePollTimerRef.current = null;
+    }
+
+    if (!forceRefresh && pollAttempt === 0) {
       const cachedUsers = getCachedSalaryHours(fromDate, toDate, selectedUserId);
       if (cachedUsers) {
         setAllUsersHours(cachedUsers);
+        setIdlePending(false);
         setLoading(false);
         return;
       }
     }
 
     const reqId = ++requestSeqRef.current;
-    setLoading(true);
+    // Background idle polls must never flash a loading spinner over visible rows.
+    if (pollAttempt === 0) setLoading(true);
     try {
       const params = {
         fromDate,
@@ -87,11 +106,21 @@ const HoursManagement = ({ selectedUserId }) => {
 
       if (response.success) {
         const users = response.data?.users || [];
+        const pending = response.data?.idlePending === true;
         const sortedUsers = sortBySurname(users);
-        setCachedSalaryHours(fromDate, toDate, selectedUserId, sortedUsers);
+        setIdlePending(pending);
+        if (!pending) {
+          setCachedSalaryHours(fromDate, toDate, selectedUserId, sortedUsers);
+        } else if (pollAttempt < 4) {
+          idlePollTimerRef.current = setTimeout(() => {
+            if (reqId === requestSeqRef.current) {
+              fetchAllUsersHours(false, pollAttempt + 1);
+            }
+          }, 4000);
+        }
         setAllUsersHours(sortedUsers);
         
-        if (users.length === 0) {
+        if (users.length === 0 && pollAttempt === 0) {
           toast({
             title: 'No Data Found',
             description: `No AIMS records found for ${fromDate} to ${toDate}.`,
@@ -103,16 +132,18 @@ const HoursManagement = ({ selectedUserId }) => {
       }
     } catch (error) {
       if (reqId !== requestSeqRef.current) return;
-      console.error('Error fetching all users hours:', error);
-      const errorMessage = error.response?.data?.error || error.message || 'Failed to fetch users hours data';
-      toast({
-        title: 'Error',
-        description: errorMessage,
-        variant: 'destructive'
-      });
-      setAllUsersHours([]);
+      if (pollAttempt === 0) {
+        console.error('Error fetching all users hours:', error);
+        const errorMessage = error.response?.data?.error || error.message || 'Failed to fetch users hours data';
+        toast({
+          title: 'Error',
+          description: errorMessage,
+          variant: 'destructive'
+        });
+        setAllUsersHours([]);
+      }
     } finally {
-      if (reqId === requestSeqRef.current) {
+      if (reqId === requestSeqRef.current && pollAttempt === 0) {
         setLoading(false);
       }
     }
@@ -228,6 +259,11 @@ const HoursManagement = ({ selectedUserId }) => {
                   <span className="font-semibold text-teal-600 dark:text-teal-400">
                     {filteredUsersHours.reduce((sum, u) => sum + (Number(u.actualHours) || 0), 0).toFixed(2)} hrs
                   </span>
+                  {idlePending && (
+                    <span className="ml-2 text-[11px] text-amber-600 dark:text-amber-400">
+                      (syncing idle…)
+                    </span>
+                  )}
                 </p>
               </div>
               <div className="text-right">

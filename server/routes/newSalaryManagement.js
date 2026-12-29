@@ -13,7 +13,11 @@ const { compareBySurname, sortBySurname } = require('../utils/nameSorting');
 const { splitHours, priceHours, hoursFromRecord, aggregateDailyAttendance, dateKey, applyIdleToDays, presentSalaryRecord } = require('../utils/salaryHours');
 // Canonical idle: the exact evaluator the monitoring page uses, so Salary
 // Management, the Daily View and Trinetra can never report different idle.
-const { canonicalIdleByEmployeeDay } = require('../utils/telemetryMetrics');
+const {
+  canonicalIdleByEmployeeDay,
+  getCachedIdleByEmployeeDay,
+  warmCanonicalIdleByEmployeeDay
+} = require('../utils/telemetryMetrics');
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -667,22 +671,48 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
     // 30-second window rule and made Salary disagree with the monitoring page.
     // Days are keyed with dateKey() — the same local-date key the hours above
     // use — so idle can never be attributed to a different row than the hours.
+    // NEVER block GET /hours/all on streaming millions of raw EmployeeActivity
+    // rows — that is what caused 60s+ loads and HTTP 504 Gateway Timeouts.
+    // Instead:
+    //   1. Read any already-cached canonical idle synchronously in <1ms.
+    //   2. If any employee-days are missing from cache, return the full list
+    //      and working hours IMMEDIATELY with `idlePending: true`, and warm
+    //      the canonical idle cache in the background (deduplicated).
+    //   3. When the background warm finishes, it clears hoursAllCache so the
+    //      next quick poll delivers the exact idle deductions in <1ms.
+    let idlePending = false;
     try {
-      // Only stream monitoring telemetry for employees who actually have
-      // attendance days in this date range; everyone else stays at 0h.
       const activeUserIdsWithDays = [];
       userHoursMap.forEach((userData, userId) => {
         if (userData.days.length > 0) activeUserIdsWithDays.push(userId);
       });
 
-      const idleByKey = activeUserIdsWithDays.length > 0
-        ? await canonicalIdleByEmployeeDay(
-            activeUserIdsWithDays,
+      let idleByKey = new Map();
+      if (activeUserIdsWithDays.length > 0) {
+        const cachedIdle = getCachedIdleByEmployeeDay(
+          activeUserIdsWithDays,
+          startDate,
+          endDate,
+          { dateKeyFn: dateKey }
+        );
+        idleByKey = cachedIdle.map;
+
+        if (!cachedIdle.allCached) {
+          idlePending = true;
+          warmCanonicalIdleByEmployeeDay(
+            cachedIdle.missingIds,
             startDate,
             endDate,
-            { dateKeyFn: dateKey }
-          )
-        : new Map();
+            {
+              dateKeyFn: dateKey,
+              onComplete: () => {
+                // Drop cached /hours/all responses so the next fetch gets exact idle.
+                hoursAllCache.clear();
+              }
+            }
+          );
+        }
+      }
 
       userHoursMap.forEach((userData, userId) => {
         userData.days.forEach((day) => {
@@ -691,7 +721,6 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
           day.activeMinutes = stats ? stats.activeSeconds / 60 : 0;
         });
       });
-      console.log(`⏱️  Merged canonical monitoring idle/active time for ${idleByKey.size} employee-days (${activeUserIdsWithDays.length} users with days)`);
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle/active time (non-fatal):', idleErr.message);
       userHoursMap.forEach((userData) => {
@@ -777,6 +806,7 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
         users: usersWithHours,
         totalUsers: usersWithHours.length,
         totalCumulativeHours: Math.round(totalCumulativeHours * 100) / 100,
+        idlePending,
         dateRange: {
           from: startDate.toISOString(),
           to: endDate.toISOString()
@@ -788,7 +818,11 @@ router.get('/hours/all', auth, floorManagerOrAboveAuth, async (req, res) => {
         }
       }
     };
-    setHoursAllCache(cacheKey, responsePayload);
+    // Only cache complete responses (with idle resolved) so a follow-up poll
+    // picks up the warmed idle numbers immediately once background work finishes.
+    if (!idlePending) {
+      setHoursAllCache(cacheKey, responsePayload);
+    }
     res.json(responsePayload);
   } catch (error) {
     console.error('Error fetching all users hours:', error);
@@ -1328,13 +1362,25 @@ router.post('/calculate', auth, floorManagerOrAboveAuth, async (req, res) => {
     // data and is therefore never deducted.
     let idleByKey = new Map();
     try {
-      const canonicalIdle = await canonicalIdleByEmployeeDay([userId], start, end, {
+      const cachedIdle = getCachedIdleByEmployeeDay([userId], start, end, {
         dateKeyFn: dateKey
       });
-      idleByKey = new Map();
-      canonicalIdle.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
+      if (cachedIdle.allCached) {
+        cachedIdle.map.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
+      } else {
+        const IDLE_CALC_TIMEOUT_MS = 4000;
+        let timeoutHandle;
+        const canonicalIdle = await Promise.race([
+          canonicalIdleByEmployeeDay([userId], start, end, { dateKeyFn: dateKey }),
+          new Promise((_, reject) => {
+            timeoutHandle = setTimeout(() => reject(new Error('idle lookup timed out')), IDLE_CALC_TIMEOUT_MS);
+          })
+        ]).finally(() => clearTimeout(timeoutHandle));
+        canonicalIdle.forEach((value, key) => idleByKey.set(key, value.idleSeconds / 60));
+      }
     } catch (idleErr) {
       console.warn('⚠️ Could not load idle time for salary calculation (no deduction applied):', idleErr.message);
+      warmCanonicalIdleByEmployeeDay([userId], start, end, { dateKeyFn: dateKey });
     }
 
     const aggregated = aggregateDailyAttendance(attendanceRecords, idleByKey);

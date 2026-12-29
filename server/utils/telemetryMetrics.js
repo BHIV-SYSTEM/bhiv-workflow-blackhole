@@ -70,12 +70,102 @@ const IDLE_DAY_CACHE_PAST_TTL_MS = 30 * 60 * 1000;
 const IDLE_DAY_CACHE_TODAY_TTL_MS = 30 * 1000;
 const IDLE_DAY_CACHE_MAX_ENTRIES = 5000;
 const _idleDayCache = new Map();
+const _idleWarmInFlight = new Set();
 let _idlePolicyVersion = 0;
 
 function invalidateIdlePolicy() {
   _idlePolicyLoadedAt = 0;
   _idlePolicyVersion += 1;
   _idleDayCache.clear();
+}
+
+function buildIdlePolicySig(dateKeyFn) {
+  const keyFnId = typeof dateKeyFn === 'function' ? (dateKeyFn.name || 'custom') : 'ist';
+  const idlePolicy = getIdlePolicy();
+  return `${_idlePolicyVersion}:${idlePolicy.enabled ? 1 : 0}:${idlePolicy.thresholdSeconds}:${keyFnId}`;
+}
+
+/**
+ * Synchronous, zero-DB lookup of cached canonical idle/active metrics.
+ * Returns { map, allCached, missingIds } so callers like GET /hours/all can
+ * respond in <200ms without ever blocking on raw EmployeeActivity scans.
+ */
+function getCachedIdleByEmployeeDay(employeeIds, start, end, options = {}) {
+  const map = new Map();
+  const missingIds = [];
+  const ids = Array.isArray(employeeIds) ? employeeIds : [employeeIds];
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (!id) continue;
+    const key = String(id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0) {
+    return { map, allCached: true, missingIds };
+  }
+
+  const { start: from, end: to } = getIstRangeBounds(start, end);
+  const policySig = buildIdlePolicySig(options.dateKeyFn);
+  const expectedDayKeys = eachIstDateKey(from, to);
+  if (expectedDayKeys.length === 0 || expectedDayKeys.length > 62) {
+    return { map, allCached: false, missingIds: uniqueIds };
+  }
+
+  const nowMs = Date.now();
+  for (const id of uniqueIds) {
+    const empKey = String(id);
+    let empComplete = true;
+    for (const dk of expectedDayKeys) {
+      const entry = _idleDayCache.get(`${empKey}|${dk}|${policySig}`);
+      if (!entry || nowMs >= entry.expiresAt) {
+        empComplete = false;
+      } else if (entry.value) {
+        map.set(`${empKey}|${dk}`, entry.value);
+      }
+    }
+    if (!empComplete) missingIds.push(id);
+  }
+
+  return { map, allCached: missingIds.length === 0, missingIds };
+}
+
+/**
+ * Fire-and-forget cache warmer for canonicalIdleByEmployeeDay.
+ * Deduplicated per range+policy so concurrent tab loads never stampede MongoDB.
+ */
+function warmCanonicalIdleByEmployeeDay(employeeIds, start, end, options = {}) {
+  if (!Array.isArray(employeeIds) || employeeIds.length === 0) return false;
+  const { start: from, end: to } = getIstRangeBounds(start, end);
+  const policySig = buildIdlePolicySig(options.dateKeyFn);
+  const toWarm = [];
+  for (const id of employeeIds) {
+    const empKey = String(id);
+    const flightKey = `${empKey}|${from.getTime()}|${to.getTime()}|${policySig}`;
+    if (_idleWarmInFlight.has(flightKey)) continue;
+    _idleWarmInFlight.add(flightKey);
+    toWarm.push({ id, flightKey });
+  }
+  if (toWarm.length === 0) return false;
+
+  canonicalIdleByEmployeeDay(toWarm.map((x) => x.id), from, to, {
+    ...options,
+    concurrency: 2
+  })
+    .then(() => {
+      if (typeof options.onComplete === 'function') {
+        try { options.onComplete(); } catch { /* ignore */ }
+      }
+    })
+    .catch((err) => {
+      console.warn('⚠️ Background idle cache warm failed:', err.message);
+    })
+    .finally(() => {
+      for (const item of toWarm) _idleWarmInFlight.delete(item.flightKey);
+    });
+  return true;
 }
 
 /**
@@ -992,6 +1082,8 @@ module.exports = {
   evaluateSample,
   summarizeActivitiesWithSession,
   canonicalIdleByEmployeeDay,
+  getCachedIdleByEmployeeDay,
+  warmCanonicalIdleByEmployeeDay,
   resolveSessionsMap,
   splitSecondsAcrossIstDays,
   getIdlePolicy,
