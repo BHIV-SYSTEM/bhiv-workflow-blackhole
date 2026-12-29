@@ -19,6 +19,8 @@ const {
   officeNetworkReading,
   startLocationRejection,
   resolvePendingWorkMode,
+  extractClientIp,
+  isOfficeIp,
   OFFICE_NETWORK_ACCURACY_METERS,
   REMOTE_ATTESTATION_MARGIN_METERS,
 } = require('../utils/liveLocationView');
@@ -237,5 +239,63 @@ describe('remote (no-GPS WFH) attestation', () => {
 
   test('the remote margin keeps the office geofence out of reach', () => {
     expect(REMOTE_ATTESTATION_MARGIN_METERS).toBeGreaterThanOrEqual(50000);
+  });
+});
+
+describe('office IP matching overrides drifted GPS and handles proxy headers', () => {
+  const originalOfficeIps = process.env.OFFICE_IPS;
+
+  beforeAll(() => {
+    process.env.OFFICE_IPS = `"${OFFICE_IP}", 103.50.10.20`;
+    lookupIpLocality.mockResolvedValue(null);
+  });
+
+  afterAll(() => {
+    if (originalOfficeIps === undefined) delete process.env.OFFICE_IPS;
+    else process.env.OFFICE_IPS = originalOfficeIps;
+  });
+
+  test('a drifted Wi-Fi/GPS fix on the office Wi-Fi IP still starts as Verified Office', async () => {
+    const driftedFix = {
+      latitude: 18.5204,
+      longitude: 73.8567,
+      accuracy: 250,
+      timestamp: new Date().toISOString(),
+    };
+    const result = await resolveStartReading(driftedFix, OFFICE_IP);
+
+    expect(result.rejection).toBeNull();
+    expect(result.attested).toBe(true);
+    expect(result.source).toBe('office_network');
+
+    const classified = applyStartAttestation({ classification: 'Remote', verificationStatus: 'Verified' }, result);
+    expect(classified.classification).toBe('Office');
+    expect(classified.verificationStatus).toBe('Verified');
+    expect(classified.reason).toBe('OFFICE_NETWORK_VERIFIED');
+  });
+
+  test('an accurate GPS fix already inside the office on the office IP is preserved as device', async () => {
+    const result = await resolveStartReading(gpsFix, OFFICE_IP);
+
+    expect(result.rejection).toBeNull();
+    expect(result.attested).toBe(false);
+    expect(result.source).toBe('device');
+    expect(result.reading).toBe(gpsFix);
+  });
+
+  test('isOfficeIp normalizes quotes, whitespace, IPv4-mapped IPv6, and ports', () => {
+    expect(isOfficeIp(`::ffff:${OFFICE_IP}`)).toBe(true);
+    expect(isOfficeIp(`${OFFICE_IP}:54321`)).toBe(true);
+    expect(isOfficeIp(` ${OFFICE_IP} `)).toBe(true);
+    expect(isOfficeIp('103.50.10.20')).toBe(true);
+    expect(isOfficeIp(HOME_IP)).toBe(false);
+  });
+
+  test('extractClientIp reads proxy headers in priority order', () => {
+    const trustApp = { get: (k) => (k === 'trust proxy' ? 1 : undefined) };
+    expect(extractClientIp({ app: trustApp, headers: { 'cf-connecting-ip': OFFICE_IP } })).toBe(OFFICE_IP);
+    expect(extractClientIp({ app: trustApp, headers: { 'x-real-ip': `::ffff:${OFFICE_IP}` } })).toBe(OFFICE_IP);
+    expect(extractClientIp({ app: trustApp, headers: { 'x-forwarded-for': `${OFFICE_IP}, 10.0.0.1` } })).toBe(OFFICE_IP);
+    expect(extractClientIp({ app: { get: () => false }, headers: { 'cf-connecting-ip': OFFICE_IP }, ip: HOME_IP })).toBe(HOME_IP);
   });
 });

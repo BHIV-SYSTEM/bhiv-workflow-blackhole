@@ -87,7 +87,7 @@ export const detectOfficeWiFi = async () => {
  */
 export const detectNetworkInfo = async () => {
   try {
-    const response = await api.get('/network/info');
+    const response = await api.get('/geolocation/network/info');
     return response.data || { isOfficeNetwork: false };
   } catch (error) {
     return { isOfficeNetwork: false };

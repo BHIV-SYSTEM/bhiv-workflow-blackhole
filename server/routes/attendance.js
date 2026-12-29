@@ -34,6 +34,10 @@ const {
   startLocationRejection,
   resolveStartReading,
   applyStartAttestation,
+  extractClientIp,
+  isOfficeIp,
+  hasOfficeNetworkConfiguration,
+  isLoopbackIp,
 } = require('../utils/liveLocationView');
 // The daily idle-grace equation (1 free idle hour per day) shared with the
 // salary calculation and the monitoring report, so all three agree.
@@ -84,24 +88,8 @@ const AUTO_END_DAY_ENABLED = process.env.AUTO_END_DAY_ENABLED === 'true';
 // The server, not the browser, is authoritative for network addresses. Do not
 // trust a client-supplied address; honour a forwarding header only when Express
 // has been configured to trust its reverse proxy.
-const getClientIp = (req) => {
-  const forwarded = req.app?.get('trust proxy') && req.headers['x-forwarded-for'];
-  const address = forwarded
-    ? String(forwarded).split(',')[0].trim()
-    : (req.ip || req.socket?.remoteAddress || '');
-  return String(address).replace(/^::ffff:/, '');
-};
-
-const isLoopbackIp = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
-const hasOfficeNetworkConfiguration = () => Boolean(String(process.env.OFFICE_IPS || '').trim());
-const isOfficeIp = (ip) => {
-  if (!ip || isLoopbackIp(ip)) return false;
-  const configuredIps = String(process.env.OFFICE_IPS || '')
-    .split(',')
-    .map((value) => value.trim().replace(/^::ffff:/, ''))
-    .filter(Boolean);
-  return configuredIps.includes(ip);
-};
+// Shared proxy-aware client IP + office-network helpers from utils/liveLocationView.
+const getClientIp = (req) => extractClientIp(req);
 
 // Start Day integrity: starting as "Office" requires the request to arrive
 // from a configured office network address, so a spoofed office reading from

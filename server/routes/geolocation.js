@@ -13,27 +13,15 @@ const auth = require('../middleware/auth');
 const { floorManagerOrAboveAuth } = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
 
-// Helper to get client IP
-const getClientIp = (req) => {
-  const forwarded = req.app?.get('trust proxy') && req.headers['x-forwarded-for'];
-  const address = forwarded
-    ? String(forwarded).split(',')[0].trim()
-    : (req.ip || req.socket?.remoteAddress || '');
-  return String(address).replace(/^::ffff:/, '');
-};
+const {
+  extractClientIp,
+  isOfficeIp,
+  hasOfficeNetworkConfiguration,
+  isLoopbackIp
+} = require('../utils/liveLocationView');
 
-const isLoopbackIp = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
-
-const hasOfficeNetworkConfiguration = () => Boolean(String(process.env.OFFICE_IPS || '').trim());
-
-const isOfficeIp = (ip) => {
-  if (!ip || isLoopbackIp(ip)) return false;
-  const configuredIps = String(process.env.OFFICE_IPS || '')
-    .split(',')
-    .map((value) => value.trim().replace(/^::ffff:/, ''))
-    .filter(Boolean);
-  return configuredIps.includes(ip);
-};
+// Shared proxy-aware client IP helper
+const getClientIp = (req) => extractClientIp(req);
 
 // Office WiFi detection via network info
 router.get('/network/info', auth, (req, res) => {

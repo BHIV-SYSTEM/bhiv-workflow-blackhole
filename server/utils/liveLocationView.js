@@ -13,18 +13,64 @@ const PLACEHOLDER_ADDRESSES = new Set([
   'Remote location'
 ]);
 
-const isLoopbackIp = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+const normalizeIp = (raw) => {
+  if (!raw) return '';
+  let value = String(raw).split(',')[0].trim();
+  // Strip surrounding quotes if present in env or headers
+  value = value.replace(/^["']+|["']+$/g, '').trim();
+  // Strip IPv6 brackets with optional port: [::1]:8080 -> ::1
+  if (value.startsWith('[')) {
+    const close = value.indexOf(']');
+    if (close !== -1) value = value.slice(1, close);
+  }
+  // Strip IPv4-mapped IPv6 prefix
+  value = value.replace(/^::ffff:/i, '');
+  // Strip IPv4 :port suffix (e.g. 171.76.239.69:54321)
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(value)) {
+    value = value.split(':')[0];
+  }
+  return value.trim();
+};
 
-// Mirrors the office-network helpers in routes/attendance.js so read-time
-// resolution applies exactly the same rule as the Start Day gate.
+const isLoopbackIp = (ip) => {
+  const normalized = normalizeIp(ip);
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
+};
+
+// Mirrors the office-network helpers across attendance and geolocation routes
+// so Start Day, live views, and /office-network always agree on the client IP.
 const hasOfficeNetworkConfiguration = () => Boolean(String(process.env.OFFICE_IPS || '').trim());
+const getConfiguredOfficeIps = () => String(process.env.OFFICE_IPS || '')
+  .split(',')
+  .map((value) => normalizeIp(value))
+  .filter(Boolean);
+
 const isOfficeIp = (ip) => {
-  if (!ip || isLoopbackIp(ip)) return false;
-  const configuredIps = String(process.env.OFFICE_IPS || '')
-    .split(',')
-    .map((value) => value.trim().replace(/^::ffff:/, ''))
-    .filter(Boolean);
-  return configuredIps.includes(String(ip).replace(/^::ffff:/, ''));
+  const normalized = normalizeIp(ip);
+  if (!normalized || isLoopbackIp(normalized)) return false;
+  return getConfiguredOfficeIps().includes(normalized);
+};
+
+const extractClientIp = (req) => {
+  if (!req) return '';
+  const trustProxy = Boolean(req.app?.get('trust proxy'));
+  const headers = req.headers || {};
+  const candidates = trustProxy
+    ? [
+        headers['cf-connecting-ip'],
+        headers['true-client-ip'],
+        headers['x-real-ip'],
+        headers['x-forwarded-for'],
+        req.ip,
+        req.socket?.remoteAddress
+      ]
+    : [req.ip, req.socket?.remoteAddress];
+
+  for (const candidate of candidates) {
+    const normalized = normalizeIp(candidate);
+    if (normalized) return normalized;
+  }
+  return '';
 };
 
 const hasCoords = (point) =>
@@ -210,12 +256,14 @@ const officeNetworkReading = (ipAddress) => {
 // 4. Otherwise the exact device-fix rejection is returned, unchanged.
 // ---------------------------------------------------------------------------
 const resolveStartReading = async (reading, ipAddress, options = {}) => {
+  const normalizedIp = normalizeIp(ipAddress);
+  const office = officeNetworkReading(normalizedIp);
   const rejection = startLocationRejection(reading);
   if (!rejection) {
     // A client may only label a fix as office-network derived when the
     // office network actually observes this connection; otherwise the claim
     // is treated as absent so the normal gate decides.
-    if (reading && reading.source === 'office_network' && !officeNetworkReading(ipAddress)) {
+    if (reading && reading.source === 'office_network' && !office) {
       return {
         reading,
         rejection: {
@@ -226,22 +274,31 @@ const resolveStartReading = async (reading, ipAddress, options = {}) => {
         source: null
       };
     }
+    // If the request genuinely arrived from a configured OFFICE_IPS address,
+    // a drifted browser/Wi-Fi fix inside the building must NOT force the
+    // employee into Work From Home. Keep accurate Office GPS fixes as-is;
+    // attest non-Office/drifted readings with the verified office network.
+    if (office) {
+      const verdict = geolocationService.classifyLocation(reading);
+      if (verdict.classification !== 'Office') {
+        return { reading: office, rejection: null, attested: true, source: 'office_network' };
+      }
+    }
     return { reading, rejection: null, attested: false, source: reading?.source || 'device' };
   }
 
-  const office = officeNetworkReading(ipAddress);
   if (office) {
     return { reading: office, rejection: null, attested: true, source: 'office_network' };
   }
 
-  if (options.allowNetworkAttestation !== true || isLoopbackIp(ipAddress)) {
+  if (options.allowNetworkAttestation !== true || isLoopbackIp(normalizedIp)) {
     return { reading, rejection, attested: false, source: null };
   }
 
   // Remote attestation: prove the day is NOT in the office.
   let locality = null;
   try {
-    locality = await lookupIpLocality(ipAddress);
+    locality = await lookupIpLocality(normalizedIp);
   } catch (error) {
     console.warn('⚠️ Network location attestation skipped:', error.message);
   }
@@ -277,9 +334,19 @@ const resolveStartReading = async (reading, ipAddress, options = {}) => {
 
 // Apply a network attestation on top of the classification the device fix
 // would have produced. Without a usable fix classifyLocation() can only say
-// Pending; an attestation may upgrade that to a verified Remote when the
-// address is conclusively outside the office, and must never say Office.
+// Pending; an office-network attestation guarantees Verified Office, while a
+// remote IP attestation may only upgrade to Remote/Pending (never Office).
 const applyStartAttestation = (locationResult, resolvedStart) => {
+  if (resolvedStart?.source === 'office_network') {
+    return {
+      ...locationResult,
+      classification: 'Office',
+      verificationStatus: 'Verified',
+      reason: 'OFFICE_NETWORK_VERIFIED',
+      distance: 0,
+      officeName: geolocationService.officeName
+    };
+  }
   const attestation = resolvedStart?.attestation;
   if (!attestation) return locationResult;
   const remote = attestation.classification === 'Remote';
@@ -373,6 +440,8 @@ module.exports = {
   normalisePoint,
   pointLabel,
   usableAddress,
+  normalizeIp,
+  extractClientIp,
   isOfficeIp,
   hasOfficeNetworkConfiguration,
   isLoopbackIp
