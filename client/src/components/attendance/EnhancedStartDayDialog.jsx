@@ -379,6 +379,39 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       );
       const inRange = distance <= (Number.isFinite(officePoint.radius) ? officePoint.radius : FALLBACK_OFFICE.radius);
 
+      // If GPS/Wi-Fi triangulation drifted outside the geofence, still check
+      // whether this connection arrives from the configured OFFICE_IPS office
+      // network. Employees physically on the office Wi-Fi must be allowed to
+      // start as Office instead of being forced into Work From Home.
+      if (!inRange) {
+        let netData = officeNetwork;
+        if (!netData || !netData.configured) {
+          try {
+            const netRes = await api.get('/attendance/office-network');
+            netData = netRes?.data || null;
+            if (netData) {
+              setOfficeNetwork({
+                configured: netData.configured === true,
+                ipAddress: netData.ipAddress || null,
+                onOfficeNetwork: netData.onOfficeNetwork === true
+              });
+            }
+          } catch (_) {
+            // keep existing officeNetwork state
+          }
+        }
+        if (netData?.configured && netData?.onOfficeNetwork) {
+          setNetworkAttested(true);
+          setRemoteAttested(false);
+          setLocation(null);
+          setDistanceFromOffice(0);
+          setIsInOfficeRange(true);
+          setWorkFromHome(false);
+          setStep('validation');
+          return;
+        }
+      }
+
       setLocation(coords);
       setDistanceFromOffice(distance);
       setIsInOfficeRange(inRange);
@@ -535,12 +568,16 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [isOpen]);
 
-  // Office start requires BOTH the office geofence and the office network
-  // address (the server enforces the IP side; this only shapes the UI).
+  // Office start is allowed when the backend confirms the office network
+  // (OFFICE_IPS match) OR when the device is inside the office geofence and
+  // not blocked by an unverified network address.
+  const onVerifiedOfficeNetwork = Boolean(
+    officeNetwork?.configured && officeNetwork.onOfficeNetwork
+  );
   const officeIpMissing = Boolean(
     officeNetwork?.configured && officeNetwork.ipAddress && !officeNetwork.onOfficeNetwork
   );
-  const canStartOffice = !remoteAttested && (networkAttested || (isInOfficeRange && !officeIpMissing));
+  const canStartOffice = !remoteAttested && (networkAttested || onVerifiedOfficeNetwork || (isInOfficeRange && !officeIpMissing));
 
   const getLocationStatusColor = () => {
     if (networkAttested && !location) return 'bg-green-500';
@@ -842,7 +879,7 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
                         >
                           <Building className="w-7 h-7" />
                           <span className="font-semibold text-sm">Office</span>
-                          {!isInOfficeRange && (
+                          {!isInOfficeRange && !onVerifiedOfficeNetwork && (
                             <span className="text-[10px] font-bold bg-red-500/40 text-red-200 px-2 py-0.5 rounded-full">
                               Too far ({distanceFromOffice ? formatDistanceLabel(distanceFromOffice) : 'outside range'})
                             </span>
