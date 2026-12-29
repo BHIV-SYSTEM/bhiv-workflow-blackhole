@@ -296,6 +296,7 @@ describe('office IP matching overrides drifted GPS and handles proxy headers', (
     expect(extractClientIp({ app: trustApp, headers: { 'cf-connecting-ip': OFFICE_IP } })).toBe(OFFICE_IP);
     expect(extractClientIp({ app: trustApp, headers: { 'x-real-ip': `::ffff:${OFFICE_IP}` } })).toBe(OFFICE_IP);
     expect(extractClientIp({ app: trustApp, headers: { 'x-forwarded-for': `${OFFICE_IP}, 10.0.0.1` } })).toBe(OFFICE_IP);
+    expect(extractClientIp({ app: trustApp, headers: { 'x-real-ip': '172.18.0.1', 'x-forwarded-for': `10.0.0.5, ${OFFICE_IP}` } })).toBe(OFFICE_IP);
     expect(extractClientIp({ app: { get: () => false }, headers: { 'cf-connecting-ip': OFFICE_IP }, ip: HOME_IP })).toBe(HOME_IP);
   });
 });

@@ -51,11 +51,26 @@ const isOfficeIp = (ip) => {
   return getConfiguredOfficeIps().includes(normalized);
 };
 
+const isPrivateIp = (ip) => {
+  const v = normalizeIp(ip);
+  if (!v) return false;
+  if (/^10\./.test(v)) return true;
+  if (/^192\.168\./.test(v)) return true;
+  if (/^169\.254\./.test(v)) return true;
+  const m172 = /^172\.(\d{1,3})\./.exec(v);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (/^(fc|fd)/i.test(v)) return true;
+  return false;
+};
+
 const extractClientIp = (req) => {
   if (!req) return '';
   const trustProxy = Boolean(req.app?.get('trust proxy'));
   const headers = req.headers || {};
-  const candidates = trustProxy
+  const rawSources = trustProxy
     ? [
         headers['cf-connecting-ip'],
         headers['true-client-ip'],
@@ -66,11 +81,22 @@ const extractClientIp = (req) => {
       ]
     : [req.ip, req.socket?.remoteAddress];
 
-  for (const candidate of candidates) {
-    const normalized = normalizeIp(candidate);
-    if (normalized) return normalized;
+  // Expand comma-separated proxy chains (e.g. "171.76.239.69, 172.18.0.1")
+  const allIps = [];
+  for (const source of rawSources) {
+    if (!source) continue;
+    for (const part of String(source).split(',')) {
+      const normalized = normalizeIp(part);
+      if (normalized) allIps.push(normalized);
+    }
   }
-  return '';
+
+  // Prefer the first real public IP so internal Docker/LB hops (172.18.x, 10.x)
+  // in X-Real-IP or X-Forwarded-For never mask the employee's office Wi-Fi IP.
+  for (const ip of allIps) {
+    if (!isLoopbackIp(ip) && !isPrivateIp(ip)) return ip;
+  }
+  return allIps[0] || '';
 };
 
 const hasCoords = (point) =>

@@ -289,6 +289,36 @@ const EnhancedStartDayDialog = ({ isOpen, onClose, onSuccess, onStartDay, user: 
       setLocationError(null);
       agentLocationErrorRef.current = null;
 
+      // Primary check: verify the employee's real IP against OFFICE_IPS first.
+      // Employees connected to the office Wi-Fi (matching OFFICE_IPS) get
+      // immediate Verified Office access without waiting on GPS or getting
+      // forced into Work From Home by a drifted indoor Wi-Fi coordinate.
+      let freshNetwork = null;
+      try {
+        const netRes = await api.get('/attendance/office-network');
+        freshNetwork = netRes?.data || null;
+        if (freshNetwork) {
+          setOfficeNetwork({
+            configured: freshNetwork.configured === true,
+            ipAddress: freshNetwork.ipAddress || null,
+            onOfficeNetwork: freshNetwork.onOfficeNetwork === true
+          });
+        }
+      } catch (_) {
+        freshNetwork = null;
+      }
+
+      if (freshNetwork?.configured && freshNetwork?.onOfficeNetwork) {
+        setNetworkAttested(true);
+        setRemoteAttested(false);
+        setLocation(null);
+        setDistanceFromOffice(0);
+        setIsInOfficeRange(true);
+        setWorkFromHome(false);
+        setStep('validation');
+        return;
+      }
+
       let coords = null;
       let browserError = null;
       if (!isMobileDevice) {

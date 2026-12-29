@@ -11,7 +11,7 @@ const UserTag = require('../models/UserTag');
 const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 const geolocationService = require('../services/geolocationService');
-const { resolvePendingWorkMode, startLocationRejection, resolveStartReading, applyStartAttestation } = require('../utils/liveLocationView');
+const { resolvePendingWorkMode, startLocationRejection, resolveStartReading, applyStartAttestation, extractClientIp } = require('../utils/liveLocationView');
 const { reverseGeocode } = require('../utils/reverseGeocode');
 const enhancedSalaryCalculator = require('../services/enhancedSalaryCalculator');
 const {
@@ -22,15 +22,8 @@ const {
 
 const MAX_WORKING_HOURS = parseInt(process.env.MAX_WORKING_HOURS) || 10;
 
-// Address the employee's connection arrives from (the office-network
-// attestation and the Office-start IP gate both read this).
-const getClientIp = (req) => {
-  const forwarded = req.headers['x-forwarded-for'];
-  const address = forwarded
-    ? String(forwarded).split(',')[0].trim()
-    : (req.ip || req.socket?.remoteAddress || '');
-  return String(address).replace(/^::ffff:/, '');
-};
+// Address the employee's connection arrives from (shared proxy-aware helper).
+const getClientIp = (req) => extractClientIp(req);
 
 // Start day with enhanced validation and status tracking
 router.post('/start-day', auth, async (req, res) => {
