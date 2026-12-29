@@ -17,6 +17,8 @@ const {
 } = require("../utils/roles")
 const { isValidOrgEmail, orgEmailMongoFilter, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
 const escapeRegex = require("../utils/escapeRegex")
+const auditLogService = require("../services/auditLogService")
+const { hashPassword, verifyPassword } = require("../utils/password")
 
 // Helper to get branch filter from request
 const getBranchQuery = (req) => {
@@ -195,11 +197,12 @@ router.post("/users", auth, adminAuth, async (req, res) => {
       return res.status(400).json({ error: "User with this email already exists" })
     }
 
-    // Create new user (stillExist defaults to 1)
+    // Create new user with bcrypt-hashed password (stillExist defaults to 1)
+    const hashedPassword = await hashPassword(password)
     const newUser = new User({
       name,
       email: email.toLowerCase(),
-      password, // Store password directly without hashing
+      password: hashedPassword,
       role: targetRole,
       department: (department && department !== "" && department !== "null") ? department : null,
       avatar: avatar || null,
@@ -286,9 +289,17 @@ router.put("/users/:id", auth, async (req, res) => {
     if (name) user.name = name
     if (avatar !== undefined) user.avatar = avatar
 
-    // Handle password update (without bcrypt)
-    if (password) {
-      user.password = password // Store password directly without hashing
+    // Handle password update with bcrypt hashing (keeps legacy plaintext detection accurate)
+    let passwordChanged = false
+    if (typeof password === "string" && password.length > 0) {
+      if (password.length < 6) {
+        return res.status(400).json({ error: "Password must be at least 6 characters long" })
+      }
+      const { isMatch, needsRehash } = await verifyPassword(password, user.password)
+      passwordChanged = !isMatch
+      if (passwordChanged || needsRehash) {
+        user.password = await hashPassword(password)
+      }
     }
 
     // Handle role update
@@ -329,6 +340,16 @@ router.put("/users/:id", auth, async (req, res) => {
 
     user.updatedAt = Date.now()
     await user.save()
+
+    await auditLogService.log(
+      req.user.id,
+      passwordChanged ? 'ADMIN_PASSWORD_CHANGED' : 'ADMIN_UPDATE_USER',
+      'USER',
+      user._id
+    )
+    if (passwordChanged) {
+      console.log(`🔐 [AUDIT] Admin ${req.user.id} updated password for ${user.email}`)
+    }
 
     // Notify connected clients about the updated user
     if (req.io) {

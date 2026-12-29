@@ -266,7 +266,7 @@
 const express = require("express")
 const router = express.Router()
 const jwt = require("jsonwebtoken")
-const bcrypt = require("bcryptjs")
+const { hashPassword, verifyPassword } = require("../utils/password")
 const User = require("../models/User")
 const Department = require("../models/Department")
 const authMiddleware = require("../middleware/auth")
@@ -277,7 +277,21 @@ const { isValidOrgEmail, ORG_EMAIL_ERROR } = require("../utils/orgEmail")
 const { ROLES, normalizeRole, isAdminOrAbove } = require("../utils/roles")
 const { signalUserLogin, signalUserLogout, signalSessionResume, signalTaskCreated } = require("../services/karmaClient")
 const emsSignals = require("../services/ems_signals")
+const auditLogService = require("../services/auditLogService")
 require('dotenv').config()
+
+// Transparently upgrade legacy plaintext passwords to bcrypt on verified login/verification
+// without bumping `updatedAt` (so audit/updatedAt stays reserved for real account edits).
+async function upgradeLegacyPasswordIfNeeded(user, plainPassword) {
+  if (!user?._id || typeof User.updateOne !== "function") return
+  try {
+    const hashed = await hashPassword(plainPassword)
+    await User.updateOne({ _id: user._id }, { $set: { password: hashed } })
+    user.password = hashed
+  } catch (err) {
+    console.error("Failed to upgrade legacy password hash:", err?.message || err)
+  }
+}
 
 
 // Create email transporter
@@ -457,11 +471,16 @@ router.post("/register", authMiddleware, adminAuth, async (req, res) => {
       }
     }
 
-    // Create new user with branch
+    // Hash password with bcrypt (when provided) and create new user
+    const hashedPassword =
+      typeof password === "string" && password.length > 0
+        ? await hashPassword(password)
+        : password
+
     const newUser = new User({
       name,
       email: normalizedEmail,
-      password: password,
+      password: hashedPassword,
       role: ROLES.USER,
       branch: branch || 'blackhole_mumbai', // Default to blackhole_mumbai if not provided
       ...(departmentId && { department: departmentId }),
@@ -568,17 +587,14 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    // Check password: support bcrypt-hashed (legacy seeded users) and
-    // plaintext (newly registered users) transparently.
-    let passwordOk = false;
-    const stored = typeof user.password === "string" ? user.password : "";
-    if (/^\$2[aby]\$/.test(stored)) {
-      try { passwordOk = await bcrypt.compare(password, stored); } catch (e) { passwordOk = false; }
-    } else if (stored.length > 0) {
-      passwordOk = (password === stored);
-    }
-    if (!passwordOk) {
+    // Check password: verify both bcrypt hashes and legacy plaintext, and
+    // silently upgrade verified legacy plaintext accounts to bcrypt.
+    const { isMatch, needsRehash } = await verifyPassword(password, user.password)
+    if (!isMatch) {
       return res.status(400).json({ error: "Invalid credentials" })
+    }
+    if (needsRehash) {
+      await upgradeLegacyPasswordIfNeeded(user, password)
     }
 
     const fallbackFormatted = (user.formattedEmployeeId && user.formattedEmployeeId !== "N/A") ? user.formattedEmployeeId : null;
@@ -661,9 +677,13 @@ router.post("/verify-password", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "User not found" })
     }
 
-    // Check password directly
-    if (password !== user.password) {
+    // Verify password against bcrypt hash or legacy plaintext (auto-upgrade if plaintext)
+    const { isMatch, needsRehash } = await verifyPassword(password, user.password)
+    if (!isMatch) {
       return res.status(400).json({ error: "Invalid password" })
+    }
+    if (needsRehash) {
+      await upgradeLegacyPasswordIfNeeded(user, password)
     }
 
     res.json({ success: true, message: "Password verified successfully" })
@@ -859,11 +879,13 @@ router.post("/reset-password/:token", async (req, res) => {
       })
     }
 
-    // Update password (stored as plain text as per your current implementation)
-    user.password = password
+    // Hash and store the updated password
+    user.password = await hashPassword(password)
     user.resetPasswordToken = undefined
     user.resetPasswordExpires = undefined
     await user.save()
+
+    await auditLogService.log(user._id, 'PASSWORD_RESET', 'USER', user._id)
 
     // Send confirmation email
     const emailContent = `

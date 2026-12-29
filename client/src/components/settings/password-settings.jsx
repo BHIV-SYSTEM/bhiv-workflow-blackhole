@@ -478,7 +478,9 @@ export function PasswordSettings() {
               <div className="relative group">
                 <Input
                   id="new-password"
+                  name="admin_update_new_password"
                   type={showNewPassword ? "text" : "password"}
+                  autoComplete="new-password"
                   placeholder="Enter new password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -515,7 +517,9 @@ export function PasswordSettings() {
               <div className="relative group">
                 <Input
                   id="confirm-password"
+                  name="admin_update_confirm_password"
                   type={showConfirmPassword ? "text" : "password"}
+                  autoComplete="new-password"
                   placeholder="Re-enter new password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}

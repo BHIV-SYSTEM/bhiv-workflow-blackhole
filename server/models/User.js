@@ -1,6 +1,7 @@
 const mongoose = require("mongoose")
 const { formatEmployeeId, formatCanonicalEmployeeId } = require("../utils/employeeId")
 const { ALL_ROLES, ROLES } = require("../utils/roles")
+const { isPasswordHashed, hashPassword } = require("../utils/password")
 
 const UserSchema = new mongoose.Schema({
   name: {
@@ -138,9 +139,18 @@ UserSchema.virtual("formattedEmployeeId").get(function () {
   return this.canonicalEmployeeId || formatEmployeeId(this.email, this.employeeId, this.organization || "BHIV")
 })
 
-// Update the updatedAt field and ensure formatted canonicalEmployeeId before saving
-UserSchema.pre("save", function (next) {
+// Update the updatedAt field, hash modified passwords, and ensure formatted canonicalEmployeeId before saving
+UserSchema.pre("save", async function () {
   this.updatedAt = Date.now()
+
+  if (
+    this.isModified("password") &&
+    typeof this.password === "string" &&
+    this.password.length > 0 &&
+    !isPasswordHashed(this.password)
+  ) {
+    this.password = await hashPassword(this.password)
+  }
 
   // Resolve tenant code for ID formatting
   let tenantCode = "BHIV"
@@ -171,7 +181,6 @@ UserSchema.pre("save", function (next) {
       this.employeeId = formatted
     }
   }
-  next()
 })
 
 module.exports = mongoose.model("User", UserSchema)

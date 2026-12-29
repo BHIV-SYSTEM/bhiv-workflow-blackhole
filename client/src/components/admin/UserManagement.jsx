@@ -97,6 +97,7 @@ export function UserManagement() {
   const [showViewDialog, setShowViewDialog] = useState(false)
   const [showEditDialog, setShowEditDialog] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
+  const [changeEditPassword, setChangeEditPassword] = useState(false)
 
   // Delete user states
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
@@ -415,8 +416,15 @@ export function UserManagement() {
     try {
       setIsUpdating(true)
       const userToUpdate = { ...editingUser }
-      if (!userToUpdate.password) {
+      if (!changeEditPassword || !userToUpdate.password) {
         delete userToUpdate.password
+      } else if (userToUpdate.password.length < 6) {
+        toast({
+          title: "Validation Error",
+          description: "Password must be at least 6 characters long",
+          variant: "destructive",
+        })
+        return
       }
 
       await api.admin.updateUser(editingUser._id, userToUpdate)
@@ -429,6 +437,7 @@ export function UserManagement() {
       setShowEditDialog(false)
       setEditingUser(null)
       setShowPassword(false)
+      setChangeEditPassword(false)
 
       toast({
         title: "Success",
@@ -879,9 +888,10 @@ export function UserManagement() {
                                   onClick={(e) => {
                                     e.preventDefault()
                                     e.stopPropagation()
-                                    setEditingUser({ ...user, role: normalizeRole(user.role) })
+                                    setEditingUser({ ...user, password: "", role: normalizeRole(user.role) })
                                     setShowEditDialog(true)
                                     setShowPassword(false)
+                                    setChangeEditPassword(false)
                                   }}
                                   className="cursor-pointer"
                                 >
@@ -1172,9 +1182,10 @@ export function UserManagement() {
             <Button
               onClick={() => {
                 setShowViewDialog(false)
-                setEditingUser(viewingUser)
+                setEditingUser({ ...viewingUser, password: "" })
                 setShowEditDialog(true)
                 setShowPassword(false)
+                setChangeEditPassword(false)
               }}
               className="gradient-primary text-primary-foreground shadow-sm font-semibold rounded-xl"
             >
@@ -1186,7 +1197,17 @@ export function UserManagement() {
       </Dialog>
 
       {/* Edit User Dialog */}
-      <Dialog open={showEditDialog} onOpenChange={setShowEditDialog}>
+      <Dialog
+        open={showEditDialog}
+        onOpenChange={(open) => {
+          setShowEditDialog(open)
+          if (!open) {
+            setEditingUser(null)
+            setShowPassword(false)
+            setChangeEditPassword(false)
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-[550px] border-l-4 border-l-primary shadow-2xl">
           <DialogHeader className="pb-5 border-b border-primary/20 bg-primary/10 -mx-6 -mt-6 px-6 pt-6 mb-4 rounded-t-lg">
             <div className="flex items-center gap-3">
@@ -1214,6 +1235,8 @@ export function UserManagement() {
                 </Label>
                 <Input
                   id="edit-name"
+                  name="edit_user_name"
+                  autoComplete="off"
                   value={editingUser.name}
                   onChange={(e) => setEditingUser({ ...editingUser, name: e.target.value })}
                   className="bg-background border-border/70 h-11 font-medium text-foreground rounded-xl"
@@ -1229,7 +1252,9 @@ export function UserManagement() {
                 </Label>
                 <Input
                   id="edit-email"
+                  name="edit_user_email"
                   type="email"
+                  autoComplete="off"
                   value={editingUser.email}
                   onChange={(e) => setEditingUser({ ...editingUser, email: e.target.value })}
                   className="bg-background border-border/70 h-11 font-medium text-foreground rounded-xl"
@@ -1237,37 +1262,63 @@ export function UserManagement() {
                 />
               </div>
 
-              {/* Password */}
+              {/* Password (opt-in only to prevent browser password-manager autofill overwrites) */}
               <div className="space-y-2">
-                <Label htmlFor="edit-password" className="text-sm font-semibold text-foreground flex items-center gap-2">
-                  <svg className="h-4 w-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                  </svg>
-                  Password
-                  <span className="text-xs text-muted-foreground font-normal bg-muted px-2 py-0.5 rounded">(optional)</span>
-                </Label>
-                <div className="relative">
-                  <Input
-                    id="edit-password"
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Enter new password"
-                    value={editingUser.password || ""}
-                    onChange={(e) => setEditingUser({ ...editingUser, password: e.target.value })}
-                    className="bg-background border-border/70 pr-10 h-11 font-medium text-foreground rounded-xl"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-primary transition-colors p-1 hover:bg-muted rounded"
-                    tabIndex={-1}
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-5 w-5" />
-                    ) : (
-                      <Eye className="h-5 w-5" />
-                    )}
-                  </button>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="edit-password-toggle" className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <svg className="h-4 w-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                    Password
+                  </Label>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground cursor-pointer select-none">
+                    <input
+                      id="edit-password-toggle"
+                      type="checkbox"
+                      checked={changeEditPassword}
+                      onChange={(e) => {
+                        const checked = e.target.checked
+                        setChangeEditPassword(checked)
+                        if (!checked) {
+                          setEditingUser({ ...editingUser, password: "" })
+                          setShowPassword(false)
+                        }
+                      }}
+                      className="rounded border-border"
+                    />
+                    Change password
+                  </label>
                 </div>
+                {changeEditPassword ? (
+                  <div className="relative">
+                    <Input
+                      id="edit-password"
+                      name="edit_user_new_password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      placeholder="Enter new password (min 6 characters)"
+                      value={editingUser.password || ""}
+                      onChange={(e) => setEditingUser({ ...editingUser, password: e.target.value })}
+                      className="bg-background border-border/70 pr-10 h-11 font-medium text-foreground rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-primary transition-colors p-1 hover:bg-muted rounded"
+                      tabIndex={-1}
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-5 w-5" />
+                      ) : (
+                        <Eye className="h-5 w-5" />
+                      )}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground bg-muted/40 border border-border/50 rounded-xl px-3 py-2.5">
+                    Existing password will remain unchanged. Enable &ldquo;Change password&rdquo; above only if you want to set a new password.
+                  </p>
+                )}
               </div>
 
               {/* Role */}
@@ -1318,6 +1369,7 @@ export function UserManagement() {
                 setShowEditDialog(false)
                 setEditingUser(null)
                 setShowPassword(false)
+                setChangeEditPassword(false)
               }}
               disabled={isUpdating}
               className="rounded-xl font-semibold"

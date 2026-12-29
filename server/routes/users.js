@@ -7,6 +7,7 @@ const Notification = require("../models/Notification")
 const auth = require("../middleware/auth")
 const adminAuth = require("../middleware/adminAuth")
 const auditLogService = require('../services/auditLogService');
+const { hashPassword, verifyPassword } = require("../utils/password");
 const {
   ROLES,
   normalizeRole,
@@ -815,14 +816,24 @@ router.get("/:id/tasks", auth, async (req, res) => {
   }
 })
 
-// Change password - SHOW ALL USERS
-router.put("/:id/password", async (req, res) => {
+// Change password - authenticated self or Admin+
+router.put("/:id/password", auth, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body
+
+    if (req.user.id !== req.params.id && !isAdminOrAbove(req.user)) {
+      return res.status(403).json({ error: "Not authorized to change this user's password" })
+    }
 
     if (!currentPassword || !newPassword) {
       return res.status(400).json({
         error: "Current password and new password are required",
+      })
+    }
+
+    if (typeof newPassword !== "string" || newPassword.length < 6) {
+      return res.status(400).json({
+        error: "New password must be at least 6 characters long",
       })
     }
 
@@ -832,16 +843,19 @@ router.put("/:id/password", async (req, res) => {
       return res.status(404).json({ error: "User not found or no longer active" })
     }
 
-    // Verify current password
-    const isMatch = await user.comparePassword(currentPassword)
+    // Verify current password (supports both bcrypt hashes and legacy plaintext)
+    const { isMatch } = await verifyPassword(currentPassword, user.password)
 
     if (!isMatch) {
       return res.status(400).json({ error: "Current password is incorrect" })
     }
 
-    // Update password
-    user.password = newPassword
+    // Hash and store new password
+    user.password = await hashPassword(newPassword)
     await user.save()
+
+    await auditLogService.log(req.user.id, 'USER_PASSWORD_CHANGED', 'USER', user._id)
+    console.log(`🔐 [AUDIT] User ${req.user.id} changed password for ${user.email}`)
 
     res.json({ message: "Password updated successfully" })
   } catch (error) {

@@ -1304,6 +1304,8 @@ const AdminDashboard = () => {
               <div className="relative group">
                 <Input
                   id="new-password"
+                  name="dashboard_admin_new_password"
+                  autoComplete="new-password"
                   type={showNewPassword ? "text" : "password"}
                   placeholder="Enter new password"
                   value={newPassword}
@@ -1341,6 +1343,8 @@ const AdminDashboard = () => {
               <div className="relative group">
                 <Input
                   id="confirm-password"
+                  name="dashboard_admin_confirm_password"
+                  autoComplete="new-password"
                   type={showConfirmPassword ? "text" : "password"}
                   placeholder="Re-enter new password"
                   value={confirmPassword}
