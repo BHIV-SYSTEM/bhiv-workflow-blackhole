@@ -27,10 +27,10 @@
         }
       })();
     </script>
-    <!-- MITRA Champion Floating Companion Orb -->
+    <!-- MITRA Champion Floating Companion Orb (hidden by default until authenticated non-admin user) -->
     <style>
       mitra-companion {
-        display: block;
+        display: none;
         position: fixed;
         inset: 0;
         pointer-events: none;
@@ -64,7 +64,8 @@
       host-app="workflow"
       api-base-url="https://mitra.blackholeinfiverse.com"
       stylesheet-path="https://mitra.blackholeinfiverse.com/styles/mitra-companion.css?v=v61"
-      style="display: block; position: fixed; inset: 0; pointer-events: none; z-index: 999999;"
+      style="display: none; position: fixed; inset: 0; pointer-events: none; z-index: 999999;"
+      hidden
     ></mitra-companion>
     <script type="module" src="https://mitra.blackholeinfiverse.com/src/mitra-companion.js?v=v61"></script>
   </body>
