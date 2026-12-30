@@ -5,7 +5,29 @@ const Task = require("../models/Task");
 const User = require("../models/User");
 const Department = require("../models/Department");
 const authMiddleware = require("../middleware/auth");
+const mongoose = require("mongoose");
 const { isManagerOrAbove } = require("../utils/roles");
+
+const toValidObjectId = (value) => {
+  if (!value || value === "none") return null;
+  const raw = typeof value === "object" && value._id ? value._id : value;
+  const str = String(raw).trim();
+  return mongoose.Types.ObjectId.isValid(str) ? str : null;
+};
+
+const normalizeObjectIdList = (values) => {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const val of values) {
+    const id = toValidObjectId(val);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+};
 
 // Get all projects (with filtering options)
 router.get("/", authMiddleware, async (req, res) => {
@@ -91,8 +113,24 @@ router.post("/", authMiddleware, async (req, res) => {
       branch,
     } = req.body;
 
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName) {
+      return res.status(400).json({
+        success: false,
+        error: "Project name is required",
+      });
+    }
+
+    const deptId = toValidObjectId(department);
+    if (!deptId) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid department",
+      });
+    }
+
     // Validate department exists
-    const dept = await Department.findById(department);
+    const dept = await Department.findById(deptId);
     if (!dept) {
       return res.status(400).json({
         success: false,
@@ -100,16 +138,19 @@ router.post("/", authMiddleware, async (req, res) => {
       });
     }
 
+    const cleanLead = toValidObjectId(lead);
+    const cleanTeamMembers = normalizeObjectIdList(teamMembers);
+
     const project = new Project({
-      name,
-      description,
-      department,
-      teamMembers: teamMembers || [],
-      lead,
+      name: trimmedName,
+      description: description || "",
+      department: deptId,
+      teamMembers: cleanTeamMembers,
+      lead: cleanLead,
       status: status || "Planning",
       priority: priority || "Medium",
-      startDate,
-      dueDate,
+      startDate: startDate || undefined,
+      dueDate: dueDate || undefined,
       color: color || dept.color || "bg-blue-500",
       branch: branch || "blackhole_mumbai",
       createdBy: req.user.id,
@@ -162,7 +203,18 @@ router.put("/:id", authMiddleware, async (req, res) => {
     ];
 
     allowedUpdates.forEach((field) => {
-      if (req.body[field] !== undefined) {
+      if (req.body[field] === undefined) return;
+      if (field === "name") {
+        const trimmed = String(req.body.name || "").trim();
+        if (trimmed) project.name = trimmed;
+      } else if (field === "lead") {
+        project.lead = toValidObjectId(req.body.lead);
+      } else if (field === "teamMembers") {
+        project.teamMembers = normalizeObjectIdList(req.body.teamMembers);
+      } else if (field === "department") {
+        const deptId = toValidObjectId(req.body.department);
+        if (deptId) project.department = deptId;
+      } else {
         project[field] = req.body[field];
       }
     });

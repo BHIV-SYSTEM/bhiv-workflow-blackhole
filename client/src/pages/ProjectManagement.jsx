@@ -96,24 +96,39 @@ export default function ProjectManagement() {
   const [leadSearch, setLeadSearch] = useState("")
   const [teamSearch, setTeamSearch] = useState("")
 
+  // Normalize IDs to strings so populated objects and raw ObjectId strings always match
+  const toId = (value) => {
+    if (!value) return ""
+    if (typeof value === "object") return value._id ? String(value._id) : ""
+    return String(value)
+  }
+
   // Filter users by selected department
   const departmentUsers = formData.department
-    ? (users || []).filter((user) => user.department?._id === formData.department || user.department === formData.department)
-    : (users || [])
+    ? (users || []).filter((user) => user && user._id && toId(user.department) === String(formData.department))
+    : (users || []).filter((user) => user && user._id)
 
   // Filter users for lead dropdown based on search
-  const filteredLeadUsers = (departmentUsers || []).filter((user) =>
-    user.name?.toLowerCase().includes(leadSearch.toLowerCase()) ||
-    user.employeeId?.toLowerCase().includes(leadSearch.toLowerCase()) ||
-    user.email?.toLowerCase().includes(leadSearch.toLowerCase())
-  )
+  const filteredLeadUsers = (departmentUsers || []).filter((user) => {
+    const q = leadSearch.toLowerCase()
+    if (!q) return true
+    return (
+      user.name?.toLowerCase().includes(q) ||
+      user.employeeId?.toLowerCase().includes(q) ||
+      user.email?.toLowerCase().includes(q)
+    )
+  })
 
   // Filter users for team members based on search
-  const filteredTeamUsers = (departmentUsers || []).filter((user) =>
-    user.name?.toLowerCase().includes(teamSearch.toLowerCase()) ||
-    user.employeeId?.toLowerCase().includes(teamSearch.toLowerCase()) ||
-    user.email?.toLowerCase().includes(teamSearch.toLowerCase())
-  )
+  const filteredTeamUsers = (departmentUsers || []).filter((user) => {
+    const q = teamSearch.toLowerCase()
+    if (!q) return true
+    return (
+      user.name?.toLowerCase().includes(q) ||
+      user.employeeId?.toLowerCase().includes(q) ||
+      user.email?.toLowerCase().includes(q)
+    )
+  })
 
   // Fetch projects
   const fetchProjects = async () => {
@@ -181,29 +196,32 @@ export default function ProjectManagement() {
     setTeamSearch("")
   }
 
-  // Handle team member toggle
+  // Handle team member toggle (string-normalized, deduplicated)
   const handleTeamMemberToggle = (userId) => {
+    const targetId = toId(userId)
+    if (!targetId) return
     setFormData((prev) => {
-      const currentMembers = prev.teamMembers || []
+      const currentMembers = (prev.teamMembers || []).map(toId).filter(Boolean)
+      const exists = currentMembers.includes(targetId)
       return {
         ...prev,
-        teamMembers: currentMembers.includes(userId)
-          ? currentMembers.filter((id) => id !== userId)
-          : [...currentMembers, userId],
+        teamMembers: exists
+          ? currentMembers.filter((id) => id !== targetId)
+          : [...currentMembers, targetId],
       }
     })
   }
 
   // Handle select all team members
   const handleSelectAllTeamMembers = () => {
-    const deptUsers = departmentUsers || []
-    const currentMembers = formData.teamMembers || []
-    if (currentMembers.length === deptUsers.length) {
+    const deptUserIds = (departmentUsers || []).map((u) => toId(u._id)).filter(Boolean)
+    const currentMembers = (formData.teamMembers || []).map(toId).filter(Boolean)
+    if (deptUserIds.length > 0 && deptUserIds.every((id) => currentMembers.includes(id))) {
       setFormData((prev) => ({ ...prev, teamMembers: [] }))
     } else {
       setFormData((prev) => ({
         ...prev,
-        teamMembers: deptUsers.map((u) => u._id),
+        teamMembers: Array.from(new Set(deptUserIds)),
       }))
     }
   }
@@ -220,14 +238,16 @@ export default function ProjectManagement() {
     setFormData({
       name: project.name || "",
       description: project.description || "",
-      department: project.department?._id || "",
-      lead: project.lead?._id || "",
-      teamMembers: project.teamMembers?.map((m) => m._id) || [],
+      department: toId(project.department),
+      lead: toId(project.lead),
+      teamMembers: Array.from(new Set((project.teamMembers || []).map(toId).filter(Boolean))),
       status: project.status || "Planning",
       priority: project.priority || "Medium",
-      startDate: project.startDate ? project.startDate.split("T")[0] : "",
-      dueDate: project.dueDate ? project.dueDate.split("T")[0] : "",
+      startDate: project.startDate ? String(project.startDate).split("T")[0] : "",
+      dueDate: project.dueDate ? String(project.dueDate).split("T")[0] : "",
     })
+    setLeadSearch("")
+    setTeamSearch("")
     setIsDialogOpen(true)
   }
 
@@ -255,9 +275,15 @@ export default function ProjectManagement() {
 
     try {
       setSaving(true)
+      const normalizedTeam = Array.from(
+        new Set((formData.teamMembers || []).map(toId).filter(Boolean))
+      )
       const payload = {
         ...formData,
-        lead: formData.lead === "none" ? null : formData.lead || null,
+        name: formData.name.trim(),
+        department: toId(formData.department),
+        lead: formData.lead === "none" ? null : toId(formData.lead) || null,
+        teamMembers: normalizedTeam,
         startDate: formData.startDate || undefined,
         dueDate: formData.dueDate || undefined,
       }
@@ -661,6 +687,7 @@ export default function ProjectManagement() {
                         onChange={(e) => setLeadSearch(e.target.value)}
                         className="h-8"
                         onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
                       />
                     </div>
                     <SelectItem value="none">No Lead</SelectItem>
@@ -668,7 +695,7 @@ export default function ProjectManagement() {
                       <div className="px-2 py-1.5 text-sm text-muted-foreground">No users found</div>
                     ) : (
                       filteredLeadUsers.map((user) => (
-                        <SelectItem key={user._id} value={user._id}>
+                        <SelectItem key={toId(user._id)} value={toId(user._id)}>
                           {user.name} {user.employeeId ? `(${user.employeeId})` : ""}
                         </SelectItem>
                       ))
@@ -722,33 +749,46 @@ export default function ProjectManagement() {
                             No matching team members found
                           </div>
                         ) : (
-                          filteredTeamUsers.map((user) => (
-                            <div
-                              key={user._id}
-                              className="flex items-center gap-3 p-2 rounded-md hover:bg-muted cursor-pointer"
-                              onClick={() => handleTeamMemberToggle(user._id)}
-                            >
-                              <Checkbox
-                                checked={(formData.teamMembers || []).includes(user._id)}
-                                onCheckedChange={() => handleTeamMemberToggle(user._id)}
-                              />
-                              <Avatar className="h-7 w-7">
-                                <AvatarImage src={user.profileImage} alt={user.name} />
-                                <AvatarFallback className="text-xs">
-                                  {user.name?.charAt(0)?.toUpperCase()}
-                                </AvatarFallback>
-                              </Avatar>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium truncate">{user.name}</p>
-                                <p className="text-xs text-muted-foreground truncate">
-                                  {user.employeeId || user.email}
-                                </p>
+                          filteredTeamUsers.map((user) => {
+                            const memberId = toId(user._id)
+                            const isChecked = (formData.teamMembers || []).map(toId).includes(memberId)
+                            return (
+                              <div
+                                key={memberId}
+                                role="button"
+                                tabIndex={0}
+                                className="flex items-center gap-3 p-2 rounded-md hover:bg-muted cursor-pointer"
+                                onClick={() => handleTeamMemberToggle(memberId)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault()
+                                    handleTeamMemberToggle(memberId)
+                                  }
+                                }}
+                              >
+                                <Checkbox
+                                  checked={isChecked}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onCheckedChange={() => handleTeamMemberToggle(memberId)}
+                                />
+                                <Avatar className="h-7 w-7">
+                                  <AvatarImage src={user.profileImage} alt={user.name} />
+                                  <AvatarFallback className="text-xs">
+                                    {user.name?.charAt(0)?.toUpperCase() || "?"}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-sm font-medium truncate">{user.name || "Unnamed"}</p>
+                                  <p className="text-xs text-muted-foreground truncate">
+                                    {user.employeeId || user.email || ""}
+                                  </p>
+                                </div>
+                                {toId(formData.lead) === memberId && (
+                                  <Badge variant="secondary" className="text-xs">Lead</Badge>
+                                )}
                               </div>
-                              {formData.lead === user._id && (
-                                <Badge variant="secondary" className="text-xs">Lead</Badge>
-                              )}
-                            </div>
-                          ))
+                            )
+                          })
                         )}
                       </div>
                     </ScrollArea>
