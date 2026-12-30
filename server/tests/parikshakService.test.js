@@ -285,3 +285,45 @@ describe("Next-task deduplication & T-OUT-OF-SYLLABUS handling", () => {
     expect(first).not.toBe(second);
   });
 });
+
+describe("triggerReview — document submissions (PDF / Markdown)", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("forwards document_url, document_name, document_text, and submission_mode='document' for Robotics/Law tasks", async () => {
+    mockAxiosPost.mockResolvedValueOnce({ data: parikshakResponse("PASS", 91) });
+    const { TaskSubmission, Notification } = makeMocks();
+
+    await triggerReview({
+      submission: makeSubmission({
+        githubLink: "",
+        documentLink: "https://res.cloudinary.com/demo/raw/upload/legal_brief.md",
+        documentName: "legal_brief.md",
+        fileType: "text/markdown",
+        documentText: "# Legal Brief\n\n## Compliance\nReviewed all statutory clauses.",
+        submissionMode: "document",
+      }),
+      task: makeTask({
+        title: "Contract Compliance Review",
+        description: "Review vendor agreement and privacy clauses.",
+        product: "LAW",
+      }),
+      userName: "Legal Intern",
+      io: null,
+      Notification,
+      TaskSubmission,
+    });
+
+    expect(mockAxiosPost).toHaveBeenCalledWith(
+      "http://mock-parikshak:8000/parikshak/review",
+      expect.objectContaining({
+        product_id: "LAW",
+        submission_mode: "document",
+        document_url: "https://res.cloudinary.com/demo/raw/upload/legal_brief.md",
+        document_name: "legal_brief.md",
+        document_file_type: "text/markdown",
+        document_text: "# Legal Brief\n\n## Compliance\nReviewed all statutory clauses.",
+      }),
+      expect.any(Object)
+    );
+  });
+});

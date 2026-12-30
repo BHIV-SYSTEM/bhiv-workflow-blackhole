@@ -5,6 +5,9 @@ export const STANDARD_TASK_PRODUCTS = [
   { id: "TRINETRA", name: "TRINETRA Monitoring & Activity Engine" },
   { id: "TANTRA", name: "Tantra Orchestration Bridge" },
   { id: "VAJRA", name: "Vajra Trust & Provenance Core" },
+  { id: "ROBOTICS", name: "Robotics Hardware, Firmware & Autonomy" },
+  { id: "LAW", name: "Legal, Compliance & Contract Review" },
+  { id: "INTERNSHIP", name: "Cross-Functional Intern Evaluation Track" },
 ];
 
 /**

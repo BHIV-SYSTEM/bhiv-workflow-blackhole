@@ -781,11 +781,13 @@ function TaskDetails() {
 
     const fileTypeMap = {
       "application/pdf": "PDF Document",
+      "text/markdown": "Markdown Document",
+      "text/x-markdown": "Markdown Document",
+      "text/plain": "Text Document",
       "application/msword": "Word Document",
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word Document",
       "image/png": "PNG Image",
       "image/jpeg": "JPEG Image",
-      "text/plain": "Text Document",
       "text/html": "HTML Document",
     }
 

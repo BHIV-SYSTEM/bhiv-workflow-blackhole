@@ -117,6 +117,15 @@ const ParikshakModal = ({
   }, [isOpen, loading]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (evaluationData?.nextTask) {
       setNextTitle(cleanHeadingText(evaluationData.nextTask.title || ""));
       setNextDesc(evaluationData.nextTask.description || "");
@@ -162,8 +171,11 @@ const ParikshakModal = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-card text-foreground w-full max-w-3xl rounded-2xl shadow-2xl overflow-hidden border border-border/70 max-h-[90vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
+      <div
+        className="bg-card text-foreground w-full max-w-3xl rounded-2xl shadow-xl overflow-hidden border border-border/70 max-h-[90vh] flex flex-col transform-gpu"
+        style={{ contain: "layout paint" }}
+      >
         
         {/* Header */}
         <div className="px-6 py-4 border-b border-border/60 flex justify-between items-center gap-3 bg-muted/35 shrink-0">
@@ -208,7 +220,7 @@ const ParikshakModal = ({
         </div>
 
         {/* Body Content */}
-        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0 custom-scrollbar">
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto overscroll-contain flex-1 min-h-0 custom-scrollbar">
 
           {/* Loading State */}
           {loading ? (
@@ -423,7 +435,7 @@ const ParikshakModal = ({
                       <h3 className="text-sm font-bold text-foreground leading-snug">
                         {cleanHeadingText(nextTitle) || "Phase 2 Next Task"}
                       </h3>
-                      <div className="bg-card/85 p-3.5 rounded-lg border border-border/60 max-h-60 overflow-y-auto custom-scrollbar">
+                      <div className="bg-card p-3.5 rounded-lg border border-border/60">
                         <FormattedBrief text={nextDesc} />
                       </div>
                     </>

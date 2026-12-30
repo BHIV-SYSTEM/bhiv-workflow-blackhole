@@ -18,7 +18,8 @@ async function uploadToCloudinary(buffer, fileName) {
   try {
     // Determine resource_type based on file extension
     const extension = fileName.match(/\.([a-zA-Z0-9]+)$/i)?.[1]?.toLowerCase();
-    const resourceType = extension === "pdf" ? "raw" : "auto"; // Use "raw" for PDFs, "auto" for others
+    const rawExtensions = new Set(["pdf", "md", "markdown", "txt", "doc", "docx"]);
+    const resourceType = rawExtensions.has(extension) ? "raw" : "auto"; // Preserve raw docs verbatim
 
     // Upload buffer to Cloudinary
     const result = await new Promise((resolve, reject) => {

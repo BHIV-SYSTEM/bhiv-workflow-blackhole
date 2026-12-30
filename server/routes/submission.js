@@ -61,21 +61,53 @@ const upload = multer({
       "application/pdf",
       "application/msword",
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/markdown",
+      "text/x-markdown",
+      "text/plain",
       "image/png",
       "image/jpeg",
     ]
-    const validExtensions = /\.(pdf|doc|docx|png|jpg|jpeg)$/i
-    const mimetypeValid = validTypes.includes(file.mimetype)
-    const extnameValid = validExtensions.test(file.originalname)
+    const validExtensions = /\.(pdf|md|markdown|txt|doc|docx|png|jpg|jpeg)$/i
+    const textExtensions = /\.(md|markdown|txt)$/i
+    const extnameValid = validExtensions.test(file.originalname || "")
+    const isTextDoc = textExtensions.test(file.originalname || "")
+    const mimetypeValid =
+      validTypes.includes(file.mimetype) ||
+      (isTextDoc && (!file.mimetype || file.mimetype === "application/octet-stream"))
 
     if (!mimetypeValid || !extnameValid) {
       console.error(`Invalid file: mimetype=${file.mimetype}, originalname=${file.originalname}`)
-      return cb(new Error("Only PDF, DOC, DOCX, PNG, and JPEG files are allowed"))
+      return cb(new Error("Only PDF, Markdown (.md), TXT, DOC, DOCX, PNG, and JPEG files are allowed"))
     }
 
     cb(null, true)
   },
 })
+
+function resolveNormalizedMimeType(file) {
+  const name = (file?.originalname || "").toLowerCase()
+  if (/\.(md|markdown)$/i.test(name)) return "text/markdown"
+  if (/\.txt$/i.test(name)) return "text/plain"
+  return file?.mimetype || ""
+}
+
+function extractInlineTextFromUpload(file) {
+  if (!file || !file.buffer) return ""
+  const name = (file.originalname || "").toLowerCase()
+  if (/\.(md|markdown|txt)$/i.test(name)) {
+    return file.buffer.toString("utf-8").slice(0, 100000)
+  }
+  return ""
+}
+
+function resolveSubmissionMode({ githubLink, documentLink }) {
+  const hasRepo = Boolean(githubLink && String(githubLink).trim())
+  const hasDoc = Boolean(documentLink && String(documentLink).trim())
+  if (hasRepo && hasDoc) return "hybrid"
+  if (hasRepo) return "repo"
+  if (hasDoc) return "document"
+  return "notes"
+}
 
 const MAX_UNPAGINATED_LIMIT = 100
 
@@ -422,6 +454,8 @@ router.post("/", auth, upload.single("document"), async (req, res) => {
     }
 
     let documentLink = ""
+    let documentName = ""
+    let documentText = ""
     let fileType = ""
     if (req.file) {
       console.log("File uploaded:", {
@@ -432,7 +466,9 @@ router.post("/", auth, upload.single("document"), async (req, res) => {
 
       const cloudinaryUrl = await uploadToCloudinary(req.file.buffer, req.file.originalname)
       documentLink = cloudinaryUrl
-      fileType = req.file.mimetype
+      documentName = req.file.originalname
+      documentText = extractInlineTextFromUpload(req.file)
+      fileType = resolveNormalizedMimeType(req.file)
     }
 
     // Create new submission
@@ -442,7 +478,10 @@ router.post("/", auth, upload.single("document"), async (req, res) => {
       githubLink: githubLink || "",
       notes: notes || "",
       documentLink,
+      documentName,
+      documentText,
       fileType,
+      submissionMode: resolveSubmissionMode({ githubLink, documentLink }),
       originalSubmission: originalSubmission ? originalSubmission : undefined,
     })
 
@@ -616,6 +655,8 @@ router.put("/:id", auth, upload.single("document"), async (req, res) => {
     }
 
     let documentLink = submission.documentLink
+    let documentName = submission.documentName || ""
+    let documentText = submission.documentText || ""
     let fileType = submission.fileType
     if (req.file) {
       console.log("File uploaded:", {
@@ -626,7 +667,9 @@ router.put("/:id", auth, upload.single("document"), async (req, res) => {
 
       const cloudinaryUrl = await uploadToCloudinary(req.file.buffer, req.file.originalname)
       documentLink = cloudinaryUrl
-      fileType = req.file.mimetype
+      documentName = req.file.originalname
+      documentText = extractInlineTextFromUpload(req.file)
+      fileType = resolveNormalizedMimeType(req.file)
     }
 
     // Store old status before update for tracking
@@ -640,7 +683,10 @@ router.put("/:id", auth, upload.single("document"), async (req, res) => {
           githubLink: githubLink || "",
           notes: notes || "",
           documentLink,
+          documentName,
+          documentText,
           fileType,
+          submissionMode: resolveSubmissionMode({ githubLink, documentLink }),
           status: "Pending", // Reset to Pending for admin to review again
           resubmittedAt: Date.now(), // Track when it was resubmitted
           updatedAt: Date.now(),

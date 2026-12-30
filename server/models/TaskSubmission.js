@@ -87,9 +87,20 @@ const TaskSubmissionSchema = new mongoose.Schema({
     type: String,
     trim: true,
   },
+  documentName: {
+    type: String,
+    trim: true,
+  },
+  documentText: {
+    type: String,
+  },
   fileType: {
     type: String,
     trim: true,
+  },
+  submissionMode: {
+    type: String,
+    enum: ["repo", "document", "hybrid", "notes"],
   },
   status: {
     type: String,

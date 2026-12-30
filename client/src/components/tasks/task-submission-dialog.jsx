@@ -12,7 +12,7 @@ import { Input } from "../ui/input"
 import { Label } from "../ui/label"
 import { Textarea } from "../ui/textarea"
 import { Badge } from "../ui/badge"
-import { Github, Link2, FileText, RefreshCw, Sparkles, AlertTriangle, CheckCircle, Clock, Plus, ExternalLink } from "lucide-react"
+import { Github, Link2, FileText, RefreshCw, Sparkles, AlertTriangle, CheckCircle, Clock, Plus, ExternalLink, UploadCloud, X, Image as ImageIcon } from "lucide-react"
 import { SimpleModeToggle } from "../simple-mode-toggle"
 import { ToastContainer } from "react-toastify"
 import "react-toastify/dist/ReactToastify.css"
@@ -26,6 +26,9 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
   })
 
   const [documentFile, setDocumentFile] = useState(null)
+  const [documentPreviewUrl, setDocumentPreviewUrl] = useState(null)
+  const [isDraggingFile, setIsDraggingFile] = useState(false)
+  const fileInputRef = useRef(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errors, setErrors] = useState({})
 
@@ -97,6 +100,8 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
         notes: existingSubmission?.notes || "",
       })
       setDocumentFile(null)
+      setIsDraggingFile(false)
+      if (fileInputRef.current) fileInputRef.current.value = ""
       setErrors({})
       validateContext()
     } else {
@@ -112,25 +117,73 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
     }
   }
 
+  // Manage image object URL lifecycle for photo previews
+  useEffect(() => {
+    if (!documentFile || !documentFile.type?.startsWith("image/")) {
+      setDocumentPreviewUrl(null)
+      return undefined
+    }
+    const url = URL.createObjectURL(documentFile)
+    setDocumentPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [documentFile])
+
+  const formatFileSize = (bytes) => {
+    if (!bytes || bytes <= 0) return "0 KB"
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  }
+
+  const validateAndSetFile = (file) => {
+    if (!file) return
+    const validTypes = [
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/markdown",
+      "text/x-markdown",
+      "text/plain",
+      "image/png",
+      "image/jpeg",
+    ]
+    const validExt = /\.(pdf|md|markdown|txt|doc|docx|png|jpg|jpeg)$/i
+    const extOk = validExt.test(file.name || "")
+    const mimeOk =
+      validTypes.includes(file.type) ||
+      (!file.type && extOk) ||
+      (file.type === "application/octet-stream" && extOk)
+    if (!extOk || !mimeOk) {
+      toast.error("Only PDF, Markdown (.md), TXT, DOC, DOCX, PNG, and JPEG files are allowed.")
+      return
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("File size must be less than 10MB.")
+      return
+    }
+    setDocumentFile(file)
+    if (errors.notes) {
+      setErrors((prev) => ({ ...prev, notes: "" }))
+    }
+  }
+
   const handleFileChange = (e) => {
-    const file = e.target.files[0]
-    if (file) {
-      const validTypes = [
-        "application/pdf",
-        "application/msword",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "image/png",
-        "image/jpeg",
-      ]
-      if (!validTypes.includes(file.type)) {
-        toast.error("Only PDF, DOC, DOCX, PNG, and JPEG files are allowed.")
-        return
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error("File size must be less than 10MB.")
-        return
-      }
-      setDocumentFile(file)
+    const file = e.target.files?.[0]
+    validateAndSetFile(file)
+  }
+
+  const handleFileDrop = (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDraggingFile(false)
+    const file = e.dataTransfer?.files?.[0]
+    validateAndSetFile(file)
+  }
+
+  const handleRemoveFile = () => {
+    setDocumentFile(null)
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ""
     }
   }
 
@@ -514,36 +567,169 @@ export function TaskSubmissionDialog({ open, onOpenChange, onSubmit, existingSub
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="document" className="flex items-center gap-1 text-gray-900 dark:text-white">
-                <FileText className="h-4 w-4 text-gray-700 dark:text-gray-300" />
-                Document or Photo
-              </Label>
-              <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="document" className="flex items-center gap-1.5 text-gray-900 dark:text-white">
+                  <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Deliverable Document or Photo
+                </Label>
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Max 10 MB
+                </span>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                id="document"
+                type="file"
+                accept=".pdf,.md,.markdown,.txt,.doc,.docx,.png,.jpg,.jpeg"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+
+              <div className="space-y-2.5">
                 {/* Show existing document when updating */}
                 {existingSubmission?.documentLink && !documentFile && (
-                  <div className="p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                    <p className="text-sm text-blue-700 dark:text-blue-300 flex items-center gap-2.5 font-medium">
-                      <FileText className="h-5 w-5 flex-shrink-0" />
-                      <span className="truncate">Current file attached</span>
-                      <span className="text-xs bg-blue-200 dark:bg-blue-800 px-2 py-0.5 rounded-full ml-auto">Existing</span>
-                    </p>
-                    <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">Upload a new file below to replace it</p>
+                  <div className="p-3 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 rounded-xl flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="h-8 w-8 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                        <FileText className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm text-sky-900 dark:text-sky-200 font-medium truncate">
+                          {existingSubmission?.documentName || "Current file attached"}
+                        </p>
+                        <p className="text-[11px] text-sky-700 dark:text-sky-400">
+                          Upload a new file below to replace it
+                        </p>
+                      </div>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30 shrink-0">
+                      Existing
+                    </Badge>
                   </div>
                 )}
-                <Input
-                  id="document"
-                  type="file"
-                  accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
-                  onChange={handleFileChange}
-                  className="h-12 px-4 bg-gray-50 dark:bg-gray-900 border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-accent/40 focus:border-accent focus-visible:ring-4 focus-visible:ring-accent/10 rounded-xl transition-all duration-300 cursor-pointer text-gray-900 dark:text-gray-100 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-gradient-to-r file:from-accent file:to-accent/80 file:text-accent-foreground hover:file:from-accent/90 hover:file:to-accent/70 file:transition-all file:duration-300"
-                />
-                {documentFile && (
-                  <div className="mt-1 p-3 bg-accent/10 dark:bg-accent/5 border border-accent/20 rounded-lg">
-                    <p className="text-sm text-gray-900 dark:text-gray-100 flex items-center gap-2.5 font-medium">
-                      <FileText className="h-5 w-5 text-accent flex-shrink-0" />
-                      <span className="truncate">{documentFile.name}</span>
-                      <span className="text-xs text-accent bg-accent/20 px-2 py-0.5 rounded-full ml-auto">New File</span>
-                    </p>
+
+                {!documentFile ? (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault()
+                        fileInputRef.current?.click()
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setIsDraggingFile(true)
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setIsDraggingFile(false)
+                    }}
+                    onDrop={handleFileDrop}
+                    className={`group relative rounded-xl border-2 border-dashed p-4 sm:p-5 transition-all duration-200 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 ${
+                      isDraggingFile
+                        ? "border-emerald-500 bg-emerald-500/10 shadow-[0_0_24px_-6px_hsl(160_84%_45%/0.35)]"
+                        : "border-gray-300 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-900/70 hover:border-emerald-500/60 hover:bg-emerald-500/[0.04]"
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                      <div className="flex items-center gap-3.5 text-center sm:text-left">
+                        <div className="h-11 w-11 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                          <UploadCloud className="h-5 w-5" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                            {isDraggingFile ? "Drop your file here" : "Click to upload or drag & drop"}
+                          </p>
+                          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1">
+                            {[".pdf", ".md", ".docx", ".txt", ".png", ".jpg"].map((ext) => (
+                              <span
+                                key={ext}
+                                className="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded bg-gray-200/80 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-300/60 dark:border-gray-700/70"
+                              >
+                                {ext}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          fileInputRef.current?.click()
+                        }}
+                        className="shrink-0 h-9 px-4 rounded-lg border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-zinc-950 font-semibold transition-colors"
+                      >
+                        Browse File
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.07] flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {documentPreviewUrl ? (
+                        <img
+                          src={documentPreviewUrl}
+                          alt={documentFile.name}
+                          className="h-11 w-11 rounded-lg object-cover border border-emerald-500/30 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-11 w-11 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          {documentFile.type?.startsWith("image/") ? (
+                            <ImageIcon className="h-5 w-5" />
+                          ) : (
+                            <FileText className="h-5 w-5" />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                          {documentFile.name}
+                        </p>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="text-xs text-muted-foreground font-mono">
+                            {formatFileSize(documentFile.size)}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] py-0 px-1.5 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                          >
+                            Ready
+                          </Badge>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="h-8 px-2.5 text-xs rounded-lg border-border/70"
+                      >
+                        Replace
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        onClick={handleRemoveFile}
+                        title="Remove selected file"
+                        aria-label="Remove selected file"
+                        className="h-8 w-8 rounded-lg text-rose-500 hover:text-rose-400 hover:bg-rose-500/10"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>

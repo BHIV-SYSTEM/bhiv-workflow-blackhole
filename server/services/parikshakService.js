@@ -82,6 +82,25 @@ async function fetchActiveProductContext({ productId, user, employeeId, tenantId
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function buildDocumentPayloadFields(submission) {
+    const githubLink = (submission?.githubLink || '').trim();
+    const docUrl = (submission?.documentLink || '').trim();
+    const docText = submission?.documentText || '';
+    const hasRepo = Boolean(githubLink);
+    const hasDoc = Boolean(docUrl || docText);
+    const submissionMode = submission?.submissionMode || (
+        hasRepo && hasDoc ? 'hybrid' : (hasRepo ? 'repo' : (hasDoc ? 'document' : 'notes'))
+    );
+    return {
+        submission_mode: submissionMode,
+        document_url: docUrl,
+        document_name: submission?.documentName || '',
+        document_file_type: submission?.fileType || '',
+        document_text: docText,
+        submission_evidence: docUrl,
+    };
+}
+
 const CANONICAL_TASK_GRAPH_TITLES = {
     "T-GOV-001": "Phase 1: Foundation Setup",
     "T-GOV-002": "Phase 2: Governance Gate Integration",
@@ -214,9 +233,9 @@ const invokeParikshak = async (submissionId, traceId, io) => {
             user_id: user._id ? user._id.toString() : '',
             product_id: canonicalProductId,
             ...activeContext,
+            ...buildDocumentPayloadFields(submission),
             repo_url: submission.githubLink || '',
             commit_reference: submission.githubLink || '',
-            submission_evidence: submission.documentLink || '',
             review_packet_ref: submission.notes && submission.notes.includes('REVIEW_PACKET') ? 'attached' : 'none',
             code_packet_ref: submission.notes && submission.notes.includes('CODE_PACKET') ? 'attached' : 'none',
 
@@ -361,7 +380,7 @@ const invokeParikshak = async (submissionId, traceId, io) => {
 
         let reviewText = response.review || response.detail || response.reason || "";
         if (!reviewText && response.failure_type) {
-            reviewText = `Evaluation check failed (${response.failure_type}): Please ensure a valid GitHub repository URL is attached and detailed task completion notes (>50 words) are provided.`;
+            reviewText = `Evaluation check failed (${response.failure_type}): Please ensure a valid GitHub repository URL or deliverable document (.pdf/.md/.docx/.txt) is attached and detailed task notes (>50 words) are provided.`;
         }
 
         // Extract deep engineering review details from Parikshak payload
@@ -645,6 +664,7 @@ const triggerReview = async ({
             submitted_by: userName || 'Candidate',
             product_id: canonicalProductId,
             ...activeContext,
+            ...buildDocumentPayloadFields(submission),
             submission: submission.notes || '',
             repo_url: submission.githubLink || '',
             github_repo_link: submission.githubLink || '',
@@ -781,9 +801,9 @@ const evaluateParikshakSubmission = async (submissionId, traceId) => {
         user_id: user._id ? user._id.toString() : '',
         product_id: canonicalProductId,
         ...activeContext,
+        ...buildDocumentPayloadFields(submission),
         repo_url: submission.githubLink || '',
         commit_reference: submission.githubLink || '',
-        submission_evidence: submission.documentLink || '',
         review_packet_ref: submission.notes && submission.notes.includes('REVIEW_PACKET') ? 'attached' : 'none',
         code_packet_ref: submission.notes && submission.notes.includes('CODE_PACKET') ? 'attached' : 'none',
         github_repo_link: submission.githubLink || '',
