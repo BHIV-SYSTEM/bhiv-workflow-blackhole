@@ -97,7 +97,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { downloadAgentInstaller } from "@/services/agentInstallerDownload"
+import { downloadAgentInstaller, getPlatformDownloadTarget } from "@/services/agentInstallerDownload"
 import { useToast } from "@/hooks/use-toast"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { SimpleModeToggle } from "../simple-mode-toggle"
@@ -116,11 +116,12 @@ export function DashboardHeader({ sidebarOpen, onSidebarToggle, agentConnection 
   const [showUserModal, setShowUserModal] = useState(false)
   const [downloadingAgent, setDownloadingAgent] = useState(false)
   const { user, logout } = useAuth()
+  const platformTarget = getPlatformDownloadTarget()
 
   const handleHeaderAgentUpdate = async () => {
     setDownloadingAgent(true)
     try {
-      const res = await downloadAgentInstaller('exe')
+      const res = await downloadAgentInstaller(platformTarget.platform, platformTarget.format)
       toast({
         title: "Agent update download started",
         description: `${res.fileName} is downloading in your browser. Run it once finished if your agent did not auto-update.`,
@@ -224,7 +225,7 @@ export function DashboardHeader({ sidebarOpen, onSidebarToggle, agentConnection 
                       ) : (
                         <Download className="h-3.5 w-3.5 mr-1.5" />
                       )}
-                      {downloadingAgent ? 'Downloading…' : 'Update (.exe)'}
+                      {downloadingAgent ? 'Downloading…' : `Update (${platformTarget.extLabel})`}
                     </Button>
                     <Button
                       size="sm"

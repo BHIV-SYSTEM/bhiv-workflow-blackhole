@@ -934,7 +934,13 @@ const trinetra = {
 //-----------------------------------------------------
 const agent = {
   status: () => fetchAPI("/agent/status"),
-  installerInfo: () => fetchAPI("/agent/installer/info"),
+  installerInfo: (platform = null, format = null) => {
+    const params = new URLSearchParams();
+    if (platform) params.set("platform", platform);
+    if (platform === "linux" && format) params.set("format", format);
+    const qs = params.toString();
+    return fetchAPI(`/agent/installer/info${qs ? `?${qs}` : ""}`);
+  },
 };
 
 //-----------------------------------------------------

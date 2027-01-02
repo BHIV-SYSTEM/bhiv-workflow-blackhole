@@ -57,7 +57,7 @@ export function AgentUpdateBanner({ agentConnection }) {
   const handleDownloadUpdate = async () => {
     setDownloading(true);
     try {
-      const res = await downloadAgentInstaller('exe');
+      const res = await downloadAgentInstaller();
       toast({
         title: 'Update download started',
         description: `${res.fileName} is downloading in your browser. Run it once finished if your agent did not auto-update.`,

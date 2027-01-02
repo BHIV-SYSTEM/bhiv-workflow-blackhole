@@ -40,6 +40,22 @@ function normalizeDownloadTarget(targetOrPlatform, explicitFormat = null) {
   };
 }
 
+export const PLATFORM_DOWNLOAD_OPTIONS = [
+  { id: 'win32', platform: 'win32', format: 'exe', osName: 'Windows', extLabel: '.exe', label: 'Windows (.exe)' },
+  { id: 'darwin', platform: 'darwin', format: 'dmg', osName: 'macOS', extLabel: '.dmg', label: 'macOS (.dmg)' },
+  { id: 'linux-appimage', platform: 'linux', format: 'appimage', osName: 'Linux', extLabel: '.AppImage', label: 'Linux (.AppImage)' },
+  { id: 'linux-deb', platform: 'linux', format: 'deb', osName: 'Linux', extLabel: '.deb', label: 'Linux (.deb)' },
+];
+
+export function getPlatformDownloadTarget(targetOrPlatform = null, explicitFormat = null) {
+  const { platform, format } = normalizeDownloadTarget(targetOrPlatform, explicitFormat);
+  return (
+    PLATFORM_DOWNLOAD_OPTIONS.find((opt) => opt.platform === platform && opt.format === format) ||
+    PLATFORM_DOWNLOAD_OPTIONS.find((opt) => opt.platform === platform) ||
+    PLATFORM_DOWNLOAD_OPTIONS[0]
+  );
+}
+
 /**
  * GET /agent/installer/info — latest installer metadata from the server:
  * fileName, fileSize, sha256, version, available, availablePlatforms.

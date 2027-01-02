@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { detectClientPlatform } from '@/services/agentInstallerDownload';
 import { agentUpdateDecision, compareVersions, resolveInstalledVersion } from '@/lib/agentUpdateDecision';
 
 const LOCAL_AGENT_STATUS_URL = 'http://127.0.0.1:48121/status';
@@ -83,7 +84,7 @@ export function useAgentConnection() {
     // the UI never promises an update that cannot actually be downloaded.
     let installerInfo = null;
     try {
-      installerInfo = await api.agent.installerInfo();
+      installerInfo = await api.agent.installerInfo(detectClientPlatform());
     } catch {
       // Offline/server error: keep the known version and suppress Update.
     }

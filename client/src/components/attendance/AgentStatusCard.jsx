@@ -4,7 +4,12 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { AlertTriangle, ArrowRight, ArrowUpCircle, CheckCircle2, Download, Monitor, RefreshCw, Wifi } from 'lucide-react'
 import { useAgentConnection } from '@/hooks/useAgentConnection'
-import { downloadAgentInstaller } from '@/services/agentInstallerDownload'
+import {
+  PLATFORM_DOWNLOAD_OPTIONS,
+  detectClientPlatform,
+  downloadAgentInstaller,
+  getPlatformDownloadTarget,
+} from '@/services/agentInstallerDownload'
 import AgentInstallHelp from '@/components/attendance/AgentInstallHelp'
 import { useToast } from '@/hooks/use-toast'
 import api from '@/lib/api'
@@ -19,6 +24,7 @@ import api from '@/lib/api'
  */
 export default function AgentStatusCard({ className = '' }) {
   const { toast } = useToast()
+  const [selectedId, setSelectedId] = useState(() => getPlatformDownloadTarget(detectClientPlatform()).id)
   const [isDownloading, setIsDownloading] = useState(false)
   const [network, setNetwork] = useState({ checking: true, ipAddress: null, onOfficeNetwork: false, configured: false, unavailable: false, addressUnavailableReason: null })
   const {
@@ -64,13 +70,16 @@ export default function AgentStatusCard({ className = '' }) {
     }
   }, [])
 
+  const selectedTarget =
+    PLATFORM_DOWNLOAD_OPTIONS.find((opt) => opt.id === selectedId) || getPlatformDownloadTarget()
+
   const handleDownload = async () => {
     setIsDownloading(true)
     try {
-      const result = await downloadAgentInstaller('exe')
+      const result = await downloadAgentInstaller(selectedTarget.platform, selectedTarget.format)
       toast({
         title: 'Download started',
-        description: `${result.fileName} is downloading in your browser. Once finished, run it from Downloads and sign in.`,
+        description: `${result.fileName} is downloading in your browser. Once finished, open it from Downloads and sign in.`,
       })
       checkAgent({ silent: true })
     } catch (err) {
@@ -177,6 +186,23 @@ export default function AgentStatusCard({ className = '' }) {
             )}
           </div>
 
+          {(showDownload || showUpdate) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PLATFORM_DOWNLOAD_OPTIONS.map((opt) => (
+                <Button
+                  key={opt.id}
+                  type="button"
+                  size="sm"
+                  variant={selectedTarget.id === opt.id ? 'default' : 'outline'}
+                  onClick={() => setSelectedId(opt.id)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2.5">
             {showDownload && (
               <Button
@@ -185,7 +211,7 @@ export default function AgentStatusCard({ className = '' }) {
                 className="bg-purple-600 hover:bg-purple-500 text-white px-4 h-10"
               >
                 <Download className="h-4 w-4 shrink-0" />
-                <span>{isDownloading ? 'Downloading…' : `Download Agent (.exe)${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
+                <span>{isDownloading ? 'Downloading…' : `Download Agent (${selectedTarget.extLabel})${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
               </Button>
             )}
             {showUpdate && (
@@ -195,7 +221,7 @@ export default function AgentStatusCard({ className = '' }) {
                 className="bg-purple-600 hover:bg-purple-500 text-white px-4 h-10"
               >
                 <ArrowUpCircle className="h-4 w-4 shrink-0" />
-                <span>{isDownloading ? 'Updating…' : `Update Agent${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
+                <span>{isDownloading ? 'Updating…' : `Update Agent (${selectedTarget.extLabel})${latestVersion ? ` (v${latestVersion})` : ''}`}</span>
               </Button>
             )}
             {showUpToDate && (
@@ -215,7 +241,7 @@ export default function AgentStatusCard({ className = '' }) {
           <p className="text-xs text-muted-foreground leading-relaxed">
             {isAgentRunning
               ? 'The agent is running but signed out. Open it and sign in with your account.'
-              : 'Install the Windows agent, then open it and sign in. This page will update automatically.'}
+              : `Install the ${selectedTarget.osName} agent (${selectedTarget.extLabel}), then open it and sign in. This page will update automatically.`}
           </p>
         )}
         {isAgentConnected && (
@@ -225,7 +251,7 @@ export default function AgentStatusCard({ className = '' }) {
           </p>
         )}
         {!isAgentConnected && showDownload && (
-          <AgentInstallHelp compact />
+          <AgentInstallHelp compact platform={selectedTarget.platform} format={selectedTarget.format} />
         )}
       </CardContent>
     </Card>
