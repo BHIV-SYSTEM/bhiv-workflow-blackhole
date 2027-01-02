@@ -15,14 +15,26 @@ if (testFiles.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, ['--test', ...testFiles], {
-  stdio: 'inherit'
-});
+let exitCode = 0;
 
-if (result.error) {
-  console.error(result.error);
-  process.exit(1);
+// Run each test file directly in its own Node process instead of `node --test`
+// multi-file IPC, which intermittently throws `#processRawBuffer`
+// ("Unable to deserialize cloned data") on Linux CI runners.
+for (const file of testFiles) {
+  console.log(`\n=== Running ${path.basename(file)} ===`);
+  const result = spawnSync(process.execPath, [file], {
+    stdio: 'inherit'
+  });
+
+  if (result.error) {
+    console.error(result.error);
+    exitCode = 1;
+    continue;
+  }
+
+  if (result.status !== 0) {
+    exitCode = result.status == null ? 1 : result.status;
+  }
 }
 
-process.exit(result.status == null ? 1 : result.status);
-
+process.exit(exitCode);
