@@ -82,3 +82,65 @@ jobs:
           path: ${{ matrix.artifact_pattern }}
           if-no-files-found: error
 
+  publish-installers:
+    name: Publish Installers to Production VM
+    needs: build-agent
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: staged-installers
+          merge-multiple: true
+
+      - name: Select latest installer per platform
+        run: |
+          mkdir -p upload
+          for pat in "Employee Activity Agent Setup *.exe" "*.dmg" "*.AppImage" "*.deb"; do
+            newest=$(find staged-installers -type f -name "$pat" | sort -V | tail -n1)
+            if [ -n "$newest" ] && [ -f "$newest" ]; then
+              cp -f "$newest" upload/
+            fi
+          done
+          ls -lh upload/
+
+      - name: Install sshpass
+        run: sudo apt-get update && sudo apt-get install -y sshpass
+
+      - name: Stage and publish installers to VM
+        run: |
+          set -euo pipefail
+          sshpass -p "${{ secrets.VM_PASSWORD }}" ssh -p "${{ secrets.VM_PORT }}" -o StrictHostKeyChecking=no \
+            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}" \
+            "rm -rf /var/tmp/NIYANTRAN/installers/.incoming && mkdir -p /var/tmp/NIYANTRAN/installers/.incoming"
+
+          sshpass -p "${{ secrets.VM_PASSWORD }}" scp -P "${{ secrets.VM_PORT }}" -o StrictHostKeyChecking=no \
+            upload/* "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}:/var/tmp/NIYANTRAN/installers/.incoming/"
+
+          sshpass -p "${{ secrets.VM_PASSWORD }}" ssh -p "${{ secrets.VM_PORT }}" -o StrictHostKeyChecking=no \
+            "${{ secrets.VM_USERNAME }}@${{ secrets.VM_IP }}" "bash -s" << 'EOF'
+            set -euo pipefail
+            shopt -s nullglob
+            DEST="/var/tmp/NIYANTRAN/installers"
+            for f in "$DEST/.incoming/"*; do
+              [ -f "$f" ] || continue
+              fname=$(basename "$f")
+              case "$fname" in
+                *.exe) ext="*.exe" ;;
+                *.dmg) ext="*.dmg" ;;
+                *.AppImage) ext="*.AppImage" ;;
+                *.deb) ext="*.deb" ;;
+                *) ext="" ;;
+              esac
+              chmod 644 "$f"
+              mv -f "$f" "$DEST/$fname"
+              if [ -n "$ext" ]; then
+                find "$DEST" -maxdepth 1 -type f -name "$ext" ! -name "$fname" -delete 2>/dev/null || true
+              fi
+            done
+            rm -rf "$DEST/.incoming"
+            ls -lh "$DEST"
+          EOF
+
+
