@@ -13,12 +13,18 @@ test('office classification requires a Windows Location fix', () => {
   assert.equal(geolocation.isNearOffice(28.6139, 77.209), false);
 });
 
-test('reports a Windows Location failure instead of pretending the location is valid', async () => {
+test('reports an OS Location failure instead of pretending the location is valid', async () => {
   const location = await geolocation.resolveLocation();
   if (location === null) {
-    // Windows Location unavailable on this machine: a specific, actionable
+    // Location unavailable on this machine: a specific, actionable
     // reason must be reported — never a fabricated/approximate fix.
-    assert.match(geolocation.getLocationFailure(), /Windows Location/i);
+    const expectedPattern =
+      process.platform === 'darwin'
+        ? /macOS Location Services/i
+        : process.platform === 'linux'
+          ? /Linux|geolocation/i
+          : /Windows Location/i;
+    assert.match(geolocation.getLocationFailure(), expectedPattern);
     return;
   }
   // Windows Location IS available: the fix must be a precise, in-range
