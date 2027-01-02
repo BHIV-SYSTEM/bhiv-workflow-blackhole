@@ -51,7 +51,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: employee-agent/package-lock.json
 
@@ -71,6 +71,7 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          USE_HARD_LINKS: false
         run: ${{ matrix.build_cmd }}
 
       - name: Upload installer artifacts

@@ -1,6 +1,34 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const Module = require('module');
+
+// Headless Linux CI runners have no X11 DISPLAY, so loading native uiohook-napi
+// prints "Couldn't find per display information" and aborts the test process.
+const electronStub = {
+  powerMonitor: { getSystemIdleTime: () => 0 }
+};
+const uiohookStub = {
+  uIOhook: {
+    on() {},
+    off() {},
+    start() {},
+    stop() {}
+  }
+};
+const activeAppWatcherStub = {
+  getCurrentApp: () => 'Desktop',
+  getCurrentTitle: () => ''
+};
+
+const originalLoad = Module._load;
+Module._load = function load(request, parent, isMain) {
+  if (request === 'electron') return electronStub;
+  if (request === 'uiohook-napi') return uiohookStub;
+  if (/activeAppWatcher$/.test(request)) return activeAppWatcherStub;
+  return originalLoad.apply(this, arguments);
+};
 const ActivityTracker = require('../src/managers/activityTracker');
+Module._load = originalLoad;
 
 function createMemoryStore(initial = {}) {
   const data = new Map(Object.entries(initial));
