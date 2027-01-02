@@ -214,7 +214,10 @@ function renderUpdateStatus(state) {
       return 'Verifying installer checksum (SHA-256)…';
     }
     if (updateUiState.statusPhase === 'installing') {
-      return '✅ Verified — installing update & restarting agent…';
+      return 'Opening verified installer…';
+    }
+    if (updateUiState.statusPhase === 'launched') {
+      return '✅ Verified installer opened — follow the installer window to finish updating.';
     }
     if (updateUiState.statusPhase === 'error' && updateUiState.lastError) {
       return `❌ ${updateUiState.lastError}`;
@@ -301,8 +304,10 @@ async function runAgentUpdate() {
     const result = await window.electronAPI.runAgentUpdate();
     if (result && result.success) {
       if (progress) {
-        progress.textContent = '✅ Installer verified — starting the update. The agent will restart…';
+        progress.textContent = '✅ Verified installer opened — follow the installer window to finish updating.';
       }
+      updateUiState.downloading = false;
+      buttons.forEach((button) => { button.disabled = false; });
     } else {
       if (progress) {
         progress.classList.add('error');

@@ -1,0 +1,83 @@
+name: Build V1 Employee Agent (Windows, macOS, Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'employee-agent/**'
+      - '.github/workflows/build-agent.yml'
+  pull_request:
+    paths:
+      - 'employee-agent/**'
+      - '.github/workflows/build-agent.yml'
+
+jobs:
+  build-agent:
+    name: Build (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: Windows
+            runner: windows-latest
+            build_cmd: npm run build:win
+            artifact_pattern: |
+              employee-agent/dist/*.exe
+              employee-agent/dist/*.blockmap
+          - os_label: macOS
+            runner: macos-latest
+            build_cmd: npm run build:mac
+            artifact_pattern: |
+              employee-agent/dist/*.dmg
+              employee-agent/dist/*.blockmap
+          - os_label: Linux
+            runner: ubuntu-latest
+            build_cmd: npm run build:linux
+            artifact_pattern: |
+              employee-agent/dist/*.AppImage
+              employee-agent/dist/*.deb
+
+    defaults:
+      run:
+        working-directory: employee-agent
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: employee-agent/package-lock.json
+
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxtst-dev libxkbcommon-dev libxt-dev rpm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run agent unit tests
+        run: npm test
+
+      - name: Build installer package
+        if: github.event_name != 'pull_request'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: ${{ matrix.build_cmd }}
+
+      - name: Upload installer artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: employee-agent-${{ matrix.os_label }}
+          path: ${{ matrix.artifact_pattern }}
+          if-no-files-found: error
+

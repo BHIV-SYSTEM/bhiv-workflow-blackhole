@@ -7,11 +7,19 @@ const Department = require("../models/Department")
 const Aim = require("../models/Aim")
 const Progress = require("../models/Progress")
 const DailyAttendance = require("../models/DailyAttendance")
+const Attendance = require("../models/Attendance")
 const TaskEvaluation = require("../models/TaskEvaluation")
 const auth = require("../middleware/auth")
 const { isFloorManagerOrAbove } = require("../utils/roles")
 const { branchFilter } = require("../middleware/branchMiddleware")
 const { formatEmployeeId } = require("../utils/employeeId")
+const {
+  getIstDayBounds,
+  eachIstDateKey,
+  getLocalDateKey,
+  formatDurationHM,
+  canonicalIdleByEmployeeDay,
+} = require("../utils/telemetryMetrics")
 const {
   COMPLETED_STATUSES,
   COMPLETED_MATCH,
@@ -477,56 +485,62 @@ router.get("/admin-report", auth, async (req, res) => {
     const { date, filter } = req.query;
     const branchQuery = getBranchQuery(req);
     
-    // Determine filter type (today, yesterday, weekly, lifetime)
-    const filterType = filter || (date ? 'today' : 'lifetime');
+    // Determine filter type (today, yesterday, weekly, monthly, lifetime, custom)
+    const filterType = filter || (date ? 'custom' : 'lifetime');
     
-    // Parse date or use today
-    let targetDate = new Date();
+    // Use IST day bounds (same as telemetryMetrics / ReportsGenerator) so UTC
+    // servers and IST clients never disagree on day boundaries.
+    const todayBounds = getIstDayBounds(new Date());
+    let targetDate = todayBounds.start;
     let dateRangeStart = null;
     let dateRangeEnd = null;
+    let targetDateKey = todayBounds.dateKey;
     
     if (filterType === 'today') {
-      targetDate = new Date();
-      targetDate.setHours(0, 0, 0, 0);
-      dateRangeStart = targetDate;
-      dateRangeEnd = new Date(targetDate);
-      dateRangeEnd.setDate(dateRangeEnd.getDate() + 1);
+      targetDate = todayBounds.start;
+      dateRangeStart = todayBounds.start;
+      dateRangeEnd = new Date(todayBounds.end.getTime() + 1);
+      targetDateKey = todayBounds.dateKey;
     } else if (filterType === 'yesterday') {
-      targetDate = new Date();
-      targetDate.setDate(targetDate.getDate() - 1);
-      targetDate.setHours(0, 0, 0, 0);
-      dateRangeStart = targetDate;
-      dateRangeEnd = new Date(targetDate);
-      dateRangeEnd.setDate(dateRangeEnd.getDate() + 1);
+      const yBounds = getIstDayBounds(new Date(Date.now() - 24 * 60 * 60 * 1000));
+      targetDate = yBounds.start;
+      dateRangeStart = yBounds.start;
+      dateRangeEnd = new Date(yBounds.end.getTime() + 1);
+      targetDateKey = yBounds.dateKey;
     } else if (filterType === 'weekly') {
-      targetDate = new Date();
-      targetDate.setHours(0, 0, 0, 0);
-      dateRangeStart = new Date(targetDate);
-      dateRangeStart.setDate(targetDate.getDate() - targetDate.getDay());
-      dateRangeEnd = new Date(dateRangeStart);
-      dateRangeEnd.setDate(dateRangeEnd.getDate() + 7);
+      const [y, m, d] = todayBounds.dateKey.split('-').map(Number);
+      const istMidday = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+      const dayOfWeek = istMidday.getUTCDay();
+      const weekStartMidday = new Date(istMidday.getTime() - dayOfWeek * 24 * 60 * 60 * 1000);
+      const weekStartBounds = getIstDayBounds(weekStartMidday);
+      const weekEndBounds = getIstDayBounds(new Date(weekStartMidday.getTime() + 6 * 24 * 60 * 60 * 1000));
+      targetDate = weekStartBounds.start;
+      dateRangeStart = weekStartBounds.start;
+      dateRangeEnd = new Date(weekEndBounds.end.getTime() + 1);
+      targetDateKey = weekStartBounds.dateKey;
     } else if (filterType === 'monthly') {
-      targetDate = new Date();
-      targetDate.setHours(0, 0, 0, 0);
-      dateRangeStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1);
-      dateRangeStart.setHours(0, 0, 0, 0);
-      dateRangeEnd = new Date(targetDate.getFullYear(), targetDate.getMonth() + 1, 1);
-      dateRangeEnd.setHours(0, 0, 0, 0);
-      // Set targetDate to start of month for consistency with other queries
-      targetDate = dateRangeStart;
+      const [y, m] = todayBounds.dateKey.split('-').map(Number);
+      const monthStartStr = `${y}-${String(m).padStart(2, '0')}-01`;
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const monthEndStr = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      const mStartBounds = getIstDayBounds(monthStartStr);
+      const mEndBounds = getIstDayBounds(monthEndStr);
+      targetDate = mStartBounds.start;
+      dateRangeStart = mStartBounds.start;
+      dateRangeEnd = new Date(mEndBounds.end.getTime() + 1);
+      targetDateKey = mStartBounds.dateKey;
     } else if (filterType === 'lifetime') {
-      // No date filter for lifetime
       dateRangeStart = null;
       dateRangeEnd = null;
     } else if (date) {
-      targetDate = new Date(date);
-      targetDate.setHours(0, 0, 0, 0);
-      dateRangeStart = targetDate;
-      dateRangeEnd = new Date(targetDate);
-      dateRangeEnd.setDate(dateRangeEnd.getDate() + 1);
+      const customBounds = getIstDayBounds(date);
+      targetDate = customBounds.start;
+      dateRangeStart = customBounds.start;
+      dateRangeEnd = new Date(customBounds.end.getTime() + 1);
+      targetDateKey = customBounds.dateKey;
     }
     
-    const nextDay = dateRangeEnd || new Date();
+    const nextDay = dateRangeEnd || new Date(todayBounds.end.getTime() + 1);
 
     // 1. Main Admin Dashboard Stats - FILTERED BY BRANCH
     // Optimized: parallel aggregate + counts (6 queries → 3 parallel)
@@ -666,47 +680,107 @@ router.get("/admin-report", auth, async (req, res) => {
         createdAt: progress.createdAt,
       }));
 
-    // 7. Users who Started Day with Work Hours - FILTERED BY BRANCH
+    // 7. Users who Started Day with Canonical Work Hours (unified with ReportsGenerator)
     const branchUserIds = userIdsList;
     
     let dailyAttendances;
+    let activeAttendances = [];
     if (dateRangeStart && dateRangeEnd) {
-      dailyAttendances = await DailyAttendance.find({
-      date: {
-          $gte: dateRangeStart,
-          $lt: dateRangeEnd,
-      },
-      startDayTime: { $exists: true },
-      user: { $in: branchUserIds }
-    })
-      .populate("user", "name email role department branch employeeId")
-      .sort({ startDayTime: 1 })
-      .lean(); // ✅ Added lean
+      [dailyAttendances, activeAttendances] = await Promise.all([
+        DailyAttendance.find({
+          date: {
+            $gte: dateRangeStart,
+            $lt: dateRangeEnd,
+          },
+          startDayTime: { $exists: true },
+          user: { $in: branchUserIds }
+        })
+          .populate("user", "name email role department branch employeeId")
+          .sort({ startDayTime: 1 })
+          .lean(),
+        Attendance.find({
+          date: {
+            $gte: dateRangeStart,
+            $lt: dateRangeEnd,
+          },
+          startDayTime: { $exists: true },
+          user: { $in: branchUserIds }
+        })
+          .populate("user", "name email role department branch employeeId")
+          .sort({ startDayTime: 1 })
+          .lean()
+      ]);
     } else {
       // Lifetime: get all attendances - FILTERED BY BRANCH
-      // ✅ CRITICAL FIX: Add limit to prevent loading thousands of records
       dailyAttendances = await DailyAttendance.find({
         startDayTime: { $exists: true },
         user: { $in: branchUserIds }
       })
         .populate("user", "name email role department branch employeeId")
-        .sort({ startDayTime: -1 }) // Sort descending to get most recent first
-        .limit(1000) // ✅ Limit to 1000 most recent records for lifetime view
-        .lean(); // ✅ Added lean
+        .sort({ startDayTime: -1 })
+        .limit(1000)
+        .lean();
+    }
+
+    // Merge Attendance records that haven't been synced into DailyAttendance yet
+    const mergedAttendances = [...dailyAttendances];
+    if (activeAttendances.length > 0) {
+      const seenEmpDay = new Set(
+        dailyAttendances
+          .filter((a) => a.user)
+          .map((a) => `${a.user._id.toString()}|${getLocalDateKey(a.date || a.startDayTime)}`)
+      );
+      for (const att of activeAttendances) {
+        if (!att.user) continue;
+        const key = `${att.user._id.toString()}|${getLocalDateKey(att.date || att.startDayTime)}`;
+        if (!seenEmpDay.has(key)) {
+          seenEmpDay.add(key);
+          mergedAttendances.push(att);
+        }
+      }
+      mergedAttendances.sort((a, b) => new Date(a.startDayTime) - new Date(b.startDayTime));
+    }
+
+    // Compute canonical telemetry metrics (activeSeconds, effectiveActiveSeconds, idleSeconds)
+    // using the exact same source of truth as ReportsGenerator / Team Excel Export.
+    let canonicalMap = new Map();
+    if (dateRangeStart && dateRangeEnd && branchUserIds.length > 0) {
+      try {
+        const inclusiveEnd = new Date(dateRangeEnd.getTime() - 1);
+        canonicalMap = await canonicalIdleByEmployeeDay(branchUserIds, dateRangeStart, inclusiveEnd);
+      } catch (err) {
+        console.warn("⚠️ Admin report canonical telemetry lookup failed:", err.message);
+      }
     }
 
     let usersWithStartDay;
     
     // For weekly, monthly, and lifetime, aggregate hours by user and include all users
     if (filterType === 'weekly' || filterType === 'monthly' || filterType === 'lifetime') {
-      // Get all active users first - FILTERED BY BRANCH (already filtered in users variable)
       const allUsers = users;
-      
       const userHoursMap = new Map();
+      const rangeDayKeys = (dateRangeStart && dateRangeEnd)
+        ? eachIstDateKey(dateRangeStart, new Date(dateRangeEnd.getTime() - 1))
+        : [];
       
       // Initialize all users with 0 hours
       allUsers.forEach((user) => {
         const userId = user._id.toString();
+        let canonicalActiveSec = 0;
+        let canonicalEffectiveSec = 0;
+        let canonicalIdleSec = 0;
+        if (rangeDayKeys.length > 0) {
+          for (const dk of rangeDayKeys) {
+            const c = canonicalMap.get(`${userId}|${dk}`);
+            if (c) {
+              const actSec = Number(c.activeSeconds || 0);
+              const countedIdle = Number(c.countedIdleSeconds || 0);
+              canonicalActiveSec += actSec;
+              canonicalEffectiveSec += Math.max(0, actSec - countedIdle);
+              canonicalIdleSec += Number(c.idleSeconds || 0);
+            }
+          }
+        }
         userHoursMap.set(userId, {
           userId: user._id,
           employeeId: user.employeeId || formatEmployeeId(user.email),
@@ -714,48 +788,74 @@ router.get("/admin-report", auth, async (req, res) => {
           userEmail: user.email,
           userRole: user.role,
           department: user.department?.name || "No Department",
-          totalHoursWorked: 0,
+          totalHoursWorked: Math.round((canonicalActiveSec / 3600) * 100) / 100,
+          activeSeconds: canonicalActiveSec,
+          activeHoursFormatted: formatDurationHM(canonicalActiveSec),
+          effectiveActiveSeconds: canonicalEffectiveSec,
+          effectiveActiveHoursFormatted: formatDurationHM(canonicalEffectiveSec),
+          idleSeconds: canonicalIdleSec,
+          idleTimeFormatted: formatDurationHM(canonicalIdleSec),
         });
       });
       
-      // Add hours from attendances
-      dailyAttendances.forEach((attendance) => {
-        if (!attendance.user) return;
-
-        const userId = attendance.user._id.toString();
-        
-        if (userHoursMap.has(userId)) {
-          const userData = userHoursMap.get(userId);
-          userData.totalHoursWorked += attendance.totalHoursWorked || 0;
-        }
-      });
+      // For lifetime (no bounded range), sum stored DailyAttendance hours as before
+      if (filterType === 'lifetime') {
+        mergedAttendances.forEach((attendance) => {
+          if (!attendance.user) return;
+          const userId = attendance.user._id.toString();
+          if (userHoursMap.has(userId)) {
+            const userData = userHoursMap.get(userId);
+            userData.totalHoursWorked += attendance.totalHoursWorked || 0;
+            userData.activeSeconds = Math.round(userData.totalHoursWorked * 3600);
+            userData.activeHoursFormatted = formatDurationHM(userData.activeSeconds);
+            userData.effectiveActiveSeconds = userData.activeSeconds;
+            userData.effectiveActiveHoursFormatted = userData.activeHoursFormatted;
+          }
+        });
+      }
 
       usersWithStartDay = Array.from(userHoursMap.values());
     } else {
-      // Today or Yesterday: individual records
-      usersWithStartDay = dailyAttendances
-        .filter((attendance) => attendance.user) // skip records with missing user
-        .map((attendance) => ({
-          userId: attendance.user._id,
-          employeeId: attendance.user.employeeId || formatEmployeeId(attendance.user.email),
-          userName: attendance.user.name,
-          userEmail: attendance.user.email,
-          userRole: attendance.user.role,
-          department: attendance.user.department?.name || "No Department",
-          startDayTime: attendance.startDayTime,
-          endDayTime: attendance.endDayTime || null,
-          totalHoursWorked: attendance.totalHoursWorked || 0,
-          regularHours: attendance.regularHours || 0,
-          overtimeHours: attendance.overtimeHours || 0,
-          status: attendance.status,
-          workLocationType: attendance.workLocationType || "Office",
-        }));
+      // Today, Yesterday, or Custom single day: canonical active hours per user
+      usersWithStartDay = mergedAttendances
+        .filter((attendance) => attendance.user)
+        .map((attendance) => {
+          const uid = attendance.user._id.toString();
+          const recKey = getLocalDateKey(attendance.date || attendance.startDayTime) || targetDateKey;
+          const canonical = canonicalMap.get(`${uid}|${recKey}`);
+          const canonicalActiveSec = canonical ? Number(canonical.activeSeconds || 0) : 0;
+          const countedIdleSec = canonical ? Number(canonical.countedIdleSeconds || 0) : 0;
+          const canonicalEffectiveSec = Math.max(0, canonicalActiveSec - countedIdleSec);
+          const canonicalIdleSec = canonical ? Number(canonical.idleSeconds || 0) : 0;
+
+          return {
+            userId: attendance.user._id,
+            employeeId: attendance.user.employeeId || formatEmployeeId(attendance.user.email),
+            userName: attendance.user.name,
+            userEmail: attendance.user.email,
+            userRole: attendance.user.role,
+            department: attendance.user.department?.name || "No Department",
+            startDayTime: attendance.startDayTime,
+            endDayTime: attendance.endDayTime || null,
+            totalHoursWorked: Math.round((canonicalActiveSec / 3600) * 100) / 100,
+            activeSeconds: canonicalActiveSec,
+            activeHoursFormatted: formatDurationHM(canonicalActiveSec),
+            effectiveActiveSeconds: canonicalEffectiveSec,
+            effectiveActiveHoursFormatted: formatDurationHM(canonicalEffectiveSec),
+            idleSeconds: canonicalIdleSec,
+            idleTimeFormatted: formatDurationHM(canonicalIdleSec),
+            regularHours: attendance.regularHours || 0,
+            overtimeHours: attendance.overtimeHours || 0,
+            status: attendance.status,
+            workLocationType: attendance.workLocationType || "Office",
+          };
+        });
     }
 
     const usersWithStartDayCount = usersWithStartDay.length;
 
     res.json({
-      date: targetDate.toISOString().split("T")[0],
+      date: targetDateKey,
       dashboardStats: {
         totalTasks,
         completedTasks,

@@ -582,13 +582,14 @@ router.post('/heartbeat', auth, async (req, res) => {
     const User = require('../models/User');
     const { evaluateAgentVersion } = require('../utils/agentRelease');
     const version = (req.body && req.body.version) ? String(req.body.version) : null;
+    const platform = (req.body && req.body.platform) ? String(req.body.platform) : 'win32';
     const update = { agentInstalled: true, agentLastSeen: new Date() };
     if (version) update.agentVersion = version;
     await User.findByIdAndUpdate(req.user.id, { $set: update });
 
     let release = null;
     try {
-      release = await evaluateAgentVersion(version);
+      release = await evaluateAgentVersion(version, platform);
     } catch (error) {
       console.warn('[agent-heartbeat] release evaluation skipped:', error.message);
     }

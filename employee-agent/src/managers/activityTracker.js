@@ -459,19 +459,20 @@ class ActivityTracker {
    * the 5s telemetry tick is never delayed. Only one child at a time.
    */
   maybeScanAiProcesses(now = Date.now()) {
-    if (process.platform !== 'win32') return;
     if (this._aiScanRunning) return;
     if (now - this._lastAiScanAt < AI_PROCESS_SCAN_INTERVAL_MS) return;
     this._lastAiScanAt = now;
     this._aiScanRunning = true;
 
     try {
-      const child = spawn('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy', 'Bypass',
-        '-Command',
-        `Get-Process -Name ${AI_PROCESS_NAMES.join(',')} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name`
-      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = process.platform === 'win32'
+        ? spawn('powershell.exe', [
+          '-NoProfile',
+          '-ExecutionPolicy', 'Bypass',
+          '-Command',
+          `Get-Process -Name ${AI_PROCESS_NAMES.join(',')} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name`
+        ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+        : spawn('ps', ['-eo', 'comm='], { stdio: ['ignore', 'pipe', 'ignore'] });
 
       let out = '';
       child.stdout.on('data', (chunk) => { out += chunk.toString(); });
@@ -479,8 +480,8 @@ class ActivityTracker {
       child.on('close', () => {
         const found = out
           .split(/[\r\n,]+/)
-          .map((name) => name.trim().toLowerCase())
-          .filter((name) => name && AI_PROCESS_NAMES.includes(name));
+          .map((line) => line.trim().split('/').pop().toLowerCase())
+          .filter((name) => name && AI_PROCESS_NAMES.some((ai) => name === ai || name.startsWith(`${ai} `) || name === `${ai}.app`));
         this._aiProcessesRunning = found.length > 0;
         this._aiScanRunning = false;
       });

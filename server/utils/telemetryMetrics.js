@@ -400,6 +400,7 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
   let nonBgTelemetrySec = 0;
   let nonBgWeightedSum = 0;
   let desktopSampleCount = 0;
+  let activeInputSampleCount = 0;
   const allIdleIntervals = [];
   const nonBgIdleIntervals = [];
   let allIdleUntimedSec = 0;
@@ -435,6 +436,9 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
     if (ev.isDesktopSample) {
       desktopSampleCount++;
     }
+    if (ev.hasInput || ev.aiEngaged) {
+      activeInputSampleCount++;
+    }
     if (!ev.isBgBrowserPoll) {
       nonBgTelemetrySec += ev.sampleSec;
       nonBgWeightedSum += ev.qualityScore * ev.sampleSec;
@@ -457,13 +461,13 @@ function summarizeActivitiesWithSession(activities = [], sessionInfo = null, eva
   const sessionSec = Number(sessionInfo?.sessionSeconds || 0);
 
   // ── Agent-presence gate ────────────────────────────────────────────────
-  // Active hours may only accrue when the desktop monitoring agent actually
-  // produced samples for this employee-day, or when the day was started from
-  // a mobile device (where the browser feed is the monitoring channel).
-  // Employees whose agent never ran always show 0 active hours — browser
-  // portal rows and session wall-time alone can no longer create active time.
+  // Active hours accrue when the desktop monitoring agent produced samples,
+  // when the day was started from a mobile device, OR when verified active
+  // user input (keystrokes/mouse/AI engagement) was recorded (e.g., browser
+  // feed on macOS/Linux). Empty 0-input browser polls and bare session
+  // wall-time alone still cannot create phantom active hours.
   const isMobileDay = String(sessionInfo?.deviceType || '').toLowerCase() === 'mobile';
-  const agentVerified = isMobileDay || desktopSampleCount > 0;
+  const agentVerified = isMobileDay || desktopSampleCount > 0 || activeInputSampleCount > 0;
 
   const rawActiveSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
   const activeSeconds = agentVerified ? rawActiveSeconds : 0;
@@ -1078,6 +1082,9 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
             }
           ]
         };
+        const aiEngagedExpr = {
+          $in: [{ $ifNull: ['$aiEngaged', false] }, [true, 1, 'true', '1', 'yes']]
+        };
         const isCandidateIdleExpr = idlePolicy.enabled
           ? {
               $and: [
@@ -1118,6 +1125,9 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
                   },
                   desktopSampleCount: {
                     $sum: { $cond: [isDesktopSampleExpr, 1, 0] }
+                  },
+                  activeInputSampleCount: {
+                    $sum: { $cond: [{ $or: [hasInputExpr, aiEngagedExpr] }, 1, 0] }
                   },
                   totalTelemetrySec: { $sum: sampleSecExpr },
                   nonBgTelemetrySec: {
@@ -1163,6 +1173,7 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
           if (result.has(`${empKey}|${dayKey}`)) continue;
 
           const desktopSampleCount = Number(row.desktopSampleCount || 0);
+          const activeInputSampleCount = Number(row.activeInputSampleCount || 0);
           const totalTelemetrySec = Number(row.totalTelemetrySec || 0);
           const nonBgTelemetrySec = Number(row.nonBgTelemetrySec || 0);
           const useNonBg = desktopSampleCount > 0 && nonBgTelemetrySec > 0;
@@ -1196,7 +1207,7 @@ async function canonicalIdleByEmployeeDay(employeeIds, start, end, options = {})
           const sessionInfo = sessionsMap.get(`${empKey}_${dayKey}`) || null;
           const sessionSec = Number(sessionInfo?.sessionSeconds || 0);
           const isMobileDay = String(sessionInfo?.deviceType || '').toLowerCase() === 'mobile';
-          const agentVerified = isMobileDay || desktopSampleCount > 0;
+          const agentVerified = isMobileDay || desktopSampleCount > 0 || activeInputSampleCount > 0;
           const rawActiveSeconds = sessionSec > 0 ? sessionSec : telemetryActiveSeconds;
           const activeSeconds = agentVerified ? rawActiveSeconds : 0;
           const countedIdleSeconds = Math.max(0, totalIdleSeconds - IDLE_GRACE_SECONDS);

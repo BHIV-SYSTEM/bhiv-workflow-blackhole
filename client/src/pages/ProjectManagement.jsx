@@ -17,6 +17,10 @@ import {
   AlertCircle,
   Search,
   Filter,
+  Layers,
+  UserCheck,
+  Wrench,
+  X,
 } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card"
 import { Button } from "../components/ui/button"
@@ -52,20 +56,21 @@ import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar"
 import { Checkbox } from "../components/ui/checkbox"
 import { ScrollArea } from "../components/ui/scroll-area"
 import HackaverseProjectsPanel from "../components/HackaverseProjectsPanel"
+import { STANDARD_TASK_PRODUCTS } from "../lib/taskProducts"
 
 const statusOptions = [
-  { value: "Planning", label: "Planning", color: "bg-gray-100 text-gray-700" },
-  { value: "In Progress", label: "In Progress", color: "bg-blue-100 text-blue-700" },
-  { value: "On Hold", label: "On Hold", color: "bg-yellow-100 text-yellow-700" },
-  { value: "Completed", label: "Completed", color: "bg-green-100 text-green-700" },
-  { value: "Cancelled", label: "Cancelled", color: "bg-red-100 text-red-700" },
+  { value: "Planning", label: "Planning", color: "bg-muted text-muted-foreground border border-border" },
+  { value: "In Progress", label: "In Progress", color: "bg-sky-500/15 text-sky-400 border border-sky-500/30" },
+  { value: "On Hold", label: "On Hold", color: "bg-amber-500/15 text-amber-400 border border-amber-500/30" },
+  { value: "Completed", label: "Completed", color: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" },
+  { value: "Cancelled", label: "Cancelled", color: "bg-rose-500/15 text-rose-400 border border-rose-500/30" },
 ]
 
 const priorityOptions = [
-  { value: "Low", label: "Low", color: "bg-gray-100 text-gray-700" },
-  { value: "Medium", label: "Medium", color: "bg-blue-100 text-blue-700" },
-  { value: "High", label: "High", color: "bg-orange-100 text-orange-700" },
-  { value: "Critical", label: "Critical", color: "bg-red-100 text-red-700" },
+  { value: "Low", label: "Low", color: "bg-muted text-muted-foreground border border-border" },
+  { value: "Medium", label: "Medium", color: "bg-sky-500/15 text-sky-400 border border-sky-500/30" },
+  { value: "High", label: "High", color: "bg-amber-500/15 text-amber-400 border border-amber-500/30" },
+  { value: "Critical", label: "Critical", color: "bg-rose-500/15 text-rose-400 border border-rose-500/30" },
 ]
 
 export default function ProjectManagement() {
@@ -74,11 +79,13 @@ export default function ProjectManagement() {
   const [projects, setProjects] = useState([])
   const [departments, setDepartments] = useState([])
   const [users, setUsers] = useState([])
+  const [hackaverseProducts, setHackaverseProducts] = useState([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [filterDepartment, setFilterDepartment] = useState("all")
   const [filterStatus, setFilterStatus] = useState("all")
+  const [filterProduct, setFilterProduct] = useState("all")
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
@@ -86,6 +93,7 @@ export default function ProjectManagement() {
     name: "",
     description: "",
     department: "",
+    product_key: "",
     lead: "",
     teamMembers: [],
     status: "Planning",
@@ -184,6 +192,7 @@ export default function ProjectManagement() {
       name: "",
       description: "",
       department: "",
+      product_key: "",
       lead: "",
       teamMembers: [],
       status: "Planning",
@@ -239,6 +248,7 @@ export default function ProjectManagement() {
       name: project.name || "",
       description: project.description || "",
       department: toId(project.department),
+      product_key: project.product_key || "",
       lead: toId(project.lead),
       teamMembers: Array.from(new Set((project.teamMembers || []).map(toId).filter(Boolean))),
       status: project.status || "Planning",
@@ -282,6 +292,7 @@ export default function ProjectManagement() {
         ...formData,
         name: formData.name.trim(),
         department: toId(formData.department),
+        product_key: formData.product_key && formData.product_key !== "none" ? formData.product_key : null,
         lead: formData.lead === "none" ? null : toId(formData.lead) || null,
         teamMembers: normalizedTeam,
         startDate: formData.startDate || undefined,
@@ -347,12 +358,42 @@ export default function ProjectManagement() {
   const filteredProjects = (projects || []).filter((project) => {
     const matchesSearch =
       project.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      project.description?.toLowerCase().includes(searchTerm.toLowerCase())
+      project.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      project.product_key?.toLowerCase().includes(searchTerm.toLowerCase())
     const matchesDepartment =
       filterDepartment === "all" || project.department?._id === filterDepartment
     const matchesStatus = filterStatus === "all" || project.status === filterStatus
-    return matchesSearch && matchesDepartment && matchesStatus
+    const matchesProduct =
+      filterProduct === "all" ||
+      (filterProduct === "unlinked"
+        ? !project.product_key
+        : project.product_key === filterProduct)
+    return matchesSearch && matchesDepartment && matchesStatus && matchesProduct
   })
+
+  const projectStats = {
+    total: (projects || []).length,
+    inProgress: (projects || []).filter((p) => p.status === "In Progress").length,
+    completed: (projects || []).filter((p) => p.status === "Completed").length,
+    linked: (projects || []).filter((p) => Boolean(p.product_key)).length,
+  }
+
+  const productOptions = (() => {
+    const byKey = new Map()
+    for (const p of hackaverseProducts || []) {
+      const k = String(p?.key || "").trim().toLowerCase()
+      if (k) byKey.set(k, p)
+    }
+    for (const std of STANDARD_TASK_PRODUCTS) {
+      const k = String(std.id || "").trim().toLowerCase()
+      if (k && !byKey.has(k)) {
+        byKey.set(k, { key: k, name: std.name, product_owner: null, build_owner: null })
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => String(a.name).localeCompare(String(b.name)))
+  })()
+
+  const productByKey = new Map(productOptions.map((p) => [p.key, p]))
 
   // Get status badge style
   const getStatusBadge = (status) => {
@@ -374,38 +415,102 @@ export default function ProjectManagement() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/25 text-primary text-xs font-medium">
+            <Layers className="h-3.5 w-3.5" />
+            <span>Niyantran × HackaVerse</span>
+          </div>
           <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
             <FolderKanban className="h-8 w-8 text-primary" />
             Project Management
           </h1>
-          <p className="text-muted-foreground mt-1">
-            Create and manage department-wise projects
+          <p className="text-muted-foreground text-sm sm:text-base">
+            Create department builds, link them to HackaVerse products, and track Product &amp; Build Owners
           </p>
         </div>
-        <Button onClick={handleCreate} className="gap-2">
+        <Button onClick={handleCreate} className="gap-2 shadow-sm shrink-0">
           <Plus className="h-4 w-4" />
           Create Project
         </Button>
       </div>
 
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="border-border/70 bg-card/80">
+          <CardContent className="p-4 flex items-center justify-between">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-muted-foreground">Total Projects</p>
+              <p className="text-2xl font-bold mt-1 tabular-nums">{projectStats.total}</p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-primary/15 border border-primary/25 flex items-center justify-center text-primary">
+              <FolderKanban className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-border/70 bg-card/80">
+          <CardContent className="p-4 flex items-center justify-between">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-muted-foreground">In Progress</p>
+              <p className="text-2xl font-bold text-sky-400 mt-1 tabular-nums">{projectStats.inProgress}</p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400">
+              <Clock className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-border/70 bg-card/80">
+          <CardContent className="p-4 flex items-center justify-between">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-muted-foreground">Completed</p>
+              <p className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">{projectStats.completed}</p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-border/70 bg-card/80">
+          <CardContent className="p-4 flex items-center justify-between">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-muted-foreground">Linked to Products</p>
+              <p className="text-2xl font-bold text-primary mt-1 tabular-nums">
+                {projectStats.linked}
+                <span className="text-sm font-normal text-muted-foreground">/{projectStats.total}</span>
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-violet-500/15 border border-violet-500/25 flex items-center justify-center text-violet-400">
+              <Layers className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
       {/* Filters */}
-      <Card>
-        <CardContent className="pt-6">
-          <div className="flex flex-col sm:flex-row gap-4">
+      <Card className="border-border/70 bg-card/80">
+        <CardContent className="p-4">
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center">
             <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
               <Input
-                placeholder="Search projects..."
+                placeholder="Search projects or product keys..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-9"
+                className="pl-9 pr-8"
               />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
             <Select value={filterDepartment} onValueChange={setFilterDepartment}>
-              <SelectTrigger className="w-full sm:w-[200px]">
-                <Building2 className="h-4 w-4 mr-2" />
+              <SelectTrigger className="w-full lg:w-[190px]">
+                <Building2 className="h-4 w-4 mr-2 shrink-0" />
                 <SelectValue placeholder="Department" />
               </SelectTrigger>
               <SelectContent>
@@ -417,9 +522,24 @@ export default function ProjectManagement() {
                 ))}
               </SelectContent>
             </Select>
+            <Select value={filterProduct} onValueChange={setFilterProduct}>
+              <SelectTrigger className="w-full lg:w-[200px]">
+                <Layers className="h-4 w-4 mr-2 shrink-0" />
+                <SelectValue placeholder="Product" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Products</SelectItem>
+                <SelectItem value="unlinked">Unlinked Projects</SelectItem>
+                {productOptions.map((prod) => (
+                  <SelectItem key={prod.key} value={prod.key}>
+                    {prod.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select value={filterStatus} onValueChange={setFilterStatus}>
-              <SelectTrigger className="w-full sm:w-[180px]">
-                <Filter className="h-4 w-4 mr-2" />
+              <SelectTrigger className="w-full lg:w-[165px]">
+                <Filter className="h-4 w-4 mr-2 shrink-0" />
                 <SelectValue placeholder="Status" />
               </SelectTrigger>
               <SelectContent>
@@ -431,6 +551,22 @@ export default function ProjectManagement() {
                 ))}
               </SelectContent>
             </Select>
+            {(searchTerm || filterDepartment !== "all" || filterStatus !== "all" || filterProduct !== "all") && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSearchTerm("")
+                  setFilterDepartment("all")
+                  setFilterStatus("all")
+                  setFilterProduct("all")
+                }}
+                className="text-primary shrink-0"
+              >
+                Reset
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -457,7 +593,7 @@ export default function ProjectManagement() {
           {filteredProjects.map((project) => (
             <Card
               key={project._id}
-              className="hover:shadow-lg transition-all duration-200 cursor-pointer group"
+              className="border-border/70 bg-card/80 hover:border-primary/50 hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 cursor-pointer group flex flex-col"
               onClick={() => handleProjectClick(project)}
             >
               <CardHeader className="pb-3">
@@ -540,7 +676,35 @@ export default function ProjectManagement() {
                   <Badge className={getPriorityBadge(project.priority)}>
                     {project.priority}
                   </Badge>
+                  {project.product_key && (
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {productByKey.get(project.product_key)?.name || project.product_key}
+                    </Badge>
+                  )}
                 </div>
+
+                {project.product_key && productByKey.get(project.product_key) && (
+                  <div className="text-xs text-muted-foreground space-y-1.5 rounded-lg bg-muted/35 border border-border/50 px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <UserCheck className="h-3.5 w-3.5 text-primary/80" />
+                        Product Owner
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {productByKey.get(project.product_key).product_owner || "Unassigned"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Wrench className="h-3.5 w-3.5 text-sky-400/80" />
+                        Build Owner
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {productByKey.get(project.product_key).build_owner || "Unassigned"}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Project Lead */}
                 {project.lead && (
@@ -613,8 +777,11 @@ export default function ProjectManagement() {
         </div>
       )}
 
-      {/* HackaVerse internal project register (read-only bridge) */}
-      <HackaverseProjectsPanel />
+      {/* HackaVerse internal project register & product owners (read-only bridge) */}
+      <HackaverseProjectsPanel
+        niyantranProjects={projects}
+        onProductsLoaded={setHackaverseProducts}
+      />
 
       {/* Create/Edit Dialog */}
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
@@ -663,6 +830,29 @@ export default function ProjectManagement() {
                     {(departments || []).map((dept) => (
                       <SelectItem key={dept._id} value={dept._id}>
                         {dept.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <Label htmlFor="product_key">HackaVerse Product</Label>
+                <Select
+                  value={formData.product_key || "none"}
+                  onValueChange={(value) =>
+                    setFormData({ ...formData, product_key: value === "none" ? "" : value })
+                  }
+                >
+                  <SelectTrigger id="product_key">
+                    <SelectValue placeholder="Link to a HackaVerse product (optional)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No linked product</SelectItem>
+                    {productOptions.map((prod) => (
+                      <SelectItem key={prod.key} value={prod.key}>
+                        {prod.name} ({prod.key})
+                        {prod.product_owner ? ` — PO: ${prod.product_owner}` : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>

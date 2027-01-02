@@ -71,6 +71,14 @@ const ProjectSchema = new mongoose.Schema({
     default: "blackhole_mumbai",
     index: true,
   },
+  // Optional link to a HackaVerse ecosystem product key (e.g. "niyantran", "setu")
+  product_key: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    default: null,
+    index: true,
+  },
   // Created by (admin)
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,

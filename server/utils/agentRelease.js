@@ -21,13 +21,69 @@ const AgentReleasePolicy = require('../models/AgentReleasePolicy');
 // version. Kept in sync with employee-agent/package.json.
 const INSTALLER_FILE_NAME = 'Employee Activity Agent Setup 1.3.5.exe';
 
-// Version embedded in an artifact name: "Employee Activity Agent Setup 1.2.3.exe"
-// -> "1.2.3". The served artifact is the source of truth for the advertised
-// version so the web UI can never offer an update we cannot actually deliver
-// (e.g. package.json ahead of the newest exe in dist).
-function versionFromFileName(name) {
-  const match = /Setup\s+(\d+(?:\.\d+)*(?:[-+][\w.-]+)?)\.exe$/i.exec(name || '');
-  return match ? match[1] : null;
+function normalizePlatform(rawPlatform) {
+  const value = String(rawPlatform || '').trim().toLowerCase();
+  if (value === 'darwin' || value === 'mac' || value === 'macos') return 'darwin';
+  if (value === 'linux') return 'linux';
+  return 'win32';
+}
+
+function normalizeFormat(platform, rawFormat) {
+  const value = String(rawFormat || '').trim().toLowerCase();
+  if (platform === 'darwin') return 'dmg';
+  if (platform === 'linux') {
+    if (value === 'deb') return 'deb';
+    if (value === 'appimage') return 'appimage';
+    return null;
+  }
+  return 'exe';
+}
+
+function platformLabel(platform, format = null) {
+  if (platform === 'darwin') return 'darwin-universal';
+  if (platform === 'linux') return format === 'deb' ? 'linux-deb' : 'linux-x64';
+  return 'win32-x64';
+}
+
+function artifactFormatFromName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.exe')) return 'exe';
+  if (lower.endsWith('.dmg')) return 'dmg';
+  if (lower.endsWith('.appimage')) return 'appimage';
+  if (lower.endsWith('.deb')) return 'deb';
+  return null;
+}
+
+// Version embedded in an artifact name:
+//  - "Employee Activity Agent Setup 1.2.3.exe" -> "1.2.3"
+//  - "Employee Activity Agent-1.2.3-universal.dmg" -> "1.2.3"
+//  - "Employee Activity Agent-1.2.3.AppImage" -> "1.2.3"
+//  - "employee-activity-agent_1.2.3_amd64.deb" -> "1.2.3"
+function versionFromFileName(name, expectedPlatform = null, expectedFormat = null) {
+  const fmt = artifactFormatFromName(name);
+  if (!fmt) return null;
+  if (expectedPlatform === 'win32' && fmt !== 'exe') return null;
+  if (expectedPlatform === 'darwin' && fmt !== 'dmg') return null;
+  if (expectedPlatform === 'linux' && fmt !== 'appimage' && fmt !== 'deb') return null;
+  if (expectedFormat && fmt !== expectedFormat) return null;
+
+  if (fmt === 'exe') {
+    const match = /Setup\s+(\d+(?:\.\d+)*(?:[-+][\w.-]+)?)\.exe$/i.exec(name || '');
+    return match ? match[1] : null;
+  }
+  if (fmt === 'dmg') {
+    const match = /(?:Setup\s+|-)(\d+(?:\.\d+)*)(?:-[\w.]+)?\.dmg$/i.exec(name || '');
+    return match ? match[1] : null;
+  }
+  if (fmt === 'appimage') {
+    const match = /[-_](\d+(?:\.\d+)*)(?:-[\w.]+)?\.AppImage$/i.exec(name || '');
+    return match ? match[1] : null;
+  }
+  if (fmt === 'deb') {
+    const match = /[_-](\d+(?:\.\d+)*)(?:[_-][\w.]+)?\.deb$/i.exec(name || '');
+    return match ? match[1] : null;
+  }
+  return null;
 }
 
 // Numeric segment comparison (1.10.0 > 1.9.0), non-numeric segments compared
@@ -73,14 +129,19 @@ function getAgentVersion() {
 //  docker-compose.production.template.yml → backend.volumes.)
 const DEFAULT_INSTALLER_PATH = path.resolve(__dirname, '../../employee-agent/dist', INSTALLER_FILE_NAME);
 
-// Newest versioned Setup exe inside a directory (null when none exist).
-function newestInstallerIn(dir) {
+// Newest versioned installer inside a directory for the target platform/format (null when none exist).
+function newestInstallerIn(dir, platform = 'win32', format = null) {
   try {
     const candidates = fs.readdirSync(dir)
-      .map((name) => ({ name, full: path.join(dir, name), version: versionFromFileName(name) }))
+      .map((name) => ({
+        name,
+        full: path.join(dir, name),
+        version: versionFromFileName(name, platform, format),
+        fmt: artifactFormatFromName(name)
+      }))
       .filter((candidate) => candidate.version);
     if (candidates.length) {
-      candidates.sort((a, b) => compareVersions(b.version, a.version) || b.name.localeCompare(a.name));
+      candidates.sort((a, b) => compareVersions(b.version, a.version) || (a.fmt === 'appimage' ? -1 : 1) || b.name.localeCompare(a.name));
       return candidates[0].full;
     }
   } catch {
@@ -90,47 +151,59 @@ function newestInstallerIn(dir) {
 }
 
 /**
- * Resolve the installer file location.
+ * Resolve the installer file location for a given platform (`win32`, `darwin`, `linux`).
  * Priority:
- *   1. AGENT_INSTALLER_PATH pointing at an existing file (legacy behaviour),
+ *   1. AGENT_INSTALLER_PATH pointing at an existing matching file (legacy win32 behaviour),
  *   2. AGENT_INSTALLER_PATH pointing at a directory (or a stale file path —
- *      its parent directory is scanned, so a version bump never breaks
- *      downloads while the compose file still names the old file),
- *   3. newest versioned Setup exe in employee-agent/dist,
+ *      its parent directory is scanned),
+ *   3. newest versioned installer in employee-agent/dist for that platform,
  *   4. repo-relative fallback used for local-dev diagnostics.
  */
-function resolveInstallerPath() {
+function resolveInstallerPath(rawPlatform = 'win32', rawFormat = null) {
+  const platform = normalizePlatform(rawPlatform);
+  const format = normalizeFormat(platform, rawFormat);
   const fromEnv = (process.env.AGENT_INSTALLER_PATH || '').trim();
   if (fromEnv) {
     const resolved = path.isAbsolute(fromEnv) ? fromEnv : path.resolve(process.cwd(), fromEnv);
     try {
       const stats = fs.statSync(resolved);
-      if (stats.isFile()) return resolved;
+      if (stats.isFile()) {
+        if (versionFromFileName(path.basename(resolved), platform, format)) return resolved;
+        const sibling = newestInstallerIn(path.dirname(resolved), platform, format);
+        if (sibling) return sibling;
+        if (platform === 'win32') return resolved;
+      }
       if (stats.isDirectory()) {
-        return newestInstallerIn(resolved) || resolved;
+        return newestInstallerIn(resolved, platform, format) || path.join(resolved, `__missing_${platform}__`);
       }
     } catch {
-      // Not present: scan the parent directory for a newer versioned exe so a
+      // Not present: scan the parent directory for a newer versioned artifact so a
       // stale filename in AGENT_INSTALLER_PATH cannot 404 the download.
-      const found = newestInstallerIn(path.dirname(resolved));
+      const found = newestInstallerIn(path.dirname(resolved), platform, format);
       if (found) return found;
     }
-    return resolved;
+    if (platform === 'win32') return resolved;
   }
-  const found = newestInstallerIn(path.dirname(DEFAULT_INSTALLER_PATH));
-  return found || DEFAULT_INSTALLER_PATH;
+  const distDir = path.dirname(DEFAULT_INSTALLER_PATH);
+  const found = newestInstallerIn(distDir, platform, format);
+  if (found) return found;
+  return platform === 'win32'
+    ? DEFAULT_INSTALLER_PATH
+    : path.join(distDir, `__missing_${platform}${format ? `_${format}` : ''}__`);
 }
 
-// The exe is ~77 MB; hashing it on every /info poll would waste seconds of CPU
+// The installer is ~77 MB+; hashing it on every /info poll would waste seconds of CPU
 // per request. Cache the metadata keyed by resolved path + size + mtime.
 const metaCache = new Map();
 
-function getInstallerMeta() {
-  const installerPath = resolveInstallerPath();
+function getInstallerMeta(rawPlatform = 'win32', rawFormat = null) {
+  const platform = normalizePlatform(rawPlatform);
+  const format = normalizeFormat(platform, rawFormat);
+  const installerPath = resolveInstallerPath(platform, format);
   try {
     const stats = fs.statSync(installerPath);
     if (!stats.isFile()) {
-      return { available: false, version: getAgentVersion(), platform: 'win32-x64', installerPath };
+      return { available: false, version: getAgentVersion(), platform: platformLabel(platform, format), installerPath };
     }
     const cacheKey = `${stats.size}:${stats.mtimeMs}`;
     const cached = metaCache.get(installerPath);
@@ -142,23 +215,44 @@ function getInstallerMeta() {
       .digest('hex')
       .toUpperCase();
     const fileName = path.basename(installerPath);
+    const fmt = artifactFormatFromName(fileName) || format || 'exe';
     const meta = {
       available: true,
       fileName,
-      format: 'exe',
+      format: fmt,
       fileSize: stats.size,
       sizeBytes: stats.size,
       sha256,
-      version: versionFromFileName(fileName) || getAgentVersion(),
-      platform: 'win32-x64',
+      version: versionFromFileName(fileName, platform, fmt) || getAgentVersion(),
+      platform: platformLabel(platform, fmt),
       lastModified: stats.mtime.toISOString(),
-      supportsSilentInstall: true,
+      supportsSilentInstall: platform === 'win32',
     };
     metaCache.set(installerPath, { key: cacheKey, meta });
     return { ...meta, installerPath };
   } catch {
-    return { available: false, version: getAgentVersion(), platform: 'win32-x64', installerPath };
+    return { available: false, version: getAgentVersion(), platform: platformLabel(platform, format), installerPath };
   }
+}
+
+function getAvailablePlatforms() {
+  const check = (plat, fmt = null) => {
+    const p = resolveInstallerPath(plat, fmt);
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  return {
+    win32: check('win32'),
+    darwin: check('darwin'),
+    linux: check('linux', 'appimage') || check('linux', 'deb'),
+    linuxFormats: {
+      appimage: check('linux', 'appimage'),
+      deb: check('linux', 'deb'),
+    },
+  };
 }
 
 // ── Release policy (minimum supported version) ─────────────────────────────
@@ -214,14 +308,18 @@ function invalidateReleasePolicy() {
  * @param {string|null} installedVersion version reported by the agent
  * @returns {Promise<object>} release decision payload
  */
-async function evaluateAgentVersion(installedVersion) {
-  const [meta, policy] = await Promise.all([getInstallerMeta(), getReleasePolicy()]);
+async function evaluateAgentVersion(installedVersion, rawPlatform = 'win32') {
+  const platform = normalizePlatform(rawPlatform);
+  const [meta, policy] = await Promise.all([getInstallerMeta(platform), getReleasePolicy()]);
   const latest = meta.version || getAgentVersion();
   const minimum = policy.minimum_supported_version || '1.2.1';
   const installed = installedVersion ? String(installedVersion) : null;
 
   const updateRequired = installed ? compareVersions(installed, minimum) < 0 : false;
   const updateAvailable = installed ? compareVersions(installed, latest) < 0 : false;
+  const downloadUrl = platform === 'win32'
+    ? '/api/agent/installer/download'
+    : `/api/agent/installer/download?platform=${platform}`;
 
   return {
     installed_version: installed,
@@ -233,19 +331,21 @@ async function evaluateAgentVersion(installedVersion) {
     file_name: meta.fileName || null,
     size_bytes: meta.sizeBytes || null,
     sha256: meta.sha256 || null,
-    download_url: '/api/agent/installer/download',
-    platform: meta.platform || 'win32-x64',
+    download_url: downloadUrl,
+    platform: meta.platform || platformLabel(platform),
     release_notes: policy.release_notes || ''
   };
 }
 
 module.exports = {
   INSTALLER_FILE_NAME,
+  normalizePlatform,
   versionFromFileName,
   compareVersions,
   getAgentVersion,
   resolveInstallerPath,
   getInstallerMeta,
+  getAvailablePlatforms,
   getReleasePolicy,
   invalidateReleasePolicy,
   evaluateAgentVersion,

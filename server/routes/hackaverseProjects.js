@@ -55,6 +55,51 @@ async function fetchHackaVerseProjects() {
   return { projects, tenantId };
 }
 
+async function fetchHackaVerseProducts() {
+  const { baseUrl, apiKey, tenantId } = hackaverseConfig();
+  const headers = { Accept: "application/json", "X-Tenant-ID": tenantId };
+  if (apiKey) headers["X-API-Key"] = apiKey;
+
+  const response = await axios.get(`${baseUrl}/api/products`, {
+    headers,
+    timeout: 10000,
+  });
+  const body = response.data;
+  const products = Array.isArray(body) ? body : Array.isArray(body && body.data) ? body.data : [];
+  return products;
+}
+
+router.get("/products", auth, managerOrAboveAuth, async (req, res) => {
+  const { baseUrl } = hackaverseConfig();
+  if (!baseUrl) {
+    return res.status(503).json({
+      success: false,
+      error: "HackaVerse integration is not configured (missing HACKAVERSE_BASE_URL)",
+      hint: "Set HACKAVERSE_BASE_URL on the Niyantran server",
+    });
+  }
+
+  try {
+    const products = await fetchHackaVerseProducts();
+    return res.json({
+      success: true,
+      source: "hackaverse",
+      data: products,
+    });
+  } catch (err) {
+    const status = err && err.response ? err.response.status : null;
+    const rawDetail = err && err.response && err.response.data ? err.response.data.detail : null;
+    const detail = rawDetail || (err && err.message) || "unknown error";
+    console.error("[HACKAVERSE] product fetch failed:", status || "", detail);
+    return res.status(502).json({
+      success: false,
+      error: `HackaVerse products request failed${status ? ` (HTTP ${status})` : ""}: ${
+        typeof detail === "string" ? detail : JSON.stringify(detail)
+      }`,
+    });
+  }
+});
+
 router.get("/projects", auth, managerOrAboveAuth, async (req, res) => {
   const { baseUrl, apiKey } = hackaverseConfig();
   const missing = [];
@@ -93,10 +138,31 @@ router.get("/projects", auth, managerOrAboveAuth, async (req, res) => {
 router.get("/status", auth, managerOrAboveAuth, async (req, res) => {
   const { baseUrl, apiKey, tenantId } = hackaverseConfig();
   const configured = Boolean(baseUrl && apiKey);
+  const productsConfigured = Boolean(baseUrl);
+  let productsReachable = false;
+  let productCount = 0;
+
+  if (productsConfigured) {
+    try {
+      const products = await fetchHackaVerseProducts();
+      productsReachable = true;
+      productCount = products.length;
+    } catch (_) {
+      productsReachable = false;
+    }
+  }
+
   if (!configured) {
     return res.json({
       success: true,
-      data: { configured: false, tenant_id: tenantId, reachable: false },
+      data: {
+        configured: false,
+        products_configured: productsConfigured,
+        products_reachable: productsReachable,
+        product_count: productCount,
+        tenant_id: tenantId,
+        reachable: false,
+      },
     });
   }
   try {
@@ -105,6 +171,9 @@ router.get("/status", auth, managerOrAboveAuth, async (req, res) => {
       success: true,
       data: {
         configured: true,
+        products_configured: productsConfigured,
+        products_reachable: productsReachable,
+        product_count: productCount,
         tenant_id: tenantId,
         reachable: true,
         project_count: projects.length,
@@ -115,6 +184,9 @@ router.get("/status", auth, managerOrAboveAuth, async (req, res) => {
       success: true,
       data: {
         configured: true,
+        products_configured: productsConfigured,
+        products_reachable: productsReachable,
+        product_count: productCount,
         tenant_id: tenantId,
         reachable: false,
         error: (err && err.message) || "unreachable",

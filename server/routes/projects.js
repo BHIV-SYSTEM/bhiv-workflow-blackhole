@@ -29,6 +29,13 @@ const normalizeObjectIdList = (values) => {
   return out;
 };
 
+const normalizeProductKey = (value) => {
+  if (value === undefined || value === null) return null;
+  const cleaned = String(value).trim().toLowerCase();
+  if (!cleaned || cleaned === "none") return null;
+  return cleaned.replace(/[^a-z0-9-]/g, "-").slice(0, 64) || null;
+};
+
 // Get all projects (with filtering options)
 router.get("/", authMiddleware, async (req, res) => {
   try {
@@ -111,6 +118,7 @@ router.post("/", authMiddleware, async (req, res) => {
       dueDate,
       color,
       branch,
+      product_key,
     } = req.body;
 
     const trimmedName = String(name || "").trim();
@@ -153,6 +161,7 @@ router.post("/", authMiddleware, async (req, res) => {
       dueDate: dueDate || undefined,
       color: color || dept.color || "bg-blue-500",
       branch: branch || "blackhole_mumbai",
+      product_key: normalizeProductKey(product_key),
       createdBy: req.user.id,
     });
 
@@ -200,6 +209,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
       "completedDate",
       "color",
       "branch",
+      "product_key",
     ];
 
     allowedUpdates.forEach((field) => {
@@ -214,6 +224,8 @@ router.put("/:id", authMiddleware, async (req, res) => {
       } else if (field === "department") {
         const deptId = toValidObjectId(req.body.department);
         if (deptId) project.department = deptId;
+      } else if (field === "product_key") {
+        project.product_key = normalizeProductKey(req.body.product_key);
       } else {
         project[field] = req.body[field];
       }

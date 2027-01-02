@@ -1,28 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Download, MonitorX, ShieldCheck, Terminal } from 'lucide-react';
-import { fetchInstallerInfo } from '@/services/agentInstallerDownload';
+import { detectClientPlatform, fetchInstallerInfo } from '@/services/agentInstallerDownload';
 
 /**
- * Employee-facing troubleshooting for the three real-world installer failures:
- *
- *   1. "This app can't run on your PC"  → corrupted/truncated download.
- *      (Downloads are now SHA-256 verified automatically — this panel explains
- *      what to do if it still happens and exposes the checksum for IT.)
- *   2. Chrome "blocked / not downloaded safely"
- *   3. SmartScreen "Windows protected your PC"
- *
- * The Chrome and SmartScreen fixes are OS/browser-level, so both the
- * click-through steps for employees and the enterprise policy files for IT
- * (docs/policies/*) are listed here — nothing else in the app surfaces them.
+ * Employee-facing troubleshooting for desktop agent installation across
+ * Windows, macOS, and Linux.
  */
-export default function AgentInstallHelp({ compact = false }) {
+export default function AgentInstallHelp({ compact = false, platform: propPlatform = null, format: propFormat = null }) {
   const [meta, setMeta] = useState(null);
+  const platform = propPlatform || detectClientPlatform();
+  const format = propFormat || (platform === 'darwin' ? 'dmg' : platform === 'linux' ? 'appimage' : 'exe');
 
   useEffect(() => {
     let active = true;
-    fetchInstallerInfo()
+    fetchInstallerInfo(platform, format)
       .then((info) => {
         if (active && info && info.available !== false) setMeta(info);
+        else if (active) setMeta(null);
       })
       .catch(() => {
         // Help panel still works without server metadata.
@@ -30,55 +24,107 @@ export default function AgentInstallHelp({ compact = false }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [platform, format]);
 
-  const steps = [
-    {
-      icon: MonitorX,
-      title: 'Windows says "This app can\'t run on your PC"',
-      body: (
-        <>
-          The file was corrupted or truncated during download.{' '}
-          <strong>Download it again from the button above</strong> — every download is
-          now checked against the server&apos;s SHA-256 checksum before it is saved, so a
-          broken file is never written to disk. If it still fails, restart the PC and
-          retry, and make sure it is a 64-bit Windows 10/11 machine.
-        </>
-      ),
-    },
-    {
-      icon: Download,
-      title: 'Chrome says the download was blocked',
-      body: (
-        <>
-          Chrome flags uncommon <code>.exe</code> downloads. In Chrome, open{' '}
-          <code>chrome://downloads</code>, find the file, and click <strong>Keep</strong>{' '}
-          (or re-download and choose <strong>Keep anyway</strong> when the banner appears).
-          <br />
-          <span className="text-muted-foreground">
-            IT: deploy <code>docs/policies/chrome-agent-download-exemption.json</code> via
-            Chrome Enterprise policy to allow <code>.exe</code> downloads from this domain
-            on managed machines.
-          </span>
-        </>
-      ),
-    },
-    {
-      icon: ShieldCheck,
-      title: 'SmartScreen says "Windows protected your PC"',
-      body: (
-        <>
-          The installer is unsigned, so SmartScreen warns on first run. Click{' '}
-          <strong>More info → Run anyway</strong>.
-          <br />
-          <span className="text-muted-foreground">
-            IT: apply <code>docs/policies/windows-smartscreen-off.reg</code> on
-            company-managed machines to remove the prompt entirely.
-          </span>
-        </>
-      ),
-    },
-  ];
+  const stepsByPlatform = {
+    darwin: [
+      {
+        icon: ShieldCheck,
+        title: 'macOS says app is from an unidentified developer',
+        body: (
+          <>
+            Open the <code>.dmg</code>, drag <strong>Employee Activity Agent</strong> into{' '}
+            <strong>Applications</strong>, then right-click → <strong>Open</strong> (or allow it in{' '}
+            <strong>System Settings → Privacy &amp; Security</strong>).
+          </>
+        ),
+      },
+      {
+        icon: MonitorX,
+        title: 'Grant Accessibility, Input Monitoring, Screen Recording & Location',
+        body: (
+          <>
+            In <strong>System Settings → Privacy &amp; Security</strong>, enable{' '}
+            <strong>Accessibility</strong>, <strong>Input Monitoring</strong>,{' '}
+            <strong>Screen Recording</strong>, and <strong>Location Services</strong> for Employee Activity Agent so tracking and Start Day work properly.
+          </>
+        ),
+      },
+    ],
+    linux: [
+      {
+        icon: Download,
+        title: format === 'deb' ? 'Installing the .deb package' : 'Running the .AppImage file',
+        body: format === 'deb' ? (
+          <>
+            Run <code>sudo apt install ./Employee-Activity-Agent.deb</code> (or open with your Software Installer), then launch it from the Applications menu.
+          </>
+        ) : (
+          <>
+            Make the file executable first: <code>chmod +x &quot;Employee Activity Agent-*.AppImage&quot;</code>, then double-click or run it from terminal.
+          </>
+        ),
+      },
+      {
+        icon: MonitorX,
+        title: 'Wayland vs X11 session note',
+        body: (
+          <>
+            Global input counting and active window detection require an <strong>X11</strong> session (or XWayland). If activity counts stay zero on Wayland, switch to an X11 desktop session on the login screen.
+          </>
+        ),
+      },
+    ],
+    win32: [
+      {
+        icon: MonitorX,
+        title: 'Windows says "This app can\'t run on your PC"',
+        body: (
+          <>
+            The file was corrupted or truncated during download.{' '}
+            <strong>Download it again from the button above</strong> — every download is
+            now checked against the server&apos;s SHA-256 checksum before it is saved, so a
+            broken file is never written to disk. If it still fails, restart the PC and
+            retry, and make sure it is a 64-bit Windows 10/11 machine.
+          </>
+        ),
+      },
+      {
+        icon: Download,
+        title: 'Chrome says the download was blocked',
+        body: (
+          <>
+            Chrome flags uncommon <code>.exe</code> downloads. In Chrome, open{' '}
+            <code>chrome://downloads</code>, find the file, and click <strong>Keep</strong>{' '}
+            (or re-download and choose <strong>Keep anyway</strong> when the banner appears).
+            <br />
+            <span className="text-muted-foreground">
+              IT: deploy <code>docs/policies/chrome-agent-download-exemption.json</code> via
+              Chrome Enterprise policy to allow <code>.exe</code> downloads from this domain
+              on managed machines.
+            </span>
+          </>
+        ),
+      },
+      {
+        icon: ShieldCheck,
+        title: 'SmartScreen says "Windows protected your PC"',
+        body: (
+          <>
+            The installer is unsigned, so SmartScreen warns on first run. Click{' '}
+            <strong>More info → Run anyway</strong>.
+            <br />
+            <span className="text-muted-foreground">
+              IT: apply <code>docs/policies/windows-smartscreen-off.reg</code> on
+              company-managed machines to remove the prompt entirely.
+            </span>
+          </>
+        ),
+      },
+    ],
+  };
+
+  const steps = stepsByPlatform[platform] || stepsByPlatform.win32;
 
   const visible = compact ? steps.slice(0, 1) : steps;
 
@@ -107,7 +153,11 @@ export default function AgentInstallHelp({ compact = false }) {
           <span>
             SHA-256 ({meta.fileName}): {meta.sha256}
             <br />
-            Verify manually: PowerShell → Get-FileHash .\&quot;{meta.fileName}&quot; -Algorithm SHA256
+            {platform === 'win32'
+              ? `Verify manually: PowerShell → Get-FileHash .\\"${meta.fileName}" -Algorithm SHA256`
+              : platform === 'darwin'
+                ? `Verify manually: shasum -a 256 "${meta.fileName}"`
+                : `Verify manually: sha256sum "${meta.fileName}"`}
           </span>
         </p>
       )}

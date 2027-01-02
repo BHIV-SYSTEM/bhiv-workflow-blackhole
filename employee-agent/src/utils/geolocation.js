@@ -61,6 +61,21 @@ let cached = null;
 let cachedAt = 0;
 let inflight = null;
 let lastFailure = null;
+let rendererLocationProvider = null;
+
+function setRendererLocationProvider(provider) {
+  rendererLocationProvider = typeof provider === 'function' ? provider : null;
+}
+
+function defaultLocationFailureMessage() {
+  if (process.platform === 'darwin') {
+    return 'Turn on macOS Location Services: System Settings > Privacy & Security > Location Services, then retry.';
+  }
+  if (process.platform === 'linux') {
+    return 'OS geolocation is unavailable on this Linux machine. Allow Location access or connect to the office network, then retry.';
+  }
+  return 'Turn on Windows Location: Settings > Privacy & security > Location, then retry.';
+}
 
 function parseWindowsOutput(stdout) {
   const out = {};
@@ -127,8 +142,30 @@ async function reverseGeocode(latitude, longitude) {
 }
 
 function getLocationFailure() {
-  return lastFailure ||
-    'Turn on Windows Location: Settings > Privacy & security > Location, then retry.';
+  return lastFailure || defaultLocationFailureMessage();
+}
+
+async function resolveNonWindowsLocation() {
+  if (!rendererLocationProvider) {
+    lastFailure = defaultLocationFailureMessage();
+    return null;
+  }
+  try {
+    const loc = await rendererLocationProvider();
+    if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
+      lastFailure = (loc && loc.error) || defaultLocationFailureMessage();
+      return null;
+    }
+    return {
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      accuracy: Number.isFinite(loc.accuracy) ? loc.accuracy : 100,
+      source: loc.source || (process.platform === 'darwin' ? 'macos' : 'linux'),
+    };
+  } catch (err) {
+    lastFailure = (err && err.message) || defaultLocationFailureMessage();
+    return null;
+  }
 }
 
 async function resolveLocation({ allowCache = true } = {}) {
@@ -138,16 +175,18 @@ async function resolveLocation({ allowCache = true } = {}) {
   lastFailure = null;
 
   inflight = (async () => {
-    const loc = await getWindowsLocation();
-    // A Windows permission denial, disabled location service, or imprecise
+    const loc = process.platform === 'win32'
+      ? await getWindowsLocation()
+      : await resolveNonWindowsLocation();
+    // A permission denial, disabled location service, or imprecise
     // fix is reported to the caller. Never substitute a network guess.
     if (!loc) return null;
     if (!Number.isFinite(loc.accuracy) || loc.accuracy > 1000) {
-      lastFailure = `Windows Location returned an imprecise fix (${Math.round(loc.accuracy)} m).`;
+      lastFailure = `Location service returned an imprecise fix (${Math.round(loc.accuracy)} m).`;
       return null;
     }
 
-    // The agent never has a meaningful street address from Windows Location API,
+    // The agent never has a meaningful street address from the OS Location API,
     // so always ask for a human readable address. Server also reverse geocodes
     // generic addresses, but we resolve it here so the payload is self-describing.
     const address = await reverseGeocode(loc.latitude, loc.longitude);
@@ -188,4 +227,12 @@ function isNearOffice(latitude, longitude) {
   return distanceM <= OFFICE_RADIUS;
 }
 
-module.exports = { resolveLocation, getLocationFailure, isNearOffice, OFFICE_LAT, OFFICE_LNG, OFFICE_RADIUS };
+module.exports = {
+  resolveLocation,
+  getLocationFailure,
+  setRendererLocationProvider,
+  isNearOffice,
+  OFFICE_LAT,
+  OFFICE_LNG,
+  OFFICE_RADIUS
+};

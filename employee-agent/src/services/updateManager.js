@@ -22,6 +22,7 @@
 const electron = require('electron');
 const app = electron && electron.app;
 const ipcMain = electron && electron.ipcMain;
+const shell = electron && electron.shell;
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -143,9 +144,18 @@ class UpdateManager {
     this.onUpdateAvailable = typeof options.onUpdateAvailable === 'function' ? options.onUpdateAvailable : null;
     this._hasCustomSpawn = typeof options.spawnFn === 'function';
     this._spawn = options.spawnFn || spawn;
+    this._openPath = typeof options.openPathFn === 'function'
+      ? options.openPathFn
+      : (shell && typeof shell.openPath === 'function' ? (p) => shell.openPath(p) : null);
+    this._showItemInFolder = typeof options.showItemInFolderFn === 'function'
+      ? options.showItemInFolderFn
+      : (shell && typeof shell.showItemInFolder === 'function' ? (p) => shell.showItemInFolder(p) : null);
+    // Never auto-kill the running agent in the background by default; only
+    // download & launch updates when the user explicitly clicks Update Now
+    // (or when AGENT_AUTO_UPDATE=true is explicitly configured).
     this.autoUpdateEnabled = typeof options.autoUpdate === 'boolean'
       ? options.autoUpdate
-      : Boolean((app && app.isPackaged) || process.env.AGENT_AUTO_UPDATE === 'true');
+      : process.env.AGENT_AUTO_UPDATE === 'true';
   }
 
   get apiService() {
@@ -310,16 +320,80 @@ class UpdateManager {
   }
 
   /**
-   * Download -> verify -> run the installer (silently + auto-relaunch on Windows when packaged).
+   * Launch a verified installer without force-killing the running agent.
+   * On Windows, the NSIS installer (installer.nsh) cleanly closes the running
+   * agent only once installation begins and relaunches the new version.
+   * On macOS/Linux (or if OS launch fails), opens the installer or reveals it
+   * in the file manager while keeping the agent running safely.
+   */
+  async _launchVerifiedInstaller(target) {
+    if (!this._hasCustomSpawn && this._openPath) {
+      try {
+        const openError = await this._openPath(target);
+        if (!openError) {
+          return { launched: true, method: 'shell.openPath' };
+        }
+        console.warn(`[Agent] shell.openPath returned error for "${target}": ${openError}`);
+      } catch (err) {
+        console.warn(`[Agent] shell.openPath failed for "${target}": ${err && err.message}`);
+      }
+    }
+
+    if (!this._hasCustomSpawn && this._showItemInFolder && process.platform !== 'linux') {
+      try {
+        this._showItemInFolder(target);
+        return { launched: true, method: 'shell.showItemInFolder' };
+      } catch (_) {}
+    }
+
+    return new Promise((resolve) => {
+      try {
+        let cmd = target;
+        let args = [];
+        if (process.platform === 'darwin') {
+          cmd = 'open';
+          args = [target];
+        } else if (process.platform === 'linux') {
+          cmd = target.endsWith('.AppImage') ? target : 'xdg-open';
+          args = cmd === target ? [] : [target];
+        }
+
+        const child = this._spawn(cmd, args, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false
+        });
+        let settled = false;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        if (child && typeof child.on === 'function') {
+          child.on('error', (err) => {
+            console.warn('[Agent] Installer spawn error:', err && err.message);
+            finish({ launched: false, error: err && err.message });
+          });
+        }
+        if (child && typeof child.unref === 'function') child.unref();
+        setTimeout(() => finish({ launched: true, method: 'spawn' }), 150);
+      } catch (err) {
+        resolve({ launched: false, error: err && err.message });
+      }
+    });
+  }
+
+  /**
+   * Download -> SHA-256 verify -> safely launch the installer without force-killing
+   * the running agent process.
    * @param {{silent?: boolean, triggeredBy?: 'auto'|'manual'}} options
-   * @returns {Promise<{success: boolean, error?: string}>}
+   * @returns {Promise<{success: boolean, path?: string, method?: string, error?: string}>}
    */
   async downloadAndInstall(options = {}) {
     if (this.downloading) {
       return { success: false, error: 'An update download is already in progress' };
     }
     const triggeredBy = options.triggeredBy === 'auto' ? 'auto' : 'manual';
-    const preferSilent = options.silent !== false && Boolean(app && app.isPackaged) && process.platform === 'win32';
 
     this.downloading = true;
     this.autoUpdating = triggeredBy === 'auto';
@@ -364,16 +438,23 @@ class UpdateManager {
       }
 
       const targetVersion = release.latest_version || release.version || 'update';
+      const defaultExt = process.platform === 'darwin'
+        ? '.dmg'
+        : process.platform === 'linux'
+          ? '.AppImage'
+          : '.exe';
       const fileName = release.file_name ||
         release.fileName ||
-        `Employee Activity Agent Setup ${targetVersion}.exe`;
-      const tempDir = (app && typeof app.getPath === 'function') ? app.getPath('temp') : os.tmpdir();
+        `Employee Activity Agent Setup ${targetVersion}${defaultExt}`;
+      const tempDir = (app && typeof app.getPath === 'function')
+        ? app.getPath('downloads')
+        : os.tmpdir();
       let target = path.join(tempDir, fileName);
       try {
         fs.writeFileSync(target, buffer);
       } catch (writeErr) {
         if (writeErr && (writeErr.code === 'EBUSY' || writeErr.code === 'EPERM')) {
-          const ext = path.extname(fileName) || '.exe';
+          const ext = path.extname(fileName) || defaultExt;
           const base = path.basename(fileName, ext);
           target = path.join(tempDir, `${base}-${Date.now()}${ext}`);
           fs.writeFileSync(target, buffer);
@@ -381,32 +462,25 @@ class UpdateManager {
           throw writeErr;
         }
       }
+      if (process.platform === 'linux') {
+        try { fs.chmodSync(target, 0o755); } catch (_) {}
+      }
       console.log(`✅ [Agent] Installer verified (sha256 ok) -> ${target}`);
 
       this.statusPhase = 'installing';
       this.pushState();
 
-      if (preferSilent) {
-        const updaterScriptPath = path.join(tempDir, `niyantran-agent-updater-${Date.now()}.ps1`);
-        const updaterLogPath = path.join(tempDir, 'niyantran-agent-updater.log');
-        const scriptContent = buildWindowsUpdaterScript({
-          installerPath: target,
-          exePath: process.execPath,
-          oldPid: process.pid,
-          logPath: updaterLogPath,
-          scriptPath: updaterScriptPath
-        });
-        fs.writeFileSync(updaterScriptPath, scriptContent, 'utf-8');
-        this._launchWindowsDetachedUpdater(updaterScriptPath);
-        this._quitForUpdate();
-      } else {
-        // Interactive installer (dev build or non-Windows): launch detached, then quit.
-        const child = this._spawn(target, [], { detached: true, stdio: 'ignore' });
-        if (child && typeof child.unref === 'function') child.unref();
-        this._quitForUpdate();
+      const launchResult = await this._launchVerifiedInstaller(target);
+      if (!launchResult.launched) {
+        throw new Error(launchResult.error || `Verified installer saved to ${target}, but could not be opened automatically.`);
       }
 
-      return { success: true, path: target, silent: preferSilent };
+      this.downloading = false;
+      this.autoUpdating = false;
+      this.statusPhase = 'launched';
+      this.pushState();
+
+      return { success: true, path: target, method: launchResult.method, silent: false };
     } catch (error) {
       const msg = error.message || 'Update failed';
       console.error('[Agent] Update failed:', msg);

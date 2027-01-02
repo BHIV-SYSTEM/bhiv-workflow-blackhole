@@ -2,6 +2,7 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const { resolveLocation, getLocationFailure, isNearOffice } = require('../utils/geolocation');
+const { getNetworkInfo } = require('../utils/networkInfo');
 
 const LOGIN_TIMEOUT_MS = 8000;
 const SESSION_TIMEOUT_MS = 6000;
@@ -361,39 +362,54 @@ class ApiService {
 
       // Resolve the operator's real location instead of sample coordinates.
       const location = await resolveLocation();
-      if (!location) {
+      let networkAttestation = null;
+      if (!location && process.platform !== 'win32') {
+        networkAttestation = await getNetworkInfo({ allowCache: false }).catch(() => null);
+      }
+
+      if (!location && !networkAttestation) {
         return {
           success: false,
           code: 'LOCATION_PERMISSION_REQUIRED',
           error: `Precise location is unavailable. ${getLocationFailure()}`
         };
       }
-      if (!Number.isFinite(location.accuracy) || location.accuracy > 1000) {
+      if (location && (!Number.isFinite(location.accuracy) || location.accuracy > 1000)) {
         return {
           success: false,
           code: 'LOCATION_ACCURACY_INSUFFICIENT',
-          error: `Windows Location returned an imprecise fix (${Math.round(location.accuracy)} m). Turn on Windows Location in Settings > Privacy & security > Location, then retry.`
+          error: `Location service returned an imprecise fix (${Math.round(location.accuracy)} m). Enable precise location access, then retry.`
         };
       }
 
-      // Only report Office when the fix came from the Windows Location API and we
-      // are genuinely inside the office radius; otherwise treat it as work-from-home
-      // so the server never rejects the day with LOCATION_TOO_FAR.
-      const atOffice = location.source === 'windows' && isNearOffice(location.latitude, location.longitude);
+      // Only report Office when the fix came from an OS/device location source
+      // and we are genuinely inside the office radius; otherwise treat it as
+      // work-from-home (or let server office-IP / network attestation decide).
+      const atOffice = Boolean(location && location.source && isNearOffice(location.latitude, location.longitude));
 
         const locationData = {
-          latitude: location.latitude,
-          longitude: location.longitude,
-          address: location.address,
-          accuracy: location.accuracy,
-          deviceInfo: { deviceType: 'desktop', userAgent: 'Niyantran Desktop Agent' },
+          ...(location ? {
+            latitude: location.latitude,
+            longitude: location.longitude,
+            address: location.address,
+            accuracy: location.accuracy,
+          } : {
+            allowNetworkAttestation: true,
+            network: networkAttestation,
+          }),
+          deviceInfo: {
+            deviceType: 'desktop',
+            platform: process.platform,
+            arch: process.arch,
+            userAgent: `Niyantran Desktop Agent (${process.platform})`
+          },
           ...(options?.previousDayProgressReason
             ? { previousDayProgressReason: String(options.previousDayProgressReason).trim() }
             : {})
         };
         if (atOffice) {
           locationData.workFromHome = false;
-        } else {
+        } else if (location) {
           locationData.workFromHome = true;
           locationData.homeLocation = {
             latitude: location.latitude,
@@ -774,7 +790,11 @@ class ApiService {
       try {
         version = (typeof process !== 'undefined' && process.env && process.env.npm_package_version) || require('../../package.json').version || '0.0.0';
       } catch (e) { version = '0.0.0'; }
-      const response = await this.client.post('/api/agent/heartbeat', { version });
+      const response = await this.client.post('/api/agent/heartbeat', {
+        version,
+        platform: process.platform,
+        arch: process.arch
+      });
       return response.data || { success: true };
     } catch (error) {
       return { success: false, error: error.response?.data?.error || error.message };
@@ -790,6 +810,7 @@ class ApiService {
   async downloadInstaller() {
     try {
       const response = await this.client.get('/api/agent/installer/download', {
+        params: { platform: process.platform, arch: process.arch },
         responseType: 'arraybuffer',
         timeout: 10 * 60 * 1000, // ~77 MB installer on a slow link
         maxContentLength: Infinity,
@@ -810,7 +831,9 @@ class ApiService {
    */
   async fetchInstallerInfo() {
     try {
-      const response = await this.client.get('/api/agent/installer/info');
+      const response = await this.client.get('/api/agent/installer/info', {
+        params: { platform: process.platform, arch: process.arch }
+      });
       return response.data || null;
     } catch (error) {
       console.warn('Failed to fetch installer info:', error.response?.data?.error || error.message);

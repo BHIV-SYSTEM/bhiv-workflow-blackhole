@@ -860,6 +860,7 @@ const projects = {
 const hackaverse = {
   getStatus: () => fetchAPI("/hackaverse/status"),
   getProjects: () => fetchAPI("/hackaverse/projects"),
+  getProducts: () => fetchAPI("/hackaverse/products"),
 };
 
 

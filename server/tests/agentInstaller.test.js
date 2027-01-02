@@ -69,5 +69,20 @@ describe('V1 agent installer', () => {
     const res = await request(app).get('/api/agent/installer/info').expect(200);
     expect(typeof res.body.minimum_supported_version).toBe('string');
     expect(res.body.minimum_supported_version).toMatch(/^\d+(\.\d+)*$/);
+    expect(res.body.availablePlatforms).toBeDefined();
+  });
+
+  it('parses versions for Windows (.exe), macOS (.dmg), and Linux (.AppImage/.deb) artifacts', () => {
+    const { versionFromFileName, normalizePlatform } = require('../utils/agentRelease');
+    expect(normalizePlatform('mac')).toBe('darwin');
+    expect(normalizePlatform('darwin')).toBe('darwin');
+    expect(normalizePlatform('linux')).toBe('linux');
+    expect(normalizePlatform(undefined)).toBe('win32');
+
+    expect(versionFromFileName('Employee Activity Agent Setup 1.3.5.exe', 'win32')).toBe('1.3.5');
+    expect(versionFromFileName('Employee Activity Agent-1.3.5-universal.dmg', 'darwin')).toBe('1.3.5');
+    expect(versionFromFileName('Employee Activity Agent-1.3.5.AppImage', 'linux', 'appimage')).toBe('1.3.5');
+    expect(versionFromFileName('employee-activity-agent_1.3.5_amd64.deb', 'linux', 'deb')).toBe('1.3.5');
+    expect(versionFromFileName('Employee Activity Agent-1.3.5-universal.dmg', 'win32')).toBeNull();
   });
 });

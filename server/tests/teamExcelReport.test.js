@@ -446,6 +446,45 @@ describe('Team Excel Report (.xlsx) & Unified Telemetry', () => {
     expect(overRes.effectiveActiveHoursFormatted).toBe('8h 27m');
   });
 
+  test('credits session active hours for browser telemetry with real input while blocking empty 0-input phantom sessions', () => {
+    const now = new Date('2026-12-30T08:00:00.000Z');
+    const session = { sessionSeconds: 8 * 3600, deviceType: 'Desktop', startTime: now };
+
+    const withRealBrowserInput = summarizeActivitiesWithSession([
+      {
+        timestamp: now,
+        interval_seconds: 5,
+        keystroke_count: 25,
+        mouse_activity_score: 92,
+        mouse_event_count: 14,
+        idle_duration: 0,
+        active_application: { name: 'Browser' },
+        metadata: { source: 'browser' }
+      }
+    ], session);
+
+    expect(withRealBrowserInput.activeSeconds).toBe(8 * 3600);
+    expect(withRealBrowserInput.activeHours).toBe('8h 0m');
+    expect(withRealBrowserInput.effectiveActiveSeconds).toBe(8 * 3600);
+    expect(withRealBrowserInput.effectiveActiveHours).toBe('8h 0m');
+
+    const zeroInputBrowserOnly = summarizeActivitiesWithSession([
+      {
+        timestamp: now,
+        interval_seconds: 30,
+        keystroke_count: 0,
+        mouse_activity_score: 0,
+        mouse_event_count: 0,
+        idle_duration: 0,
+        active_application: { name: 'Browser' },
+        metadata: { source: 'browser' }
+      }
+    ], session);
+
+    expect(zeroInputBrowserOnly.activeSeconds).toBe(0);
+    expect(zeroInputBrowserOnly.effectiveActiveSeconds).toBe(0);
+  });
+
   test('exportTeamCSV and generateEmployeeReport include Total Active Hour and Effective Active Time', async () => {
     const reportGenerator = require('../services/reportGenerator');
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'niyantran-csv-ind-'));

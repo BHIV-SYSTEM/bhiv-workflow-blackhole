@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const { execFile } = require('child_process');
 const Store = require('electron-store');
@@ -9,7 +10,7 @@ const AttendanceStatusPoller = require('./managers/attendancePoller');
 const ScreenshotEngine = require('./managers/screenshotEngine');
 const ApiService = require('./services/apiService');
 const UpdateManager = require('./services/updateManager');
-const { resolveLocation, getLocationFailure } = require('./utils/geolocation');
+const { resolveLocation, getLocationFailure, setRendererLocationProvider } = require('./utils/geolocation');
 const { getNetworkInfo } = require('./utils/networkInfo');
 
 // Real agent version from package.json (bumped with each agent release) so the
@@ -81,13 +82,26 @@ function isOlderVersion(candidate, current) {
 
 function findStatusPortOwner() {
   return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command',
+          '(Get-NetTCPConnection -LocalPort 48121 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess'],
+        { timeout: 4000 },
+        (err, stdout) => {
+          const pid = parseInt(String(stdout || '').trim(), 10);
+          resolve(Number.isFinite(pid) && pid > 0 ? pid : null);
+        }
+      );
+      return;
+    }
+
     execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command',
-        '(Get-NetTCPConnection -LocalPort 48121 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess'],
+      'lsof',
+      ['-ti', 'tcp:48121', '-sTCP:LISTEN'],
       { timeout: 4000 },
       (err, stdout) => {
-        const pid = parseInt(String(stdout || '').trim(), 10);
+        const pid = parseInt(String(stdout || '').trim().split(/\s+/)[0], 10);
         resolve(Number.isFinite(pid) && pid > 0 ? pid : null);
       }
     );
@@ -96,7 +110,14 @@ function findStatusPortOwner() {
 
 function killProcessTree(pid) {
   return new Promise((resolve) => {
-    execFile('taskkill.exe', ['/PID', String(pid), '/F', '/T'], { timeout: 5000 }, () => resolve());
+    if (process.platform === 'win32') {
+      execFile('taskkill.exe', ['/PID', String(pid), '/F', '/T'], { timeout: 5000 }, () => resolve());
+      return;
+    }
+    try {
+      process.kill(Number(pid), 'SIGKILL');
+    } catch (_) {}
+    resolve();
   });
 }
 
@@ -735,6 +756,45 @@ ipcMain.handle('capture-now', async () => {
 app.on('open-url', (event) => { event.preventDefault(); if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); } });
 app.whenReady().then(async () => {
   try { app.setAsDefaultProtocolClient('niyantran'); } catch (e) { console.warn('protocol register failed', e && e.message); }
+  // Allow geolocation requests from the trusted local Electron renderer on macOS/Linux.
+  try {
+    if (session && session.defaultSession) {
+      session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+        if (permission === 'geolocation') {
+          return callback(true);
+        }
+        return callback(false);
+      });
+    }
+  } catch (e) {
+    console.warn('Could not configure geolocation permission handler:', e && e.message);
+  }
+
+  // Register Chromium/OS geolocation fallback for macOS & Linux.
+  setRendererLocationProvider(async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { error: 'Agent window is not ready to read location.' };
+    }
+    return mainWindow.webContents.executeJavaScript(`
+      new Promise((resolve) => {
+        if (!navigator || !navigator.geolocation) {
+          resolve({ error: 'Geolocation API is unavailable in this environment.' });
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            source: ${JSON.stringify(process.platform === 'darwin' ? 'macos' : 'linux')}
+          }),
+          (err) => resolve({ error: (err && err.message) || 'Location permission denied or unavailable.' }),
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+        );
+      })
+    `);
+  });
+
   const hasLock = await lockReady;
   if (!hasLock) {
     console.warn('⛔ Another agent instance owns the lock and is not older than this build — exiting.');
@@ -743,22 +803,48 @@ app.whenReady().then(async () => {
   }
   if (!gotSingleInstanceLock) registerSecondInstanceHandler();
 
-  // 1. Setup auto-start with Windows on PC boot
-  if (process.platform === 'win32' && envConfig.AGENT_AUTO_START_ON_BOOT !== 'false') {
+  // 1. Setup auto-start on PC boot (Windows, macOS, and Linux XDG autostart)
+  if (envConfig.AGENT_AUTO_START_ON_BOOT !== 'false') {
     try {
-      // Electron 28 writes the Run entry by joining path + args with no
-      // quoting, so dev builds (`electron .`) must pass the app path as a
-      // quoted arg — otherwise the boot launch starts a bare electron.exe
-      // with nothing to run.
-      const launchArgs = app.isPackaged ? [] : [`"${app.getAppPath()}"`];
-      app.setLoginItemSettings({
-        openAtLogin: true,
-        path: process.execPath,
-        args: launchArgs
-      });
-      console.log('✓ Configured to launch automatically on Windows boot');
+      if (process.platform === 'win32') {
+        // Electron 28 writes the Run entry by joining path + args with no
+        // quoting, so dev builds (`electron .`) must pass the app path as a
+        // quoted arg — otherwise the boot launch starts a bare electron.exe
+        // with nothing to run.
+        const launchArgs = app.isPackaged ? [] : [`"${app.getAppPath()}"`];
+        app.setLoginItemSettings({
+          openAtLogin: true,
+          path: process.execPath,
+          args: launchArgs
+        });
+        console.log('✓ Configured to launch automatically on Windows boot');
+      } else if (process.platform === 'darwin' && app.isPackaged) {
+        app.setLoginItemSettings({
+          openAtLogin: true,
+          openAsHidden: false
+        });
+        console.log('✓ Configured to launch automatically on macOS login');
+      } else if (process.platform === 'linux' && app.isPackaged) {
+        const autostartDir = path.join(os.homedir(), '.config', 'autostart');
+        const desktopFile = path.join(autostartDir, 'niyantran-activity-agent.desktop');
+        const execTarget = process.env.APPIMAGE || process.execPath;
+        fs.mkdirSync(autostartDir, { recursive: true });
+        fs.writeFileSync(
+          desktopFile,
+          [
+            '[Desktop Entry]',
+            'Type=Application',
+            'Name=Employee Activity Agent',
+            `Exec="${execTarget}"`,
+            'Terminal=false',
+            'X-GNOME-Autostart-enabled=true'
+          ].join('\n') + '\n',
+          'utf8'
+        );
+        console.log('✓ Configured Linux XDG autostart entry');
+      }
     } catch (e) {
-      console.warn('Could not set Windows auto-start:', e.message);
+      console.warn('Could not set OS auto-start:', e.message);
     }
   }
 
@@ -1108,11 +1194,11 @@ function startLocalStatusServer() {
               longitude: loc.longitude,
               accuracy: loc.accuracy,
               address: loc.address || '',
-              source: loc.source || 'windows',
+              source: loc.source || process.platform,
               timestamp: Date.now()
             }));
           } catch (e) {
-            res.end(JSON.stringify({ success: false, error: 'Windows Location request failed. Turn on Location in Settings > Privacy & security > Location, then retry.' }));
+            res.end(JSON.stringify({ success: false, error: getLocationFailure() }));
           }
         })();
       } else if (req.url === '/network' || req.url === '/network/') {
@@ -1295,4 +1381,8 @@ function startAttendancePoller() {
 
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason);
 });

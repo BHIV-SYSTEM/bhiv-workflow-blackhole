@@ -47,7 +47,6 @@ export function AdminReportDialog({ open, onOpenChange }) {
   const [isLoading, setIsLoading] = useState(false)
   const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false)
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(null)
-  const [currentTime, setCurrentTime] = useState(new Date())
   const [isCalendarOpen, setIsCalendarOpen] = useState(false)
 
   const getDateRange = () => {
@@ -141,45 +140,30 @@ export function AdminReportDialog({ open, onOpenChange }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, dateFilter, selectedDate])
 
-  // Update current time every second for real-time hours calculation
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setCurrentTime(new Date())
-    }, 1000)
-    return () => clearInterval(interval)
-  }, [])
-
   const formatTime = (dateString) => {
     if (!dateString) return "N/A"
     return format(new Date(dateString), "h:mm a")
   }
 
   const formatHours = (hours) => {
-    if (!hours) return "0h"
+    if (!hours) return "0h 0m"
     const h = Math.floor(hours)
     const m = Math.round((hours - h) * 60)
     return m > 0 ? `${h}h ${m}m` : `${h}h`
   }
 
-  // Calculate real-time hours from start time
-  const calculateRealTimeHours = (startTime) => {
-    if (!startTime) return 0
-    const start = new Date(startTime)
-    const end = currentTime
-    const hours = Math.max(0, (end - start) / (1000 * 60 * 60))
-    return hours
+  // Get total hours - always prefer canonical server hours (unified with
+  // ReportsGenerator & Excel export) instead of unverified browser wall-time.
+  const getTotalHours = (user) => {
+    if (typeof user?.activeSeconds === "number") {
+      return user.activeSeconds / 3600
+    }
+    return user?.totalHoursWorked || 0
   }
 
-  // Get total hours - real-time for today if day is active, otherwise overall
-  const getTotalHours = (user) => {
-    // Only show real-time for "today" filter and if day hasn't ended
-    const today = new Date()
-    const isToday = format(selectedDate, "yyyy-MM-dd") === format(today, "yyyy-MM-dd")
-    if (isToday && !user.endDayTime) {
-      return calculateRealTimeHours(user.startDayTime)
-    }
-    // Otherwise show the stored total hours
-    return user.totalHoursWorked || 0
+  const getDisplayHours = (user) => {
+    if (user?.activeHoursFormatted) return user.activeHoursFormatted
+    return formatHours(getTotalHours(user))
   }
 
   const getFilterLabel = () => {
@@ -231,11 +215,12 @@ export function AdminReportDialog({ open, onOpenChange }) {
     
     // Present Users (Users with Start Day)
     csvContent += "PRESENT USERS\n"
-    csvContent += "Employee ID,Name,Email,Start Time,End Time,Hours Worked,Work Location\n"
+    csvContent += "Employee ID,Name,Email,Start Time,End Time,Active Hours,Effective Active Time,Work Location\n"
     reportData.usersWithStartDay?.forEach(user => {
-      const hours = formatHours(getTotalHours(user))
+      const hours = getDisplayHours(user)
+      const effHours = user.effectiveActiveHoursFormatted || hours
       const empId = user.employeeId || formatEmployeeId(user.userEmail)
-      csvContent += `${empId},${user.userName},${user.userEmail},${user.startDayTime ? formatTime(user.startDayTime) : "N/A"},${user.endDayTime ? formatTime(user.endDayTime) : "Active"},${hours},${user.workLocationType || "N/A"}\n`
+      csvContent += `${empId},${user.userName},${user.userEmail},${user.startDayTime ? formatTime(user.startDayTime) : "N/A"},${user.endDayTime ? formatTime(user.endDayTime) : "Active"},${hours},${effHours},${user.workLocationType || "N/A"}\n`
     })
     csvContent += "\n"
     
@@ -810,7 +795,13 @@ export function AdminReportDialog({ open, onOpenChange }) {
                                         </div>
                                       </TableCell>
                                       <TableCell className="font-semibold text-foreground tabular-nums">
-                                        {formatHours(getTotalHours(user))}
+                                        {getDisplayHours(user)}
+                                        {user.effectiveActiveHoursFormatted &&
+                                          user.effectiveActiveHoursFormatted !== getDisplayHours(user) && (
+                                            <span className="block text-[11px] font-normal text-muted-foreground">
+                                              Effective: {user.effectiveActiveHoursFormatted}
+                                            </span>
+                                          )}
                                       </TableCell>
                                       <TableCell>
                                         <Badge

@@ -9,6 +9,7 @@
     "build": "electron-builder",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
+    "build:linux": "electron-builder --linux",
     "test": "node --test \"tests/**/*.test.js\""
   },
   "keywords": [
@@ -68,10 +69,32 @@
     },
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
       ],
-      "icon": "assets/icon.icns",
-      "category": "public.app-category.productivity"
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity",
+      "extendInfo": {
+        "NSLocationUsageDescription": "Niyantran Activity Agent uses location during Start Day and End Day to verify your work attendance.",
+        "NSAppleEventsUsageDescription": "Niyantran Activity Agent reads the active application name during work hours."
+      }
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Utility",
+      "maintainer": "Niyantran Engineering",
+      "desktop": {
+        "Name": "Employee Activity Agent",
+        "StartupWMClass": "Employee Activity Agent"
+      }
     }
   }
 }
