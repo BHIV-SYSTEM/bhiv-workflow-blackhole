@@ -1,4 +1,10 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, session } = require('electron');
+if (process.platform === 'linux' && app && app.commandLine) {
+  // Ubuntu 24.04+ restricts unprivileged user namespaces via AppArmor, which
+  // causes Electron 28's Chromium zygote to abort with SIGTRAP on launch.
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+}
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -835,7 +841,7 @@ app.whenReady().then(async () => {
             '[Desktop Entry]',
             'Type=Application',
             'Name=Employee Activity Agent',
-            `Exec="${execTarget}"`,
+            `Exec="${execTarget}" --no-sandbox`,
             'Terminal=false',
             'X-GNOME-Autostart-enabled=true'
           ].join('\n') + '\n',

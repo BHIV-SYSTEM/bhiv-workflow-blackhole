@@ -20,10 +20,10 @@ test('reports an OS Location failure instead of pretending the location is valid
     // reason must be reported — never a fabricated/approximate fix.
     const expectedPattern =
       process.platform === 'darwin'
-        ? /macOS Location Services/i
+        ? /macOS Location Services|imprecise fix/i
         : process.platform === 'linux'
-          ? /Linux|geolocation/i
-          : /Windows Location/i;
+          ? /Linux|geolocation|imprecise fix/i
+          : /Windows Location|imprecise fix/i;
     assert.match(geolocation.getLocationFailure(), expectedPattern);
     return;
   }

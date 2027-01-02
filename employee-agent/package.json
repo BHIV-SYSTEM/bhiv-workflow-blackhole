@@ -94,6 +94,10 @@
       "icon": "assets/icon.png",
       "category": "Utility",
       "maintainer": "Niyantran Engineering <support@blackholeinfiverse.com>",
+      "executableArgs": [
+        "--no-sandbox"
+      ],
+      "afterInstall": "build/linux-after-install.tpl",
       "desktop": {
         "Name": "Employee Activity Agent",
         "StartupWMClass": "Employee Activity Agent"
