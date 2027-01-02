@@ -97,11 +97,13 @@
       "executableArgs": [
         "--no-sandbox"
       ],
-      "afterInstall": "build/linux-after-install.tpl",
       "desktop": {
         "Name": "Employee Activity Agent",
         "StartupWMClass": "Employee Activity Agent"
       }
+    },
+    "deb": {
+      "afterInstall": "build/linux-after-install.tpl"
     }
   }
 }
