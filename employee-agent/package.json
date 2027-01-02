@@ -10,7 +10,7 @@
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
     "build:linux": "electron-builder --linux",
-    "test": "node --test tests"
+    "test": "node tests/runTests.js"
   },
   "keywords": [
     "electron",
@@ -68,6 +68,8 @@
       "installerHeaderIcon": "assets/icon.ico"
     },
     "mac": {
+      "asar": true,
+      "x64ArchFiles": "**/uiohook-napi/prebuilds/**",
       "target": [
         {
           "target": "dmg",
